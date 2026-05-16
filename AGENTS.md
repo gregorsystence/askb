@@ -7,6 +7,18 @@ This repository uses strict scope control.
 - Only change files that are explicitly authorized by the user request.
 - Do not touch unrelated pages, routes, or shared infrastructure "just because it is convenient".
 - If a needed fix crosses scope boundaries, stop and ask for explicit approval first.
+- Existing lists and existing built flows are protected from incidental edits outside explicit scope.
+- Minimize cross-feature coupling: prefer local feature logic over broad/shared cross-links.
+
+## Mandatory scope declaration
+
+Every implementation task must begin with an explicit scope declaration:
+
+- Allowed files/routes/modules
+- Explicitly blocked files/routes/modules
+- Shared/high-blast files (if any) with reason and approval status
+
+If scope is missing, implementation must pause and request clarification.
 
 ## Protected high-blast paths
 
@@ -33,3 +45,4 @@ Before finalizing any task:
 1. Confirm changed files match the approved scope.
 2. Confirm no protected shared path changed without approval.
 3. Run relevant smoke/build checks for the touched scope.
+4. Confirm existing unaffected lists/flows were not changed.

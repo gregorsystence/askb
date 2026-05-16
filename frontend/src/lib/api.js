@@ -114,6 +114,9 @@ export const documentsApi = {
     api.get('/documents/contractor-certificate-status').then((r) => r.data),
   matrix: () => api.get('/documents/matrix').then((r) => r.data),
   documentTypes: () => api.get('/documents/document-types').then((r) => r.data),
+  listInvoices: (params = {}) => api.get('/documents/invoices', { params }).then((r) => r.data),
+  getInvoice: (documentId) => api.get(`/documents/${documentId}/invoice`).then((r) => r.data),
+  upsertInvoice: (documentId, payload) => api.put(`/documents/${documentId}/invoice`, payload).then((r) => r.data),
   fileUrl: (id) => {
     const access = tokenStore.getAccess()
     return `${baseURL}/documents/${id}/file?token=${encodeURIComponent(access || '')}`
@@ -200,20 +203,39 @@ export const emailStageApi = {
       .post('/mail-stage/scan', payload, { timeout: 180000 })
       .then((r) => r.data),
   startRun: (payload = {}) => api.post('/mail-stage/runs/start', payload).then((r) => r.data),
+  activeRun: () => api.get('/mail-stage/runs/active').then((r) => r.data),
   getRun: (runId) => api.get(`/mail-stage/runs/${runId}`).then((r) => r.data),
+  getRunProgress: (runId) => api.get(`/mail-stage/runs/${runId}/progress`).then((r) => r.data),
   pauseRun: (runId) => api.post(`/mail-stage/runs/${runId}/pause`, {}).then((r) => r.data),
   resumeRun: (runId, params = {}) =>
     api.post(`/mail-stage/runs/${runId}/resume`, {}, { params }).then((r) => r.data),
   cancelRun: (runId) => api.post(`/mail-stage/runs/${runId}/cancel`, {}).then((r) => r.data),
+  cancelRunningRuns: (payload = {}) =>
+    api.post('/mail-stage/runs/cancel-running', payload, { timeout: 60000 }).then((r) => r.data),
   listItems: (params = {}) => api.get('/mail-stage/items', { params }).then((r) => r.data),
+  listArchive: (params = {}) => api.get('/mail-stage/archive', { params }).then((r) => r.data),
+  mailboxFolders: (params = {}) => api.get('/mail-stage/mailbox/folders', { params }).then((r) => r.data),
+  mailboxMessages: (params = {}) => api.get('/mail-stage/mailbox/messages', { params }).then((r) => r.data),
+  mailboxThreads: (params = {}) => api.get('/mail-stage/mailbox/threads', { params }).then((r) => r.data),
+  mailboxThreadDetail: (threadKey, params = {}) =>
+    api.get(`/mail-stage/mailbox/threads/${encodeURIComponent(threadKey)}`, { params }).then((r) => r.data),
   patchItem: (id, payload) => api.patch(`/mail-stage/items/${id}`, payload).then((r) => r.data),
   listAttachments: (id) => api.get(`/mail-stage/items/${id}/attachments`).then((r) => r.data),
   crossResearch: (id) => api.get(`/mail-stage/items/${id}/research`).then((r) => r.data),
   applyAction: (id, payload) => api.post(`/mail-stage/items/${id}/actions`, payload).then((r) => r.data),
+  confirmItem: (id, payload = {}) => api.post(`/mail-stage/items/${id}/confirm`, payload).then((r) => r.data),
   actionEvents: (id) => api.get(`/mail-stage/items/${id}/actions/events`).then((r) => r.data),
+  confirmBatch: (payload) => api.post('/mail-stage/items/confirm-batch', payload).then((r) => r.data),
   commitBatch: (payload) => api.post('/mail-stage/items/commit-batch', payload).then((r) => r.data),
   enrichAttachments: (params = {}) => api.post('/mail-stage/attachments/enrich', {}, { params }).then((r) => r.data),
   repairMissingAttachments: (payload = {}) => api.post('/mail-stage/attachments/repair-missing', payload).then((r) => r.data),
+  analyzeAttachment: (attachmentId, payload = {}) =>
+    api.post(`/mail-stage/attachments/${attachmentId}/analyze`, payload).then((r) => r.data),
+  runReclassification: (payload = {}) =>
+    api.post('/mail-stage/reclassification/run', payload).then((r) => r.data),
+  resetSoft: (payload = {}) =>
+    api.post('/mail-stage/reset-soft', payload).then((r) => r.data),
+  tracking: () => api.get('/mail-stage/tracking').then((r) => r.data),
   cronState: () => api.get('/mail-stage/cron/state').then((r) => r.data),
   patchCronState: (payload) => api.patch('/mail-stage/cron/state', payload).then((r) => r.data),
   kpis: () => api.get('/mail-stage/kpis').then((r) => r.data),
@@ -222,4 +244,7 @@ export const emailStageApi = {
     const access = tokenStore.getAccess()
     return `${baseURL}/mail-stage/attachments/${attachmentId}/file?token=${encodeURIComponent(access || '')}`
   },
+  upsertAttachmentInvoice: (attachmentId, payload) =>
+    api.put(`/mail-stage/attachments/${attachmentId}/invoice`, payload).then((r) => r.data),
+  timesheetDomainConcept: () => api.get('/mail-stage/timesheet-domain-concept').then((r) => r.data),
 }

@@ -65,6 +65,7 @@ REQUIRED_CODES = [
     "forklift_license",
     "lift_platform_license",
     "welder_pass",
+    "first_aid_certificate",
     "a1",
     "insurance",
 ]

@@ -25,6 +25,7 @@ settings = get_settings()
 
 TYPE_HINTS: list[tuple[str, tuple[str, ...]]] = [
     ("a1", ("a1", "bescheinigung", "zaświadczenie")),
+    ("first_aid_certificate", ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")),
     ("insurance", ("versicherung", "insurance", "ubezpieczenie")),
     ("forklift_license", ("stapler", "forklift", "wozek widlowy")),
     ("lift_platform_license", ("hebebuehne", "hebebühne", "podest ruchomy")),
@@ -34,6 +35,7 @@ TYPE_HINTS: list[tuple[str, tuple[str, ...]]] = [
 
 ALLOWED_DOC_TYPE_CODES = (
     "a1",
+    "first_aid_certificate",
     "insurance",
     "forklift_license",
     "lift_platform_license",
@@ -238,7 +240,7 @@ VISION_SYSTEM_PROMPT = (
     "Antworte ausschliesslich als JSON-Objekt mit den Keys: "
     "ocr_text_polish (string), translation_de (string), "
     "document_type_code (string, einer von "
-    "a1, insurance, tax_certificate, forklift_license, lift_platform_license, welder_pass, other_proof, other), "
+    "a1, first_aid_certificate, insurance, tax_certificate, forklift_license, lift_platform_license, welder_pass, other_proof, other), "
     "issue_date (string YYYY-MM-DD oder null), "
     "expiry_date (string YYYY-MM-DD oder null), "
     "schein_number (string oder null), "
@@ -323,7 +325,7 @@ def _vision_json_to_metadata(
         flags.append("unresolved_document_type")
     if code not in {"tax_certificate"} and not data.get("expiry_date"):
         flags.append("missing_expiry")
-    if code not in {"tax_certificate"} and not data.get("schein_number"):
+    if code not in {"tax_certificate", "first_aid_certificate"} and not data.get("schein_number"):
         flags.append("missing_reference")
     try:
         confidence = float(data.get("confidence") or 0.5)
@@ -403,7 +405,7 @@ def extract_metadata(
         "Extrahiere strukturiert aus Dokumenttext Felder als JSON mit Keys: "
         "document_type_code, issue_date, expiry_date, schein_number, contractor_hint, confidence, alternatives, flags. "
         "document_type_code nur aus "
-        "[a1,insurance,tax_certificate,forklift_license,lift_platform_license,welder_pass,other_proof,other]. "
+        "[a1,first_aid_certificate,insurance,tax_certificate,forklift_license,lift_platform_license,welder_pass,other_proof,other]. "
         "Datum im Format YYYY-MM-DD. confidence 0..1.\n"
         f"Dateiname: {filename}\n"
         f"Contractor-Hinweis: {contractor_hint or ''}\n"

@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import mimetypes
+import threading
 from pathlib import Path
+from datetime import datetime
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -16,13 +18,25 @@ from app.core.db import SessionLocal, get_db
 from app.models.mail_stage import MailStageAttachment, MailStageItem
 from app.models.user import User
 from app.schemas.email_stage import (
+    EmailStageAttachmentAnalyzeRequest,
+    EmailStageAttachmentAnalyzeResponse,
+    EmailStageBatchConfirmRequest,
+    EmailStageBatchConfirmResponse,
     EmailStageBatchCommitRequest,
     EmailStageBatchCommitResponse,
+    EmailStageBulkReclassificationRequest,
+    EmailStageBulkReclassificationResponse,
+    EmailStageSoftResetRequest,
+    EmailStageSoftResetResponse,
+    EmailStageTrackingResponse,
     EmailStageAttachmentRepairRequest,
     EmailStageAttachmentRepairResponse,
     EmailStageCronStatePatchRequest,
     EmailStageCronStateRead,
     EmailStageKpiResponse,
+    EmailStageCancelRunningRunsRequest,
+    EmailStageCancelRunningRunsResponse,
+    EmailStageConfirmRequest,
     EmailStageActionEventRead,
     EmailStageActionRequest,
     EmailStageActionResponse,
@@ -33,13 +47,25 @@ from app.schemas.email_stage import (
     EmailStagePreflightResponse,
     EmailStageReconciliationResponse,
     EmailStageRunRead,
+    EmailStageRunProgressResponse,
     EmailStageRunStartRequest,
     EmailStageScanRequest,
     EmailStageScanResponse,
     EmailStageResearchResponse,
+    MailboxFolderListResponse,
+    MailboxFolderRead,
+    MailboxMessageListResponse,
+    MailboxMessageRead,
+    MailboxThreadDetailResponse,
+    MailboxThreadListResponse,
+    MailboxThreadRead,
+    MailArchiveListResponse,
+    MailArchiveItemRead,
 )
 from app.services.email_stage import (
+    analyze_stage_attachment,
     apply_stage_item_action,
+    batch_confirm_stage_items,
     batch_commit_stage_items,
     build_stage_kpis,
     build_reconciliation,
@@ -47,17 +73,32 @@ from app.services.email_stage import (
     patch_cron_state,
     process_pending_attachment_enrichment,
     repair_stage_items_missing_attachments,
+    run_bulk_reclassification,
+    soft_reset_stage_items,
+    build_stage_tracking,
     build_stage_item_research,
     create_stage_run,
     get_stage_run,
+    build_run_progress,
+    cancel_running_runs,
+    get_latest_running_run,
+    list_running_runs,
     list_stage_action_events,
     list_stage_attachments,
     list_stage_items,
+    list_mail_archive,
+    list_mailbox_folders,
+    list_mailbox_messages,
+    list_mailbox_threads,
+    get_mailbox_thread_detail,
     preflight_mailbox,
     run_stage_ingestion_full,
     scan_mailbox_stage1,
+    confirm_stage_item,
+    upsert_invoice_for_stage_attachment,
     update_run_status,
     update_stage_item,
+    get_timesheet_domain_concept,
 )
 from app.services.graph_mail import GraphMailError
 
@@ -85,6 +126,23 @@ def _enrich_stage_background(mailbox: str) -> None:
         process_pending_attachment_enrichment(db, mailbox=mailbox, limit=500)
     finally:
         db.close()
+
+
+def _spawn_stage_background_workers(*, run_id: UUID, top: int, mailbox: str) -> None:
+    ingest_thread = threading.Thread(
+        target=_run_stage_background,
+        args=(run_id, int(top)),
+        daemon=True,
+        name=f"stage-ingest-{run_id}",
+    )
+    enrich_thread = threading.Thread(
+        target=_enrich_stage_background,
+        args=(mailbox,),
+        daemon=True,
+        name=f"stage-enrich-{run_id}",
+    )
+    ingest_thread.start()
+    enrich_thread.start()
 
 
 @router.post("/preflight", response_model=EmailStagePreflightResponse, summary="Check mailbox access")
@@ -122,11 +180,30 @@ def start_run(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> EmailStageRunRead:
+    del bg
     mailbox = _default_mailbox()
+    cancel_running_runs(db, mailbox=mailbox, stale_only=True, reason="stale_no_progress")
+    still_running = list_running_runs(db, mailbox=mailbox)
+    if still_running:
+        raise HTTPException(
+            status_code=409,
+            detail="Es läuft bereits ein Stage-Run. Bitte zuerst 'hängende Runs beenden' oder den aktiven Run pausieren/abbrechen.",
+        )
     run = create_stage_run(db, mailbox=mailbox, mode=payload.mode)
     run = update_run_status(db, run_id=run.id, status="running")
-    bg.add_task(_run_stage_background, run.id, int(payload.top))
-    bg.add_task(_enrich_stage_background, mailbox)
+    _spawn_stage_background_workers(run_id=run.id, top=int(payload.top), mailbox=mailbox)
+    return EmailStageRunRead.model_validate(run)
+
+
+@router.get("/runs/active", response_model=EmailStageRunRead, summary="Get active running run")
+def active_run(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageRunRead:
+    mailbox = _default_mailbox()
+    run = get_latest_running_run(db, mailbox=mailbox)
+    if run is None:
+        raise HTTPException(status_code=404, detail="No active run")
     return EmailStageRunRead.model_validate(run)
 
 
@@ -141,6 +218,19 @@ def run_status(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     return EmailStageRunRead.model_validate(run)
+
+
+@router.get("/runs/{run_id}/progress", response_model=EmailStageRunProgressResponse, summary="Get detailed async run progress")
+def run_progress(
+    run_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageRunProgressResponse:
+    try:
+        payload = build_run_progress(db, run_id=run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return EmailStageRunProgressResponse(**payload)
 
 
 @router.post("/runs/{run_id}/pause", response_model=EmailStageRunRead, summary="Pause run")
@@ -164,11 +254,16 @@ def resume_run(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> EmailStageRunRead:
+    del bg
     try:
         run = update_run_status(db, run_id=run_id, status="running")
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    bg.add_task(_run_stage_background, run.id, int(max(1, min(top, 200))))
+    _spawn_stage_background_workers(
+        run_id=run.id,
+        top=int(max(1, min(top, 200))),
+        mailbox=run.mailbox,
+    )
     return EmailStageRunRead.model_validate(run)
 
 
@@ -183,6 +278,23 @@ def cancel_run(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return EmailStageRunRead.model_validate(run)
+
+
+@router.post("/runs/cancel-running", response_model=EmailStageCancelRunningRunsResponse, summary="Cancel running stage runs (optionally stale-only)")
+def cancel_running(
+    payload: EmailStageCancelRunningRunsRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageCancelRunningRunsResponse:
+    mailbox = _default_mailbox()
+    out = cancel_running_runs(
+        db,
+        mailbox=mailbox,
+        stale_only=payload.stale_only,
+        stale_after_seconds=payload.stale_after_seconds or 90,
+        reason="stale_no_progress" if payload.stale_only else "manual_bulk_cancel",
+    )
+    return EmailStageCancelRunningRunsResponse(**out)
 
 
 @router.get("/items", response_model=EmailStageListResponse, summary="List staged emails")
@@ -214,6 +326,110 @@ def list_items(
     return EmailStageListResponse(total=len(rows), items=[EmailStageItemRead.model_validate(r) for r in rows])
 
 
+@router.get("/archive", response_model=MailArchiveListResponse, summary="List archived/committed emails")
+def list_archive(
+    q: str | None = None,
+    classification_type: str | None = None,
+    entity_kind: str | None = None,
+    processing_state: str | None = None,
+    limit: int = 200,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> MailArchiveListResponse:
+    rows = list_mail_archive(
+        db,
+        q=q,
+        classification_type=classification_type,
+        entity_kind=entity_kind,
+        processing_state=processing_state,
+        limit=limit,
+    )
+    return MailArchiveListResponse(total=len(rows), items=[MailArchiveItemRead.model_validate(r) for r in rows])
+
+
+@router.get("/mailbox/folders", response_model=MailboxFolderListResponse, summary="List mailbox folders for classified view")
+def mailbox_folders(
+    mailbox: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> MailboxFolderListResponse:
+    target_mailbox = (mailbox or _default_mailbox()).strip()
+    rows = list_mailbox_folders(db, mailbox=target_mailbox)
+    return MailboxFolderListResponse(total=len(rows), items=[MailboxFolderRead.model_validate(r) for r in rows])
+
+
+@router.get("/mailbox/messages", response_model=MailboxMessageListResponse, summary="List mailbox messages")
+def mailbox_messages(
+    mailbox: str | None = None,
+    folder_id: str | None = None,
+    q: str | None = None,
+    classification_type: str | None = None,
+    entity_kind: str | None = None,
+    date_from: datetime | None = None,
+    date_to: datetime | None = None,
+    limit: int = 200,
+    offset: int = 0,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> MailboxMessageListResponse:
+    target_mailbox = (mailbox or _default_mailbox()).strip()
+    rows = list_mailbox_messages(
+        db,
+        mailbox=target_mailbox,
+        folder_id=folder_id,
+        q=q,
+        classification_type=classification_type,
+        entity_kind=entity_kind,
+        date_from=date_from,
+        date_to=date_to,
+        limit=limit,
+        offset=offset,
+    )
+    return MailboxMessageListResponse(total=len(rows), items=[MailboxMessageRead.model_validate(r) for r in rows])
+
+
+@router.get("/mailbox/threads", response_model=MailboxThreadListResponse, summary="List mailbox threads")
+def mailbox_threads(
+    mailbox: str | None = None,
+    folder_id: str | None = None,
+    q: str | None = None,
+    classification_type: str | None = None,
+    entity_kind: str | None = None,
+    limit: int = 200,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> MailboxThreadListResponse:
+    target_mailbox = (mailbox or _default_mailbox()).strip()
+    rows = list_mailbox_threads(
+        db,
+        mailbox=target_mailbox,
+        folder_id=folder_id,
+        q=q,
+        classification_type=classification_type,
+        entity_kind=entity_kind,
+        limit=limit,
+    )
+    return MailboxThreadListResponse(total=len(rows), items=[MailboxThreadRead.model_validate(r) for r in rows])
+
+
+@router.get("/mailbox/threads/{thread_key}", response_model=MailboxThreadDetailResponse, summary="Get mailbox thread detail")
+def mailbox_thread_detail(
+    thread_key: str,
+    mailbox: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> MailboxThreadDetailResponse:
+    target_mailbox = (mailbox or _default_mailbox()).strip()
+    try:
+        thread, messages = get_mailbox_thread_detail(db, thread_key=thread_key, mailbox=target_mailbox)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return MailboxThreadDetailResponse(
+        thread=MailboxThreadRead.model_validate(thread),
+        messages=[MailboxMessageRead.model_validate(r) for r in messages],
+    )
+
+
 @router.patch("/items/{item_id}", response_model=EmailStageItemRead, summary="Edit prematching/classification")
 def patch_item(
     item_id: UUID,
@@ -243,7 +459,15 @@ def list_attachments(
     if not item:
         raise HTTPException(status_code=404, detail="Stage item not found")
     rows = list_stage_attachments(db, item_id=item_id)
-    return [EmailStageAttachmentRead.model_validate(r) for r in rows]
+    out: list[EmailStageAttachmentRead] = []
+    for r in rows:
+        payload = EmailStageAttachmentRead.model_validate(r).model_dump()
+        features = r.extracted_features or {}
+        flags = list(features.get("analysis_flags") or [])
+        payload["translation_text_de"] = features.get("translation_text_de")
+        payload["is_broken"] = ("file_missing_broken" in flags) or (not Path(r.storage_path).exists())
+        out.append(EmailStageAttachmentRead(**payload))
+    return out
 
 
 @router.get("/items/{item_id}/research", response_model=EmailStageResearchResponse, summary="Cross research for stage item")
@@ -292,6 +516,47 @@ def apply_action(
     )
 
 
+@router.post("/items/{item_id}/confirm", response_model=EmailStageActionResponse, summary="One-click confirm staged item")
+def confirm_item(
+    item_id: UUID,
+    payload: EmailStageConfirmRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageActionResponse:
+    try:
+        item, event = confirm_stage_item(
+            db,
+            item_id=item_id,
+            only_ready=payload.only_ready,
+            min_matching_score=payload.min_matching_score,
+            allow_manual_without_ocr=payload.allow_manual_without_ocr,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return EmailStageActionResponse(
+        ok=True,
+        item=EmailStageItemRead.model_validate(item),
+        event=EmailStageActionEventRead.model_validate(event),
+    )
+
+
+@router.post("/items/confirm-batch", response_model=EmailStageBatchConfirmResponse, summary="Confirm selected stage items in small batches")
+def confirm_batch(
+    payload: EmailStageBatchConfirmRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageBatchConfirmResponse:
+    out = batch_confirm_stage_items(
+        db,
+        item_ids=payload.item_ids,
+        batch_size=payload.batch_size,
+        only_ready=payload.only_ready,
+        min_matching_score=payload.min_matching_score,
+        allow_manual_without_ocr=payload.allow_manual_without_ocr,
+    )
+    return EmailStageBatchConfirmResponse(ok=True, **out)
+
+
 @router.post("/items/commit-batch", response_model=EmailStageBatchCommitResponse, summary="Commit stage items in small batches")
 def commit_batch(
     payload: EmailStageBatchCommitRequest,
@@ -314,6 +579,61 @@ def run_attachment_enrichment(
     _: User = Depends(get_current_user),
 ) -> dict:
     return process_pending_attachment_enrichment(db, mailbox=_default_mailbox(), limit=limit)
+
+
+@router.post("/attachments/{attachment_id}/analyze", response_model=EmailStageAttachmentAnalyzeResponse, summary="Analyze single attachment (OCR/translation/hints)")
+def analyze_attachment(
+    attachment_id: UUID,
+    payload: EmailStageAttachmentAnalyzeRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageAttachmentAnalyzeResponse:
+    try:
+        out = analyze_stage_attachment(
+            db,
+            attachment_id=attachment_id,
+            force=payload.force,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return EmailStageAttachmentAnalyzeResponse(**out)
+
+
+@router.post("/reclassification/run", response_model=EmailStageBulkReclassificationResponse, summary="Run bulk OCR+reclassification for stage attachments")
+def run_reclassification(
+    payload: EmailStageBulkReclassificationRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageBulkReclassificationResponse:
+    out = run_bulk_reclassification(
+        db,
+        limit=payload.limit,
+        only_staged=payload.only_staged,
+        full_scan=payload.full_scan,
+    )
+    return EmailStageBulkReclassificationResponse(**out)
+
+
+@router.post("/reset-soft", response_model=EmailStageSoftResetResponse, summary="Soft reset staged/archive items for full reclassification")
+def reset_soft(
+    payload: EmailStageSoftResetRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageSoftResetResponse:
+    out = soft_reset_stage_items(
+        db,
+        include_archived=payload.include_archived,
+        requeue_ocr_failed=payload.requeue_ocr_failed,
+    )
+    return EmailStageSoftResetResponse(**out)
+
+
+@router.get("/tracking", response_model=EmailStageTrackingResponse, summary="Tracking counters for stage diagnostics")
+def tracking(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageTrackingResponse:
+    return EmailStageTrackingResponse(**build_stage_tracking(db))
 
 
 @router.post("/attachments/repair-missing", response_model=EmailStageAttachmentRepairResponse, summary="Repair stage items with missing attachment rows")
@@ -404,6 +724,23 @@ def attachment_file(
     return FileResponse(path=file_path, media_type=media_type, filename=row.attachment_name)
 
 
+@router.put("/attachments/{attachment_id}/invoice", summary="Upsert invoice metadata for staged attachment")
+def upsert_attachment_invoice(
+    attachment_id: UUID,
+    payload: dict,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return upsert_invoice_for_stage_attachment(
+            db,
+            attachment_id=attachment_id,
+            payload=payload or {},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/reconciliation", response_model=EmailStageReconciliationResponse, summary="Compare Graph vs Stage counts")
 def reconciliation(
     top: int = 200,
@@ -412,3 +749,10 @@ def reconciliation(
 ) -> EmailStageReconciliationResponse:
     mailbox = _default_mailbox()
     return EmailStageReconciliationResponse(**build_reconciliation(db, mailbox=mailbox, top=top))
+
+
+@router.get("/timesheet-domain-concept", summary="Timesheet domain concept proposal")
+def timesheet_domain_concept(
+    _: User = Depends(get_current_user),
+) -> dict:
+    return get_timesheet_domain_concept()

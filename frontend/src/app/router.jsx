@@ -7,6 +7,7 @@ import { CustomersPage } from '../pages/CustomersPage'
 import { EmailImportWizardPage } from '../pages/EmailImportWizardPage'
 import { InboxPage } from '../pages/InboxPage'
 import { LoginPage } from '../pages/LoginPage'
+import { MailboxPage } from '../pages/MailboxPage'
 import { NotFoundPage } from '../pages/NotFoundPage'
 import { PlaceholderPage } from '../pages/PlaceholderPage'
 import { SettingsPage } from '../pages/SettingsPage'
@@ -90,6 +91,14 @@ export const router = createBrowserRouter([
       {
         path: 'inbox/sharepoint-migration',
         element: <SharepointMigrationPage />,
+      },
+      {
+        path: 'mailbox',
+        element: <MailboxPage />,
+      },
+      {
+        path: 'mailbox/thread/:threadKey',
+        element: <MailboxPage />,
       },
       { path: 'einstellungen', element: <SettingsPage /> },
     ],

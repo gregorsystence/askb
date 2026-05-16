@@ -56,6 +56,8 @@ class EntityStatus(str, enum.Enum):
 
 class DocumentTypeCode(str, enum.Enum):
     a1 = "a1"
+    first_aid_certificate = "first_aid_certificate"
+    trade_registration = "trade_registration"
     forklift_license = "forklift_license"
     welder_pass = "welder_pass"
     lift_platform_license = "lift_platform_license"

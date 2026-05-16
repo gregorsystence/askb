@@ -23,5 +23,13 @@ export const NAV_ITEMS = [
   },
   { to: '/abrechnungslaeufe', label: 'Abrechnungslaeufe', icon: 'billing' },
   { to: '/inbox', label: 'Import / Inbox', icon: 'inbox' },
+  {
+    to: '/mailbox',
+    label: 'E-Mail-Postfach',
+    icon: 'inbox',
+    children: [
+      { to: '/mailbox', label: 'Verlaeufe' },
+    ],
+  },
   { to: '/einstellungen', label: 'Einstellungen', icon: 'settings' },
 ]

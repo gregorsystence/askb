@@ -45,6 +45,7 @@ class DocumentType(Base, TimestampMixin):
         unique=True,
     )
     label_de: Mapped[str] = mapped_column(String(128), nullable=False)
+    file_format: Mapped[str] = mapped_column(String(16), nullable=False, default="PDF")
     has_expiry: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_mandatory_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 

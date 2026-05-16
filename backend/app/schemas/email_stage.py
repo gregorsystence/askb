@@ -18,7 +18,7 @@ ALLOWED_CLASSIFICATION_TYPES = {
     "sonstiges",
 }
 
-ALLOWED_ENTITY_KINDS = {"subunternehmer", "kunde", "lieferant", "unknown"}
+ALLOWED_ENTITY_KINDS = {"subunternehmer", "kunde", "mandant", "lieferant", "unknown"}
 
 
 class EmailStagePreflightResponse(BaseModel):
@@ -47,6 +47,8 @@ class EmailStageAttachmentRead(BaseModel):
     text_is_empty: bool
     extracted_features: dict | None = None
     extracted_classification: str | None = None
+    translation_text_de: str | None = None
+    is_broken: bool = False
     existing_document_id: str | None = None
     is_duplicate: bool
     created_at: datetime
@@ -73,6 +75,9 @@ class EmailStageItemRead(BaseModel):
     body_preview: str | None = None
     signature_text: str | None = None
     classification_type: str
+    classification_label_de: str | None = None
+    storage_concept_status: str | None = None
+    storage_concept_label: str | None = None
     entity_kind: str
     prematch_entity_id: str | None = None
     prematch_label: str | None = None
@@ -86,6 +91,7 @@ class EmailStageItemRead(BaseModel):
     attachment_count: int
     processing_state: str
     committed_at: datetime | None = None
+    stage_timeline: list[dict] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
 
@@ -120,6 +126,21 @@ class EmailStageRunRead(BaseModel):
     last_error: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class EmailStageRunProgressResponse(BaseModel):
+    run_id: UUID
+    mailbox: str
+    status: str
+    current_phase: str
+    phase_reason: str | None = None
+    last_progress_at: datetime | None = None
+    is_stale: bool = False
+    stale_for_seconds: int = 0
+    phases: dict = Field(default_factory=dict)
+    counters: dict = Field(default_factory=dict)
+    item_counts: dict = Field(default_factory=dict)
+    attachment_counts: dict = Field(default_factory=dict)
 
 
 class EmailStageRunStartRequest(BaseModel):
@@ -182,6 +203,8 @@ class EmailStageResearchResponse(BaseModel):
     item_id: str
     best: EmailStageResearchBucket
     alternatives: EmailStageResearchBucket
+    takeover_suggestion: dict = Field(default_factory=dict)
+    invoice_candidate: dict = Field(default_factory=dict)
 
 
 class EmailStageActionRequest(BaseModel):
@@ -210,7 +233,7 @@ class EmailStageActionResponse(BaseModel):
 
 class EmailStageBatchCommitRequest(BaseModel):
     item_ids: list[UUID] = Field(default_factory=list)
-    batch_size: int = Field(default=50, ge=1, le=200)
+    batch_size: int = Field(default=50, ge=1, le=100)
     only_ready: bool = True
 
 
@@ -229,6 +252,104 @@ class EmailStageBatchCommitResponse(BaseModel):
     total_failed: int
     remaining: int
     chunks: list[EmailStageBatchCommitChunkResult] = Field(default_factory=list)
+
+
+class EmailStageBatchConfirmRequest(BaseModel):
+    item_ids: list[UUID] = Field(default_factory=list)
+    batch_size: int = Field(default=50, ge=1, le=100)
+    only_ready: bool = True
+    min_matching_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    allow_manual_without_ocr: bool = False
+
+
+class EmailStageBatchConfirmChunkResult(BaseModel):
+    batch_index: int
+    requested: int
+    processed: int
+    failed: int
+    failed_item_ids: list[str] = Field(default_factory=list)
+    skipped_item_ids: list[str] = Field(default_factory=list)
+
+
+class EmailStageBatchConfirmResponse(BaseModel):
+    ok: bool
+    total_requested: int
+    total_processed: int
+    total_failed: int
+    total_skipped: int
+    chunks: list[EmailStageBatchConfirmChunkResult] = Field(default_factory=list)
+
+
+class EmailStageConfirmRequest(BaseModel):
+    only_ready: bool = True
+    min_matching_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    allow_manual_without_ocr: bool = False
+
+
+class EmailStageAttachmentAnalyzeRequest(BaseModel):
+    force: bool = False
+
+
+class EmailStageAttachmentAnalyzeResponse(BaseModel):
+    attachment_id: str
+    ocr_status: str
+    ocr_text: str | None = None
+    translation_text_de: str | None = None
+    classification_hint: str | None = None
+    confidence: float = 0.0
+    reasons: list[str] = Field(default_factory=list)
+    flags: list[str] = Field(default_factory=list)
+
+
+class EmailStageBulkReclassificationRequest(BaseModel):
+    limit: int = Field(default=300, ge=1, le=1000)
+    only_staged: bool = True
+    full_scan: bool = True
+
+
+class EmailStageBulkReclassificationResponse(BaseModel):
+    ok: bool
+    processed: int
+    failed: int
+    remaining: int
+    failed_attachment_ids: list[str] = Field(default_factory=list)
+
+
+class EmailStageSoftResetRequest(BaseModel):
+    include_archived: bool = True
+    requeue_ocr_failed: bool = True
+
+
+class EmailStageSoftResetResponse(BaseModel):
+    ok: bool
+    reset_items: int
+    requeued_attachments: int
+    broken_attachments: int
+
+
+class EmailStageTrackingResponse(BaseModel):
+    total_stage: int
+    total_archived: int
+    ocr_failed: int
+    missing_files: int
+    running_runs: int = 0
+    stale_running_runs: int = 0
+    running_run_ids: list[str] = Field(default_factory=list)
+    matching_checks: dict = Field(default_factory=dict)
+    broken_attachment_ids_sample: list[str] = Field(default_factory=list)
+
+
+class EmailStageCancelRunningRunsRequest(BaseModel):
+    stale_only: bool = True
+    stale_after_seconds: int | None = Field(default=None, ge=30, le=86400)
+
+
+class EmailStageCancelRunningRunsResponse(BaseModel):
+    ok: bool
+    stale_only: bool
+    running_before: int
+    cancelled: int
+    cancelled_run_ids: list[str] = Field(default_factory=list)
 
 
 class EmailStageAttachmentRepairRequest(BaseModel):
@@ -269,3 +390,100 @@ class EmailStageKpiResponse(BaseModel):
     sonstiges_count: int
     auto_match_rate: float
     review_rate: float
+
+
+class MailArchiveItemRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    message_id_o365: str
+    internet_message_id: str | None = None
+    message_folder: str | None = None
+    message_sender_email: str | None = None
+    message_sender_name: str | None = None
+    message_subject: str | None = None
+    message_text: str | None = None
+    message_mailbox: str
+    classification_type: str | None = None
+    entity_kind: str | None = None
+    matching_score: float | None = None
+    matching_quality: str | None = None
+    processing_state: str
+    committed_at: datetime | None = None
+    source_stage_item_id: UUID | None = None
+    created_at: datetime
+
+
+class MailArchiveListResponse(BaseModel):
+    total: int
+    items: list[MailArchiveItemRead]
+
+
+class MailboxFolderRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    mailbox: str
+    folder_id_o365: str
+    parent_folder_id_o365: str | None = None
+    display_name: str
+    relative_path: str
+    depth: int
+    is_selectable: bool
+    message_count: int
+    latest_message_date: datetime | None = None
+
+
+class MailboxFolderListResponse(BaseModel):
+    total: int
+    items: list[MailboxFolderRead]
+
+
+class MailboxMessageRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    mailbox: str
+    message_id_o365: str
+    internet_message_id: str | None = None
+    conversation_id: str | None = None
+    thread_key: str | None = None
+    folder_id_o365: str | None = None
+    folder_path: str | None = None
+    direction: str | None = None
+    sender_email: str | None = None
+    sender_name: str | None = None
+    subject: str | None = None
+    message_date: datetime | None = None
+    has_attachments: bool
+    classification_type: str | None = None
+    entity_kind: str | None = None
+    matching_score: float | None = None
+    processing_state: str
+
+
+class MailboxMessageListResponse(BaseModel):
+    total: int
+    items: list[MailboxMessageRead]
+
+
+class MailboxThreadRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    mailbox: str
+    thread_key: str
+    subject_normalized: str | None = None
+    last_message_date: datetime | None = None
+    message_count: int
+    participants_json: dict | None = None
+
+
+class MailboxThreadListResponse(BaseModel):
+    total: int
+    items: list[MailboxThreadRead]
+
+
+class MailboxThreadDetailResponse(BaseModel):
+    thread: MailboxThreadRead
+    messages: list[MailboxMessageRead]

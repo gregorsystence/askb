@@ -1,0 +1,59 @@
+"""Invoice domain metadata linked to generic documents."""
+from __future__ import annotations
+
+import uuid
+from datetime import date
+from decimal import Decimal
+
+from sqlalchemy import Date, ForeignKey, Index, Numeric, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import UUID as PGUUID
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.db import Base
+from app.models._base import SoftDeleteMixin, TimestampMixin, uuid_pk
+
+
+class DocumentInvoice(Base, TimestampMixin, SoftDeleteMixin):
+    __tablename__ = "documents_invoices"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    document_id: Mapped[uuid.UUID] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    sender_type: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    invoice_type: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    paid_status: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    value_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    invoice_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    invoice_nr: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+
+    sender_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sender_firstname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sender_company: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sender_street: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sender_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sender_hausnr: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    sender_plz: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    sender_city: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    sender_country: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    recipient_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    recipient_firstname: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    recipient_company: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    recipient_street: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    recipient_hausnr: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    recipient_city: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    recipient_plz: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    recipient_country: Mapped[str | None] = mapped_column(String(128), nullable=True)
+
+    source_stage_item_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    __table_args__ = (
+        UniqueConstraint("document_id", name="uq_documents_invoices_document_id"),
+        Index("ix_documents_invoices_sender_invoice_type", "sender_type", "invoice_type"),
+    )

@@ -30,6 +30,18 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "is_mandatory_default": True,
     },
     {
+        "code": DocumentTypeCode.first_aid_certificate.value,
+        "label_de": "Ersthelferbescheinigung",
+        "has_expiry": True,
+        "is_mandatory_default": False,
+    },
+    {
+        "code": DocumentTypeCode.trade_registration.value,
+        "label_de": "Gewerbeanmeldung",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+    },
+    {
         "code": DocumentTypeCode.forklift_license.value,
         "label_de": "Staplerschein",
         "has_expiry": True,
@@ -123,7 +135,11 @@ def seed_document_types() -> tuple[int, int]:
     created = 0
     updated = 0
     with SessionLocal() as db:
-        for entry in DOCUMENT_TYPE_SEEDS:
+        for seed_entry in DOCUMENT_TYPE_SEEDS:
+            entry = {
+                **seed_entry,
+                "file_format": str(seed_entry.get("file_format") or "PDF").upper(),
+            }
             existing = db.execute(
                 select(DocumentType).where(DocumentType.code == entry["code"])
             ).scalar_one_or_none()

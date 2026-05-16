@@ -16,10 +16,12 @@ from app.api.deps import get_current_user, get_current_user_from_bearer_or_query
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.models.document import Document, DocumentType
+from app.models.document_invoice import DocumentInvoice
 from app.models.import_batch import ImportBatch
 from app.models.import_batch import ImportItem
 from app.models.user import User
 from app.services import document_import
+from app.services import document_invoices
 from app.services.document_rename_sync import apply_sync, preview_candidates
 
 
@@ -158,11 +160,93 @@ def list_document_types(
             "id": str(r.id),
             "code": r.code,
             "label_de": r.label_de,
+            "file_format": r.file_format,
             "has_expiry": r.has_expiry,
             "is_mandatory_default": r.is_mandatory_default,
         }
         for r in rows
     ]
+
+
+def _serialize_document_invoice(row: DocumentInvoice) -> dict[str, Any]:
+    return {
+        "id": str(row.id),
+        "document_id": str(row.document_id),
+        "sender_type": row.sender_type,
+        "invoice_type": row.invoice_type,
+        "paid_status": row.paid_status,
+        "value_euro": float(row.value_euro) if row.value_euro is not None else None,
+        "invoice_date": row.invoice_date.isoformat() if row.invoice_date else None,
+        "invoice_nr": row.invoice_nr,
+        "sender_name": row.sender_name,
+        "sender_firstname": row.sender_firstname,
+        "sender_company": row.sender_company,
+        "sender_street": row.sender_street,
+        "sender_email": row.sender_email,
+        "sender_hausnr": row.sender_hausnr,
+        "sender_plz": row.sender_plz,
+        "sender_city": row.sender_city,
+        "sender_country": row.sender_country,
+        "recipient_name": row.recipient_name,
+        "recipient_firstname": row.recipient_firstname,
+        "recipient_company": row.recipient_company,
+        "recipient_street": row.recipient_street,
+        "recipient_hausnr": row.recipient_hausnr,
+        "recipient_city": row.recipient_city,
+        "recipient_plz": row.recipient_plz,
+        "recipient_country": row.recipient_country,
+        "source_stage_item_id": str(row.source_stage_item_id) if row.source_stage_item_id else None,
+        "notes": row.notes,
+    }
+
+
+@router.get("/invoices", summary="List invoice domain rows")
+def list_document_invoices(
+    sender_type: str | None = None,
+    invoice_type: str | None = None,
+    paid_status: str | None = None,
+    limit: int = Query(default=200, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    rows = document_invoices.list_invoice_rows(
+        db,
+        sender_type=sender_type,
+        invoice_type=invoice_type,
+        paid_status=paid_status,
+        limit=limit,
+    )
+    return [_serialize_document_invoice(row) for row in rows]
+
+
+@router.get("/{document_id}/invoice", summary="Get invoice domain row by document")
+def get_document_invoice(
+    document_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    row = document_invoices.get_invoice_by_document_id(db, document_id=document_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Invoice metadata not found")
+    return _serialize_document_invoice(row)
+
+
+@router.put("/{document_id}/invoice", summary="Create or update invoice metadata by document")
+def upsert_document_invoice(
+    document_id: UUID,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        row = document_invoices.upsert_invoice_by_document_id(
+            db,
+            document_id=document_id,
+            payload=payload or {},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _serialize_document_invoice(row)
 
 
 @router.get("/contractor-certificate-status")

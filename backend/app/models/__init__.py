@@ -7,6 +7,15 @@ from app.models.customer import Customer
 from app.models.customer_contact import CustomerContact
 from app.models.customer_timesheet_entry import CustomerTimesheetEntry
 from app.models.document import Document, DocumentType
+from app.models.document_invoice import DocumentInvoice
+from app.models.documents_email import (
+    DocumentsEmail,
+    DocumentsEmailAttachment,
+    DocumentsEmailFolder,
+    DocumentsEmailMatch,
+    DocumentsEmailRecipient,
+    DocumentsEmailThread,
+)
 from app.models.import_batch import ImportBatch, ImportItem
 from app.models.mail_stage import MailStageActionEvent, MailStageAttachment, MailStageItem, MailStageMailboxState, MailStageRun
 from app.models.mail_storage import MailStorage, MailStorageAttachment
@@ -29,7 +38,14 @@ __all__ = [
     "CustomerContact",
     "CustomerTimesheetEntry",
     "Document",
+    "DocumentInvoice",
     "DocumentType",
+    "DocumentsEmail",
+    "DocumentsEmailAttachment",
+    "DocumentsEmailFolder",
+    "DocumentsEmailMatch",
+    "DocumentsEmailRecipient",
+    "DocumentsEmailThread",
     "ImportBatch",
     "ImportItem",
     "MailStageAttachment",
