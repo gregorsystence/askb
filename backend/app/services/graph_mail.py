@@ -1,0 +1,311 @@
+"""Microsoft Graph Mail helper client (app-only)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import time
+from typing import Any
+
+import requests
+
+from app.core.config import get_settings
+
+
+settings = get_settings()
+
+
+class GraphMailError(RuntimeError):
+    pass
+
+
+@dataclass
+class GraphMessage:
+    id: str
+    internet_message_id: str | None
+    subject: str | None
+    sender_name: str | None
+    sender_email: str | None
+    received_at: str | None
+    sent_at: str | None
+    body_preview: str | None
+    has_attachments: bool
+    parent_folder_id: str | None = None
+
+
+@dataclass
+class GraphAttachmentMeta:
+    id: str
+    name: str
+    content_type: str | None
+    size: int | None
+    is_inline: bool
+    odata_type: str | None = None
+
+
+@dataclass
+class GraphMailFolder:
+    id: str
+    display_name: str | None
+    parent_folder_id: str | None
+
+
+@dataclass
+class GraphMessagePage:
+    messages: list[GraphMessage]
+    next_link: str | None
+
+
+class GraphMailClient:
+    def __init__(self) -> None:
+        self._token: str | None = None
+
+    def _require_auth_config(self) -> None:
+        if not settings.ms_graph_tenant_id or not settings.ms_graph_client_id:
+            raise GraphMailError("MS Graph tenant/client config missing")
+        if not settings.ms_graph_client_secret_value:
+            raise GraphMailError("MS Graph client secret missing")
+
+    def _fetch_token(self) -> str:
+        self._require_auth_config()
+        token_url = f"https://login.microsoftonline.com/{settings.ms_graph_tenant_id}/oauth2/v2.0/token"
+        payload = {
+            "client_id": settings.ms_graph_client_id,
+            "client_secret": settings.ms_graph_client_secret_value,
+            "scope": settings.ms_graph_scope,
+            "grant_type": "client_credentials",
+        }
+        resp = requests.post(token_url, data=payload, timeout=30)
+        if resp.status_code >= 400:
+            raise GraphMailError(f"Token request failed: {resp.status_code} {resp.text[:400]}")
+        token = (resp.json() or {}).get("access_token")
+        if not token:
+            raise GraphMailError("No access token returned by MS Graph")
+        self._token = str(token)
+        return self._token
+
+    def _headers(self) -> dict[str, str]:
+        token = self._token or self._fetch_token()
+        return {"Authorization": f"Bearer {token}"}
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        base = settings.ms_graph_base.rstrip("/")
+        url = f"{base}/{path.lstrip('/')}"
+        return self._request_url(method, url, **kwargs)
+
+    def _request_url(self, method: str, url: str, **kwargs: Any) -> dict[str, Any]:
+        attempts = 0
+        while True:
+            attempts += 1
+            resp = requests.request(method, url, headers=self._headers(), timeout=60, **kwargs)
+            if resp.status_code == 401:
+                self._fetch_token()
+                resp = requests.request(method, url, headers=self._headers(), timeout=60, **kwargs)
+
+            if resp.status_code in {429, 500, 502, 503, 504} and attempts < 6:
+                retry_after = resp.headers.get("Retry-After")
+                delay = float(retry_after) if retry_after and retry_after.isdigit() else min(2 ** attempts, 15)
+                time.sleep(delay)
+                continue
+
+            if resp.status_code >= 400:
+                raise GraphMailError(f"Graph request failed: {resp.status_code} {resp.text[:500]}")
+            if resp.text:
+                try:
+                    return resp.json()
+                except ValueError:
+                    return {}
+            return {}
+
+    @staticmethod
+    def _to_message(raw: dict[str, Any]) -> GraphMessage:
+        from_obj = raw.get("from") or {}
+        email_address = (from_obj.get("emailAddress") or {}) if isinstance(from_obj, dict) else {}
+        return GraphMessage(
+            id=str(raw.get("id") or ""),
+            internet_message_id=raw.get("internetMessageId"),
+            subject=raw.get("subject"),
+            sender_name=email_address.get("name"),
+            sender_email=email_address.get("address"),
+            received_at=raw.get("receivedDateTime"),
+            sent_at=raw.get("sentDateTime"),
+            body_preview=raw.get("bodyPreview"),
+            has_attachments=bool(raw.get("hasAttachments")),
+            parent_folder_id=raw.get("parentFolderId"),
+        )
+
+    @staticmethod
+    def _to_attachment(raw: dict[str, Any]) -> GraphAttachmentMeta:
+        return GraphAttachmentMeta(
+            id=str(raw.get("id") or ""),
+            name=str(raw.get("name") or ""),
+            content_type=raw.get("contentType"),
+            size=raw.get("size"),
+            is_inline=bool(raw.get("isInline")),
+            odata_type=raw.get("@odata.type"),
+        )
+
+    def preflight(self, mailbox: str) -> None:
+        self._request(
+            "GET",
+            f"/users/{mailbox}/mailFolders/inbox/messages",
+            params={"$top": 1, "$select": "id"},
+        )
+
+    @staticmethod
+    def _to_folder(raw: dict[str, Any]) -> GraphMailFolder:
+        return GraphMailFolder(
+            id=str(raw.get("id") or ""),
+            display_name=raw.get("displayName"),
+            parent_folder_id=raw.get("parentFolderId"),
+        )
+
+    def list_mail_folders(self, mailbox: str) -> list[GraphMailFolder]:
+        folders: list[GraphMailFolder] = []
+        payload = self._request(
+            "GET",
+            f"/users/{mailbox}/mailFolders",
+            params={"$top": 200, "$select": "id,displayName,parentFolderId"},
+        )
+        while True:
+            rows = payload.get("value") or []
+            folders.extend(self._to_folder(r) for r in rows if isinstance(r, dict))
+            next_link = payload.get("@odata.nextLink")
+            if not next_link:
+                break
+            payload = self._request_url("GET", str(next_link))
+        return folders
+
+    def list_messages_page(
+        self,
+        mailbox: str,
+        *,
+        top: int = 100,
+        next_link: str | None = None,
+    ) -> GraphMessagePage:
+        if next_link:
+            payload = self._request_url("GET", next_link)
+        else:
+            payload = self._request(
+                "GET",
+                f"/users/{mailbox}/messages",
+                params={
+                    "$top": max(1, min(int(top), 200)),
+                    "$select": "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,bodyPreview,hasAttachments,parentFolderId",
+                    "$orderby": "receivedDateTime DESC",
+                },
+            )
+        rows = payload.get("value") or []
+        return GraphMessagePage(
+            messages=[self._to_message(r) for r in rows if isinstance(r, dict)],
+            next_link=payload.get("@odata.nextLink"),
+        )
+
+    def list_folder_messages_page(
+        self,
+        mailbox: str,
+        *,
+        folder_id: str,
+        top: int = 100,
+        next_link: str | None = None,
+    ) -> GraphMessagePage:
+        if next_link:
+            payload = self._request_url("GET", next_link)
+        else:
+            payload = self._request(
+                "GET",
+                f"/users/{mailbox}/mailFolders/{folder_id}/messages",
+                params={
+                    "$top": max(1, min(int(top), 200)),
+                    "$select": "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,bodyPreview,hasAttachments,parentFolderId",
+                    "$orderby": "receivedDateTime DESC",
+                },
+            )
+        rows = payload.get("value") or []
+        return GraphMessagePage(
+            messages=[self._to_message(r) for r in rows if isinstance(r, dict)],
+            next_link=payload.get("@odata.nextLink"),
+        )
+
+    def list_messages_with_attachments(
+        self,
+        mailbox: str,
+        *,
+        top: int = 50,
+        folder: str = "inbox",
+    ) -> list[GraphMessage]:
+        limit = max(1, min(int(top), 200))
+        query = {
+            "$top": limit,
+            "$filter": "hasAttachments eq true",
+            "$select": "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,bodyPreview,hasAttachments",
+            "$orderby": "receivedDateTime DESC",
+        }
+        try:
+            payload = self._request(
+                "GET",
+                f"/users/{mailbox}/mailFolders/{folder}/messages",
+                params=query,
+            )
+            rows = payload.get("value") or []
+            return [self._to_message(r) for r in rows if isinstance(r, dict)]
+        except GraphMailError as exc:
+            # Some mailboxes reject this filter/sort combo with "InefficientFilter".
+            # Fallback: fetch sorted pages and apply hasAttachments filter client-side.
+            if "InefficientFilter" not in str(exc):
+                raise
+
+        collected: list[GraphMessage] = []
+        payload = self._request(
+            "GET",
+            f"/users/{mailbox}/mailFolders/{folder}/messages",
+            params={
+                "$top": min(limit, 100),
+                "$select": "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,bodyPreview,hasAttachments",
+                "$orderby": "receivedDateTime DESC",
+            },
+        )
+        while True:
+            rows = payload.get("value") or []
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                if not bool(row.get("hasAttachments")):
+                    continue
+                collected.append(self._to_message(row))
+                if len(collected) >= limit:
+                    return collected
+
+            next_url = payload.get("@odata.nextLink")
+            if not next_url:
+                break
+            payload = self._request_url("GET", str(next_url))
+
+        return collected
+
+    def list_attachments(self, mailbox: str, message_id: str) -> list[GraphAttachmentMeta]:
+        payload = self._request(
+            "GET",
+            f"/users/{mailbox}/messages/{message_id}/attachments",
+            params={"$top": 200},
+        )
+        rows = payload.get("value") or []
+        return [self._to_attachment(r) for r in rows if isinstance(r, dict)]
+
+    def download_file_attachment_bytes(self, mailbox: str, message_id: str, attachment_id: str) -> bytes:
+        payload: dict[str, Any] = {}
+        try:
+            payload = self._request(
+                "GET",
+                f"/users/{mailbox}/messages/{message_id}/attachments/{attachment_id}/microsoft.graph.fileAttachment",
+                params={"$select": "id,name,contentBytes,@odata.type"},
+            )
+        except GraphMailError:
+            payload = self._request(
+                "GET",
+                f"/users/{mailbox}/messages/{message_id}/attachments/{attachment_id}",
+            )
+        content = payload.get("contentBytes")
+        if not content:
+            raise GraphMailError("Attachment has no contentBytes (not a file attachment)")
+        import base64
+
+        return base64.b64decode(content)

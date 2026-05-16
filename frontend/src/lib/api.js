@@ -1,0 +1,225 @@
+import axios from 'axios'
+import { tokenStore } from './tokenStore'
+
+const baseURL = import.meta.env.VITE_API_URL || '/api/v1'
+
+export const api = axios.create({
+  baseURL,
+  timeout: 15000,
+})
+
+// Plain axios for unauthenticated calls / refresh, so it won't loop.
+const rawApi = axios.create({ baseURL, timeout: 15000 })
+
+api.interceptors.request.use((config) => {
+  const access = tokenStore.getAccess()
+  if (access) {
+    config.headers = config.headers ?? {}
+    config.headers.Authorization = `Bearer ${access}`
+  }
+  return config
+})
+
+let refreshPromise = null
+const logoutHandlers = new Set()
+
+export function onForcedLogout(handler) {
+  logoutHandlers.add(handler)
+  return () => logoutHandlers.delete(handler)
+}
+
+function forceLogout() {
+  tokenStore.clear()
+  for (const handler of logoutHandlers) {
+    try {
+      handler()
+    } catch (err) {
+      console.error('logout handler failed', err)
+    }
+  }
+}
+
+async function refreshTokens() {
+  const refresh = tokenStore.getRefresh()
+  if (!refresh) {
+    throw new Error('no refresh token')
+  }
+  const { data } = await rawApi.post('/auth/refresh', { refresh_token: refresh })
+  tokenStore.setTokens(data.access_token, data.refresh_token)
+  if (data.user) tokenStore.setUser(data.user)
+  return data.access_token
+}
+
+api.interceptors.response.use(
+  (resp) => resp,
+  async (error) => {
+    const original = error.config
+    if (!original) throw error
+
+    const status = error.response?.status
+    const isRefreshCall = original.url?.includes('/auth/refresh')
+    const isLoginCall = original.url?.includes('/auth/login')
+
+    if (status === 401 && !original._retry && !isRefreshCall && !isLoginCall) {
+      original._retry = true
+      try {
+        refreshPromise = refreshPromise || refreshTokens().finally(() => {
+          refreshPromise = null
+        })
+        const newAccess = await refreshPromise
+        original.headers = original.headers ?? {}
+        original.headers.Authorization = `Bearer ${newAccess}`
+        return api(original)
+      } catch (refreshErr) {
+        forceLogout()
+        throw refreshErr
+      }
+    }
+
+    throw error
+  },
+)
+
+export const authApi = {
+  login: (email, password) =>
+    rawApi.post('/auth/login', { email, password }).then((r) => r.data),
+  refresh: () => refreshTokens(),
+  logout: () => {
+    const refresh = tokenStore.getRefresh()
+    if (!refresh) return Promise.resolve()
+    return api
+      .post('/auth/logout', { refresh_token: refresh })
+      .catch(() => {})
+  },
+  me: () => api.get('/auth/me').then((r) => r.data),
+}
+
+export const contractorsApi = {
+  list: () => api.get('/contractors').then((r) => r.data),
+  get: (contractorId) =>
+    api.get(`/contractors/${contractorId}`).then((r) => r.data),
+  update: (contractorId, payload) =>
+    api.put(`/contractors/${contractorId}`, payload).then((r) => r.data),
+  create: (payload) =>
+    api.post('/contractors', payload).then((r) => r.data),
+  ocrSuggestions: (contractorId) =>
+    api.get(`/contractors/${contractorId}/ocr-suggestions`).then((r) => r.data),
+  applyDerived: (contractorId, payload) =>
+    api.patch(`/contractors/${contractorId}`, payload).then((r) => r.data),
+}
+
+export const documentsApi = {
+  list: (params = {}) => api.get('/documents', { params }).then((r) => r.data),
+  certificateStatus: () =>
+    api.get('/documents/contractor-certificate-status').then((r) => r.data),
+  matrix: () => api.get('/documents/matrix').then((r) => r.data),
+  documentTypes: () => api.get('/documents/document-types').then((r) => r.data),
+  fileUrl: (id) => {
+    const access = tokenStore.getAccess()
+    return `${baseURL}/documents/${id}/file?token=${encodeURIComponent(access || '')}`
+  },
+  fileBlob: (id) =>
+    api
+      .get(`/documents/${id}/file`, { responseType: 'blob' })
+      .then((r) => ({
+        blob: r.data,
+        contentType: r.headers?.['content-type'] || '',
+      })),
+}
+
+export const importApi = {
+  preflight: () => api.post('/documents/import-jobs/preflight', {}).then((r) => r.data),
+  createJob: () => api.post('/documents/import-jobs', {}).then((r) => r.data),
+  getJob: (jobId) => api.get(`/documents/import-jobs/${jobId}`).then((r) => r.data),
+  advanceJob: (jobId) =>
+    api.post(`/documents/import-jobs/${jobId}/advance`).then((r) => r.data),
+  deleteCandidate: (batchId, candidateId) =>
+    api.delete(`/documents/import-candidates/${candidateId}`, { params: { batch_id: batchId } }),
+  runContractor: (jobId, queueIndex, options = {}) =>
+    api
+      .post(`/documents/import-jobs/${jobId}/run-contractor/${queueIndex}`, {
+        skip_committed_sharepoint_files: Boolean(options.skipCommittedSharepointFiles),
+      })
+      .then((r) => r.data),
+  pauseJob: (jobId) =>
+    api.post(`/documents/import-jobs/${jobId}/pause`).then((r) => r.data),
+  resumeJob: (jobId) =>
+    api.post(`/documents/import-jobs/${jobId}/resume`).then((r) => r.data),
+  listCandidates: (batch_id, contractor_name) =>
+    api.get('/documents/import-candidates', { params: { batch_id, contractor_name } }).then((r) => r.data),
+  patchCandidate: (id, payload) =>
+    api.patch(`/documents/import-candidates/${id}`, payload).then((r) => r.data),
+  mergeCandidates: (batch_id, candidate_ids) =>
+    api
+      .post('/documents/import-candidates/merge', { batch_id, candidate_ids })
+      .then((r) => r.data),
+  unmergeCandidates: (batch_id, page_group_id) =>
+    api
+      .post('/documents/import-candidates/unmerge', { batch_id, page_group_id })
+      .then((r) => r.data),
+  commitCandidates: (batch_id, contractor_name = null) =>
+    api
+      .post('/documents/import-candidates/commit', { batch_id, contractor_name })
+      .then((r) => r.data),
+  manualMatch: (jobId, folder_name, contractor_id) =>
+    api
+      .post(`/documents/import-jobs/${jobId}/manual-match`, {
+        folder_name,
+        contractor_id,
+      })
+      .then((r) => r.data),
+  candidatePreviewUrl: (candidateId) => {
+    const access = tokenStore.getAccess()
+    return `${baseURL}/documents/import-candidates/${candidateId}/preview?token=${encodeURIComponent(
+      access || '',
+    )}`
+  },
+  migrationPreview: (params = {}) =>
+    api.get('/documents/import-migration/preview', { params }).then((r) => r.data),
+  migrationApply: (payload = {}) =>
+    api.post('/documents/import-migration/apply', payload).then((r) => r.data),
+}
+
+export const customersApi = {
+  list: (params = {}) => api.get('/customers', { params }).then((r) => r.data),
+  get: (id) => api.get(`/customers/${id}`).then((r) => r.data),
+  create: (payload) => api.post('/customers', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/customers/${id}`, payload).then((r) => r.data),
+}
+
+export const customerContactsApi = {
+  list: (params = {}) => api.get('/customer-contacts', { params }).then((r) => r.data),
+  create: (payload) => api.post('/customer-contacts', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/customer-contacts/${id}`, payload).then((r) => r.data),
+}
+
+export const emailStageApi = {
+  preflight: () => api.post('/mail-stage/preflight', {}).then((r) => r.data),
+  scan: (payload = {}) =>
+    api
+      .post('/mail-stage/scan', payload, { timeout: 180000 })
+      .then((r) => r.data),
+  startRun: (payload = {}) => api.post('/mail-stage/runs/start', payload).then((r) => r.data),
+  getRun: (runId) => api.get(`/mail-stage/runs/${runId}`).then((r) => r.data),
+  pauseRun: (runId) => api.post(`/mail-stage/runs/${runId}/pause`, {}).then((r) => r.data),
+  resumeRun: (runId, params = {}) =>
+    api.post(`/mail-stage/runs/${runId}/resume`, {}, { params }).then((r) => r.data),
+  cancelRun: (runId) => api.post(`/mail-stage/runs/${runId}/cancel`, {}).then((r) => r.data),
+  listItems: (params = {}) => api.get('/mail-stage/items', { params }).then((r) => r.data),
+  patchItem: (id, payload) => api.patch(`/mail-stage/items/${id}`, payload).then((r) => r.data),
+  listAttachments: (id) => api.get(`/mail-stage/items/${id}/attachments`).then((r) => r.data),
+  crossResearch: (id) => api.get(`/mail-stage/items/${id}/research`).then((r) => r.data),
+  applyAction: (id, payload) => api.post(`/mail-stage/items/${id}/actions`, payload).then((r) => r.data),
+  actionEvents: (id) => api.get(`/mail-stage/items/${id}/actions/events`).then((r) => r.data),
+  commitBatch: (payload) => api.post('/mail-stage/items/commit-batch', payload).then((r) => r.data),
+  enrichAttachments: (params = {}) => api.post('/mail-stage/attachments/enrich', {}, { params }).then((r) => r.data),
+  repairMissingAttachments: (payload = {}) => api.post('/mail-stage/attachments/repair-missing', payload).then((r) => r.data),
+  cronState: () => api.get('/mail-stage/cron/state').then((r) => r.data),
+  patchCronState: (payload) => api.patch('/mail-stage/cron/state', payload).then((r) => r.data),
+  kpis: () => api.get('/mail-stage/kpis').then((r) => r.data),
+  reconciliation: (params = {}) => api.get('/mail-stage/reconciliation', { params }).then((r) => r.data),
+  attachmentFileUrl: (attachmentId) => {
+    const access = tokenStore.getAccess()
+    return `${baseURL}/mail-stage/attachments/${attachmentId}/file?token=${encodeURIComponent(access || '')}`
+  },
+}

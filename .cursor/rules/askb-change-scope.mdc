@@ -1,0 +1,23 @@
+---
+description: Enforce strict change scope for ASKB work
+alwaysApply: true
+---
+
+# ASKB Change-Scope Guardrail (Strict)
+
+1. Every task must have an explicit allow-list of files/routes/modules. If the user did not specify one, ask first.
+2. Default deny: do not edit files outside the allow-list.
+3. Never do drive-by changes (formatting, renames, refactors, dependency updates) outside the authorized scope.
+4. High-blast-radius files are blocked unless explicitly authorized in the same user request:
+   - `frontend/src/app/router.jsx`
+   - `frontend/src/app/navigation.js`
+   - `frontend/src/layouts/AppShell.jsx`
+   - `frontend/src/components/ui/*`
+   - `frontend/src/styles/*`
+   - `backend/app/core/*`
+5. If a shared-file change is required to complete the task:
+   - explain why it is required,
+   - ask for explicit approval,
+   - keep the diff minimal and isolated.
+6. Before finishing, verify all changed files are inside the approved scope.
+7. For ASKB specifically: never modify `Subunternehmer` and `Dokumente` pages unless the user explicitly requested those pages.

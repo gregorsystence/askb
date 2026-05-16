@@ -1,0 +1,517 @@
+"""Document and import wizard routes."""
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user, get_current_user_from_bearer_or_query
+from app.core.config import get_settings
+from app.core.db import get_db
+from app.models.document import Document, DocumentType
+from app.models.import_batch import ImportBatch
+from app.models.import_batch import ImportItem
+from app.models.user import User
+from app.services import document_import
+from app.services.document_rename_sync import apply_sync, preview_candidates
+
+
+settings = get_settings()
+router = APIRouter(prefix="/documents", tags=["documents"])
+
+
+def _serialize_batch(batch: ImportBatch) -> dict[str, Any]:
+    return {
+        "id": str(batch.id),
+        "kind": batch.kind,
+        "source_label": batch.source_label,
+        "status": batch.status,
+        "started_at": batch.started_at.isoformat() if batch.started_at else None,
+        "finished_at": batch.finished_at.isoformat() if batch.finished_at else None,
+    }
+
+
+def _derive_next_actions(batch: ImportBatch, state: dict[str, Any]) -> list[str]:
+    if batch.status == "rejected":
+        return ["resume_job"]
+    step = state.get("current_step") or "scan"
+    if step == "done":
+        return []
+    if step == "scan":
+        return ["run_contractor", "pause_job"]
+    if step == "extract":
+        return ["pause_job"]
+    if step in {"review", "commit"}:
+        unresolved = int(state.get("review_unresolved_count") or 0)
+        if unresolved > 0:
+            return ["validate_candidate", "commit_contractor", "pause_job"]
+        return ["commit_contractor", "pause_job"]
+    return ["pause_job"]
+
+
+def _derive_next_action_label(actions: list[str]) -> str:
+    if not actions:
+        return "Abgeschlossen"
+    labels = {
+        "run_contractor": "Contractor starten (Scan + Extract)",
+        "validate_candidate": "Review offen (oder direkt committen)",
+        "commit_contractor": "Contractor committen",
+        "pause_job": "Job pausieren",
+        "resume_job": "Job fortsetzen",
+    }
+    return labels.get(actions[0], actions[0])
+
+
+def _enrich_state_for_ui(state: dict[str, Any], batch: ImportBatch) -> dict[str, Any]:
+    out = dict(state or {})
+    queue_raw = list(out.get("queue") or [])
+    contractors_raw = list(out.get("contractors") or [])
+    # Backward compatibility: support both state keys, but keep "queue" canonical.
+    queue = queue_raw or contractors_raw
+    idx = int(out.get("current_contractor_index") or 0)
+    if idx < 0:
+        idx = 0
+    if queue and idx >= len(queue):
+        idx = len(queue) - 1
+    out["job"] = _serialize_batch(batch)
+    out["queue"] = queue
+    out["contractors"] = queue
+    out["current_contractor_index"] = idx
+    out["current_contractor_name"] = queue[idx]["name"] if 0 <= idx < len(queue) else None
+    out["current_contractor_progress"] = f"{max(0, idx + 1)} / {len(queue)}" if queue else "0 / 0"
+    actions = _derive_next_actions(batch, out)
+    out["next_allowed_actions"] = actions
+    out["next_action_label"] = _derive_next_action_label(actions)
+    return out
+
+
+@router.get("", summary="List documents")
+def list_documents(
+    contractor_id: UUID | None = None,
+    limit: int = Query(default=200, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    stmt = select(Document).where(Document.deleted_at.is_(None)).order_by(Document.created_at.desc()).limit(limit)
+    if contractor_id:
+        stmt = stmt.where(Document.owner_kind == "contractor", Document.owner_id == contractor_id)
+    rows = db.execute(stmt).scalars().all()
+    import_item_ids = [r.import_item_id for r in rows if r.import_item_id]
+    import_items: dict[Any, ImportItem] = {}
+    if import_item_ids:
+        import_rows = db.execute(
+            select(ImportItem).where(ImportItem.id.in_(import_item_ids))
+        ).scalars().all()
+        import_items = {row.id: row for row in import_rows}
+    return [
+        {
+            "id": str(r.id),
+            "document_type_id": str(r.document_type_id),
+            "original_filename": r.original_filename,
+            "mime_type": r.mime_type,
+            "size_bytes": r.size_bytes,
+            "owner_kind": r.owner_kind,
+            "owner_id": str(r.owner_id) if r.owner_id else None,
+            "valid_from": r.valid_from.isoformat() if r.valid_from else None,
+            "valid_until": r.valid_until.isoformat() if r.valid_until else None,
+            "reference_no": r.reference_no,
+            "content_hash": r.content_hash,
+            "sharepoint_item_id": r.sharepoint_item_id,
+            "sharepoint_web_url": _sharepoint_url_from_notes(r.notes),
+            "review_status": r.review_status,
+            "status": r.status,
+            "source": r.source,
+            "ocr_text": r.ocr_text,
+            "translation_text_de": r.translation_text_de,
+            "raw_payload": (import_items.get(r.import_item_id).raw_payload if r.import_item_id and import_items.get(r.import_item_id) else None),
+            "extracted": (import_items.get(r.import_item_id).extracted if r.import_item_id and import_items.get(r.import_item_id) else None),
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        }
+        for r in rows
+    ]
+
+
+def _sharepoint_url_from_notes(notes_raw: str | None) -> str | None:
+    try:
+        notes = json.loads(notes_raw or "{}")
+    except json.JSONDecodeError:
+        return None
+    url = notes.get("sharepoint_web_url")
+    return str(url).strip() if url else None
+
+
+@router.get("/document-types", summary="List document types")
+def list_document_types(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    rows = db.execute(select(DocumentType).order_by(DocumentType.code.asc())).scalars().all()
+    return [
+        {
+            "id": str(r.id),
+            "code": r.code,
+            "label_de": r.label_de,
+            "has_expiry": r.has_expiry,
+            "is_mandatory_default": r.is_mandatory_default,
+        }
+        for r in rows
+    ]
+
+
+@router.get("/contractor-certificate-status")
+def certificate_status(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    return document_import.certificate_status_for_contractors(db)
+
+
+@router.get("/matrix")
+def matrix(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    return document_import.full_document_matrix(db)
+
+
+@router.get("/{document_id}/file", summary="Get document file")
+def get_document_file(
+    document_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> FileResponse:
+    row = db.get(Document, document_id)
+    if not row or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Document not found")
+    file_path = Path(row.file_path)
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Document file missing on server")
+    return FileResponse(path=str(file_path), filename=row.original_filename)
+
+
+@router.post("/import-jobs/preflight")
+def preflight_import(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    return document_import.get_directory_preview(db, settings.sharepoint_import_default_url)
+
+
+@router.post("/import-jobs")
+def create_import_job(
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    batch = document_import.create_import_job(db, user.id, settings.sharepoint_import_default_url)
+    _, state = document_import.get_job_state(db, batch.id)
+    return {"id": str(batch.id), **_enrich_state_for_ui(state, batch)}
+
+
+@router.get("/import-jobs/{job_id}")
+def get_import_job(
+    job_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        batch, state = document_import.get_job_state(db, job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _enrich_state_for_ui(state, batch)
+
+
+@router.post("/import-jobs/{job_id}/advance")
+def advance_import_job(
+    job_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        batch, state = document_import.advance_job(db, job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _enrich_state_for_ui(state, batch)
+
+
+@router.post("/import-jobs/{job_id}/run-contractor/{queue_index}")
+def run_import_contractor(
+    job_id: UUID,
+    queue_index: int,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    payload = payload or {}
+    try:
+        batch, state = document_import.run_contractor(
+            db,
+            job_id,
+            queue_index,
+            skip_committed_sharepoint_files=bool(payload.get("skip_committed_sharepoint_files")),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _enrich_state_for_ui(state, batch)
+
+
+@router.post("/import-jobs/{job_id}/pause")
+def pause_import_job(
+    job_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        batch = document_import.pause_job(db, job_id)
+        _, state = document_import.get_job_state(db, job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _enrich_state_for_ui(state, batch)
+
+
+@router.post("/import-jobs/{job_id}/resume")
+def resume_import_job(
+    job_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        batch = document_import.resume_job(db, job_id)
+        _, state = document_import.get_job_state(db, job_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _enrich_state_for_ui(state, batch)
+
+
+@router.post("/import-jobs/{job_id}/manual-match")
+def manual_match_import_folder(
+    job_id: UUID,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    folder_name = str(payload.get("folder_name") or "").strip()
+    contractor_id = payload.get("contractor_id")
+    if not folder_name or not contractor_id:
+        raise HTTPException(status_code=400, detail="folder_name and contractor_id required")
+    try:
+        batch, state = document_import.manual_match_folder(db, job_id, folder_name, UUID(str(contractor_id)))
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return _enrich_state_for_ui(state, batch)
+
+
+@router.get("/import-candidates")
+def list_import_candidates(
+    batch_id: UUID | None = None,
+    contractor_name: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    rows = document_import.list_candidates(db, batch_id=batch_id, contractor_name=contractor_name)
+    return [
+        {
+            "id": str(r.id),
+            "batch_id": str(r.batch_id),
+            "raw_payload": r.raw_payload,
+            "extracted": r.extracted,
+            "review_status": r.review_status,
+            "conflict_reason": r.conflict_reason,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+            "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+        }
+        for r in rows
+    ]
+
+
+@router.get("/import-candidates/{candidate_id}/preview")
+def preview_import_candidate(
+    candidate_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user_from_bearer_or_query),
+) -> FileResponse:
+    row = db.get(ImportItem, candidate_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Import candidate not found")
+
+    raw = row.raw_payload if isinstance(row.raw_payload, dict) else {}
+    temp_file_path = raw.get("temp_file_path")
+    if not temp_file_path:
+        raise HTTPException(status_code=404, detail="Preview file not available")
+
+    file_path = Path(str(temp_file_path))
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Preview file missing on server")
+
+    filename = str(raw.get("original_filename") or f"{candidate_id}.pdf")
+    return FileResponse(
+        path=str(file_path),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'inline; filename="{filename}"'},
+    )
+
+
+@router.patch("/import-candidates/{candidate_id}")
+def patch_import_candidate(
+    candidate_id: UUID,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    patch = dict(payload or {})
+    for key in ("issue_date", "expiry_date"):
+        if patch.get(key):
+            try:
+                patch[key] = date.fromisoformat(str(patch[key]))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid {key}") from exc
+    try:
+        row = document_import.patch_candidate(db, candidate_id, patch)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {
+        "id": str(row.id),
+        "batch_id": str(row.batch_id),
+        "raw_payload": row.raw_payload,
+        "extracted": row.extracted,
+        "review_status": row.review_status,
+        "conflict_reason": row.conflict_reason,
+    }
+
+
+@router.delete("/import-candidates/{candidate_id}")
+def delete_import_candidate(
+    candidate_id: UUID,
+    batch_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        document_import.delete_import_candidate(db, batch_id, candidate_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True}
+
+
+@router.post("/import-candidates/merge")
+def merge_candidates(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        batch_id = UUID(str(payload.get("batch_id")))
+        candidate_ids = [UUID(str(x)) for x in (payload.get("candidate_ids") or [])]
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid batch_id/candidate_ids") from exc
+    try:
+        group_id = document_import.merge_candidates_into_group(db, batch_id, candidate_ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"page_group_id": group_id}
+
+
+@router.post("/import-candidates/unmerge")
+def unmerge_candidates(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        batch_id = UUID(str(payload.get("batch_id")))
+        page_group_id = str(payload.get("page_group_id") or "")
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid batch_id/page_group_id") from exc
+    try:
+        count = document_import.unmerge_group(db, batch_id, page_group_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"unmerged_count": count}
+
+
+@router.post("/import-candidates/commit")
+def commit_candidates(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        batch_id = UUID(str(payload.get("batch_id")))
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid batch_id") from exc
+    contractor_name = payload.get("contractor_name")
+    try:
+        created = document_import.commit_candidates(db, batch_id, contractor_name=contractor_name)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"created": created}
+
+
+@router.get("/import-migration/preview")
+def import_migration_preview(
+    limit: int = Query(default=200, ge=1, le=1000),
+    after_document_id: UUID | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    candidates = preview_candidates(
+        db,
+        limit=limit,
+        after_document_id=after_document_id,
+    )
+    return {
+        "count": len(candidates),
+        "items": [
+            {
+                "document_id": str(c.document_id),
+                "contractor_name": c.contractor_name,
+                "db_filename": c.db_filename,
+                "sharepoint_filename": c.sharepoint_filename,
+                "target_name": c.target_name,
+                "can_apply": c.can_apply,
+                "issue": c.issue,
+            }
+            for c in candidates
+        ],
+    }
+
+
+@router.post("/import-migration/apply")
+def import_migration_apply(
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    payload = payload or {}
+    limit = int(payload.get("limit") or 200)
+    if limit < 1 or limit > 1000:
+        raise HTTPException(status_code=400, detail="limit must be between 1 and 1000")
+
+    after_document_id = None
+    if payload.get("after_document_id"):
+        try:
+            after_document_id = UUID(str(payload["after_document_id"]))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail="invalid after_document_id") from exc
+
+    doc_ids: list[UUID] = []
+    for raw in (payload.get("document_ids") or []):
+        try:
+            doc_ids.append(UUID(str(raw)))
+        except (TypeError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=f"invalid document_id: {raw}") from exc
+
+    outcome = apply_sync(
+        db,
+        document_ids=doc_ids or None,
+        limit=limit,
+        after_document_id=after_document_id,
+    )
+    return outcome
+

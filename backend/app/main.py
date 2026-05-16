@@ -1,0 +1,53 @@
+"""ASKB Backend FastAPI application entry point."""
+from __future__ import annotations
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from app.api.routes import auth as auth_routes
+from app.api.routes import customer_contacts as customer_contacts_routes
+from app.api.routes import customers as customers_routes
+from app.api.routes import contractors as contractors_routes
+from app.api.routes import documents as documents_routes
+from app.api.routes import email_stage as email_stage_routes
+from app.api.routes import mail_stage as mail_stage_routes
+from app.api.routes import health as health_routes
+from app.core.config import get_settings
+
+
+settings = get_settings()
+
+app = FastAPI(
+    title=settings.app_name,
+    version="0.1.0",
+    description=(
+        "ASKB Operations-, Dokumenten- und Abrechnungssystem - Phase 1: "
+        "Authentication, app shell, DB foundation."
+    ),
+    docs_url="/docs",
+    redoc_url="/redoc",
+    openapi_url="/openapi.json",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origin_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+app.include_router(health_routes.router)
+app.include_router(auth_routes.router, prefix="/api/v1")
+app.include_router(contractors_routes.router, prefix="/api/v1")
+app.include_router(documents_routes.router, prefix="/api/v1")
+app.include_router(customers_routes.router, prefix="/api/v1")
+app.include_router(customer_contacts_routes.router, prefix="/api/v1")
+app.include_router(email_stage_routes.router, prefix="/api/v1")
+app.include_router(mail_stage_routes.router, prefix="/api/v1")
+
+
+@app.get("/", tags=["root"], include_in_schema=False)
+def root() -> dict[str, str]:
+    return {"name": settings.app_name, "status": "running"}

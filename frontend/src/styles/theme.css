@@ -1,0 +1,159 @@
+@import 'tailwindcss';
+
+@import '@fontsource/inter/400.css';
+@import '@fontsource/inter/500.css';
+@import '@fontsource/inter/600.css';
+@import '@fontsource/inter/700.css';
+@import '@fontsource/rajdhani/500.css';
+@import '@fontsource/rajdhani/600.css';
+@import '@fontsource/rajdhani/700.css';
+
+@theme {
+  --color-bg-base: #0b1030;
+  --color-bg-base-2: #0e1640;
+  --color-bg-elev: #131a4a;
+  --color-bg-elev-2: #1a2363;
+  --color-border-glow: rgba(110, 154, 255, 0.25);
+  --color-border-strong: rgba(110, 154, 255, 0.5);
+  --color-accent: #6e9aff;
+  --color-accent-2: #b388ff;
+  --color-accent-soft: rgba(110, 154, 255, 0.18);
+  --color-text-primary: #eef2ff;
+  --color-text-muted: #9aa6d6;
+  --color-text-faint: #6c7aa8;
+  --color-danger: #ff6b8b;
+  --color-success: #6bffb1;
+  --color-warning: #ffd66b;
+
+  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-display: 'Rajdhani', 'Inter', sans-serif;
+
+  --radius-card: 4px;
+  --radius-button: 4px;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  min-height: 100%;
+  background-color: var(--color-bg-base);
+  color: var(--color-text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  background:
+    radial-gradient(1200px 800px at 80% -10%, rgba(179, 136, 255, 0.18), transparent 60%),
+    radial-gradient(900px 700px at -10% 110%, rgba(110, 154, 255, 0.18), transparent 60%),
+    linear-gradient(180deg, #080d28 0%, #0b1030 35%, #0e1640 100%);
+  background-attachment: fixed;
+}
+
+h1, h2, h3, .display {
+  font-family: var(--font-display);
+  letter-spacing: 0.04em;
+}
+
+.askb-glow {
+  box-shadow: 0 0 0 1px var(--color-border-glow),
+    0 10px 40px -10px rgba(110, 154, 255, 0.35);
+}
+
+.askb-card {
+  background: linear-gradient(180deg, rgba(19, 26, 74, 0.85), rgba(11, 16, 48, 0.85));
+  border: 1px solid var(--color-border-glow);
+  border-radius: var(--radius-card);
+  backdrop-filter: blur(6px);
+}
+
+.askb-hex-bg {
+  position: absolute;
+  inset: 0;
+  background-image: url('/hex-pattern.svg');
+  background-repeat: repeat;
+  background-size: 240px 240px;
+  opacity: 0.18;
+  pointer-events: none;
+  mix-blend-mode: screen;
+}
+
+.askb-button-primary {
+  background: linear-gradient(180deg, var(--color-accent) 0%, #4a76e0 100%);
+  color: #0a0f2b;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  border: 1px solid rgba(110, 154, 255, 0.7);
+  border-radius: var(--radius-button);
+  transition: box-shadow 160ms ease, transform 80ms ease;
+}
+
+.askb-button-primary:hover {
+  box-shadow: 0 0 24px rgba(110, 154, 255, 0.55);
+}
+
+.askb-button-primary:active {
+  transform: translateY(1px);
+}
+
+.askb-button-primary:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+.askb-input {
+  background: rgba(11, 16, 48, 0.7);
+  border: 1px solid var(--color-border-glow);
+  color: var(--color-text-primary);
+  border-radius: var(--radius-button);
+  padding: 0.65rem 0.9rem;
+  outline: none;
+  width: 100%;
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.askb-input:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px rgba(110, 154, 255, 0.18);
+}
+
+.askb-input[aria-invalid="true"] {
+  border-color: var(--color-danger);
+  box-shadow: 0 0 0 3px rgba(255, 107, 139, 0.18);
+}
+
+.askb-link {
+  color: var(--color-accent);
+  text-decoration: none;
+}
+
+.askb-link:hover {
+  text-decoration: underline;
+}
+
+::selection {
+  background: rgba(110, 154, 255, 0.4);
+  color: #fff;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(110, 154, 255, 0.25);
+  border-radius: 6px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(110, 154, 255, 0.45);
+}

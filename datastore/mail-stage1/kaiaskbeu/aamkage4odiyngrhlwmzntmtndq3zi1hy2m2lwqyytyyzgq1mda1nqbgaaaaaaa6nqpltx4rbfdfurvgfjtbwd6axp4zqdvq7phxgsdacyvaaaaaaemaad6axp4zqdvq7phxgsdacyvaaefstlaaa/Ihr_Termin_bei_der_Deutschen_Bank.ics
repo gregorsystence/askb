@@ -1,0 +1,126 @@
+BEGIN:VCALENDAR
+VERSION:2.0
+PRODID:-//Michael Angstadt//biweekly 0.6.8//EN
+METHOD:PUBLISH
+X-ALT-DESC;FMTTYPE=text/html:<!DOCTYPE HTML><html>\n<head>\n\n</head>\n<bod
+ y style="font-family: 'Arial', sans; font-weight: 300; max-width: 600px;">
+ \n\n\n\n<p>Diese E-Mail wurde automatisch generiert. Bitte antworten Sie n
+ icht darauf.</p>\n\n<p>Guten Tag kai bischoff,</p>\n\n<p>hiermit bestätige
+ n wir Ihnen Ihr Beratungsgespräch zum Thema "Banking".</p>\n\n<p align="ju
+ stify">\n<span style="font-weight: bold;">Mittwoch</span>,\n<span style="f
+ ont-weight: bold;">04.03.2026</span> um\n<span style="font-weight: bold;">
+ 11:00</span> Uhr</p>\n\n<p align="left"><span style="font-weight: bold;">F
+ iliale Wittenberg</span><br/>\n<span style="font-weight: bold;">Juristenst
+ raße 1-2</span><br/>\n<span style="font-weight: bold;">06886 Lutherstadt W
+ ittenberg</span>\n</p>\n\n<p><span style="font-weight: bold;">Beraterin: B
+ irte Biebow</span></p>\n<p><span style="font-weight: bold;">E-Mail: birte.
+ biebow@db.com</span></p>\n\n\n<p>Sollten Sie Ihren Termin nicht wahrnehmen 
+ können, bitten wir Sie, Ihren Termin\n<a href="https://www.deutsche-bank.d
+ e/opra4/pfb/advisor-appointments/#/cancel?source=email&id=71266461&action=
+ cancel&hash=07ce37a343fdf5457bd473b38605fe56abd07c220b41e83f37ce600a948d48
+ c9e79b9d1ffafeb8bd3df2ba840156ab9ccc5e66fda28c368be3b7aaaee">hier abzusage
+ n</a>.\nGerne können Sie anschließend direkt einen neuen Termin vereinbare
+ n.</p>\n\n<p>Bei Rückfragen können Sie uns gerne unter der Rufnummer\n<spa
+ n style="font-weight: bold;">+49 3491 4359 0</span> kontaktieren.</p>\n\n<
+ p>Für Ihre individuelle Beratung halten Sie bitte folgende Unterlagen bere
+ it:</p>\n\n<p> <ul>\n<li>Personalausweis/ Reisepass und Meldebescheinigung 
+ (< 6 Monate) und Aufenthaltstitel (bei Nicht EU-Bürgern)</li>\n<li>Steuer-
+ ID</li></ul>\n</p>\n\n\n<p>Wir freuen uns auf das Gespräch mit Ihnen.</p>\
+ n\n<p>Mit freundlichen Grüßen</p>\n\n<p>Ihre Deutsche Bank</p>\n\n\n<p cla
+ ss="legalReq">Die Europäische Kommission hat unter http://ec.europa.eu/con
+ sumers/odr/ eine Europäische Online-Streitbeilegungsplattform (OS-Plattfor
+ m) errichtet. Verbraucher können die OS-Plattform für die außergerichtlich
+ e Beilegung von Streitigkeiten aus Online-Verträgen mit in der EU niederge
+ lassenen Unternehmen nutzen.</p>\n\n<p class="legalReq">Informationen (ein
+ schließlich Pflichtangaben) zu einzelnen, innerhalb der EU tätigen Gesells
+ chaften und Zweigniederlassungen des Konzerns Deutsche Bank finden Sie unt
+ er https://www.deutsche-bank.de/Pflichtangaben. Diese E-Mail enthält vertr
+ auliche und/ oder rechtlich geschützte Informationen. Wenn Sie nicht der r
+ ichtige Adressat sind oder diese E-Mail irrtümlich erhalten haben, informi
+ eren Sie bitte sofort den Absender und vernichten Sie diese E-Mail. Das un
+ erlaubte Kopieren sowie die unbefugte Weitergabe dieser E-Mail ist nicht g
+ estattet.</p>\n\n<p class="legalReq">The European Commission has establish
+ ed a European online dispute resolution platform (OS platform) under http:
+ //ec.europa.eu/consumers/odr/. Consumers may use the OS platform to resolv
+ e disputes arising from online contracts with providers established in the 
+ EU.</p>\n\n<p class="legalReq">Please refer to https://www.db.com/disclosu
+ res for information (including mandatory corporate particulars) on selecte
+ d Deutsche Bank branches and group companies registered or incorporated in 
+ the European Union. This e-mail may contain confidential and/or privileged 
+ information. If you are not the intended recipient (or have received this 
+ e-mail in error) please notify the sender immediately and delete this e-ma
+ il. Any unauthorized copying, disclosure or distribution of the material i
+ n this e-mail is strictly forbidden.#</p>\n</body>\n</html>
+BEGIN:VEVENT
+UID:35e5f267-4eab-462e-9635-9af334462c08
+DTSTAMP:20260302T110327Z
+SUMMARY;LANGUAGE=DE_de:Ihr Termin bei der Deutschen Bank
+DTSTART:20260304T100000Z
+DTEND:20260304T110000Z
+ATTENDEE:mailto:kai.bischoff@askb.eu
+LOCATION;LANGUAGE=DE_de;CHARSET=UTF-8:Filiale Wittenberg\, Juristenstraße 1
+ -2\, 06886 Lutherstadt Wittenberg
+X-ALT-DESC;FMTTYPE=text/html:<!DOCTYPE HTML><html>\n<head>\n\n</head>\n<bod
+ y style="font-family: 'Arial', sans; font-weight: 300; max-width: 600px;">
+ \n\n\n\n<p>Diese E-Mail wurde automatisch generiert. Bitte antworten Sie n
+ icht darauf.</p>\n\n<p>Guten Tag kai bischoff,</p>\n\n<p>hiermit bestätige
+ n wir Ihnen Ihr Beratungsgespräch zum Thema "Banking".</p>\n\n<p align="ju
+ stify">\n<span style="font-weight: bold;">Mittwoch</span>,\n<span style="f
+ ont-weight: bold;">04.03.2026</span> um\n<span style="font-weight: bold;">
+ 11:00</span> Uhr</p>\n\n<p align="left"><span style="font-weight: bold;">F
+ iliale Wittenberg</span><br/>\n<span style="font-weight: bold;">Juristenst
+ raße 1-2</span><br/>\n<span style="font-weight: bold;">06886 Lutherstadt W
+ ittenberg</span>\n</p>\n\n<p><span style="font-weight: bold;">Beraterin: B
+ irte Biebow</span></p>\n<p><span style="font-weight: bold;">E-Mail: birte.
+ biebow@db.com</span></p>\n\n\n<p>Sollten Sie Ihren Termin nicht wahrnehmen 
+ können, bitten wir Sie, Ihren Termin\n<a href="https://www.deutsche-bank.d
+ e/opra4/pfb/advisor-appointments/#/cancel?source=email&id=71266461&action=
+ cancel&hash=07ce37a343fdf5457bd473b38605fe56abd07c220b41e83f37ce600a948d48
+ c9e79b9d1ffafeb8bd3df2ba840156ab9ccc5e66fda28c368be3b7aaaee">hier abzusage
+ n</a>.\nGerne können Sie anschließend direkt einen neuen Termin vereinbare
+ n.</p>\n\n<p>Bei Rückfragen können Sie uns gerne unter der Rufnummer\n<spa
+ n style="font-weight: bold;">+49 3491 4359 0</span> kontaktieren.</p>\n\n<
+ p>Für Ihre individuelle Beratung halten Sie bitte folgende Unterlagen bere
+ it:</p>\n\n<p> <ul>\n<li>Personalausweis/ Reisepass und Meldebescheinigung 
+ (< 6 Monate) und Aufenthaltstitel (bei Nicht EU-Bürgern)</li>\n<li>Steuer-
+ ID</li></ul>\n</p>\n\n\n<p>Wir freuen uns auf das Gespräch mit Ihnen.</p>\
+ n\n<p>Mit freundlichen Grüßen</p>\n\n<p>Ihre Deutsche Bank</p>\n\n\n<p cla
+ ss="legalReq">Die Europäische Kommission hat unter http://ec.europa.eu/con
+ sumers/odr/ eine Europäische Online-Streitbeilegungsplattform (OS-Plattfor
+ m) errichtet. Verbraucher können die OS-Plattform für die außergerichtlich
+ e Beilegung von Streitigkeiten aus Online-Verträgen mit in der EU niederge
+ lassenen Unternehmen nutzen.</p>\n\n<p class="legalReq">Informationen (ein
+ schließlich Pflichtangaben) zu einzelnen, innerhalb der EU tätigen Gesells
+ chaften und Zweigniederlassungen des Konzerns Deutsche Bank finden Sie unt
+ er https://www.deutsche-bank.de/Pflichtangaben. Diese E-Mail enthält vertr
+ auliche und/ oder rechtlich geschützte Informationen. Wenn Sie nicht der r
+ ichtige Adressat sind oder diese E-Mail irrtümlich erhalten haben, informi
+ eren Sie bitte sofort den Absender und vernichten Sie diese E-Mail. Das un
+ erlaubte Kopieren sowie die unbefugte Weitergabe dieser E-Mail ist nicht g
+ estattet.</p>\n\n<p class="legalReq">The European Commission has establish
+ ed a European online dispute resolution platform (OS platform) under http:
+ //ec.europa.eu/consumers/odr/. Consumers may use the OS platform to resolv
+ e disputes arising from online contracts with providers established in the 
+ EU.</p>\n\n<p class="legalReq">Please refer to https://www.db.com/disclosu
+ res for information (including mandatory corporate particulars) on selecte
+ d Deutsche Bank branches and group companies registered or incorporated in 
+ the European Union. This e-mail may contain confidential and/or privileged 
+ information. If you are not the intended recipient (or have received this 
+ e-mail in error) please notify the sender immediately and delete this e-ma
+ il. Any unauthorized copying, disclosure or distribution of the material i
+ n this e-mail is strictly forbidden.#</p>\n</body>\n</html>
+DESCRIPTION;LANGUAGE=DE_de;CHARSET=UTF-8:hiermit bestätigen wir Ihnen Ihr B
+ eratungsgespräch zum Thema "Banking".\nMittwoch\, 04.03.2026 um 11:00 Uhr\
+ n\nFiliale Wittenberg\nJuristenstraße 1-2\n06886 Lutherstadt Wittenberg\n\
+ nBeraterin: Birte Biebow\nE-Mail: birte.biebow@db.com\n\n\nBei Rückfragen 
+ können Sie uns gerne unter der Rufnummer +49 3491 4359 0 kontaktieren.\n\n
+ Mit freundlichen Grüßen\n\nIhre Deutsche Bank\n
+COLOR:blue
+ORGANIZER:mailto:no.reply@db.com
+BEGIN:VALARM
+ACTION:DISPLAY
+TRIGGER;VALUE=DATE-TIME:20260303T100000Z
+DESCRIPTION:Ihr Termin bei der Deutschen Bank
+END:VALARM
+END:VEVENT
+END:VCALENDAR

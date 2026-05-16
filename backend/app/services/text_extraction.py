@@ -1,0 +1,483 @@
+"""Text extraction and metadata parsing for document imports.
+
+Primary path: GPT-Vision (gpt-4o-mini) reads scanned PDFs page-by-page and
+returns a single JSON blob with original polish OCR text, German translation,
+and structured metadata. Fallback path uses pypdf text extraction for true
+text PDFs.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import re
+from dataclasses import dataclass, field
+from datetime import date
+from io import BytesIO
+from typing import Any
+
+import requests
+
+from app.core.config import get_settings
+
+
+settings = get_settings()
+
+
+TYPE_HINTS: list[tuple[str, tuple[str, ...]]] = [
+    ("a1", ("a1", "bescheinigung", "zaświadczenie")),
+    ("insurance", ("versicherung", "insurance", "ubezpieczenie")),
+    ("forklift_license", ("stapler", "forklift", "wozek widlowy")),
+    ("lift_platform_license", ("hebebuehne", "hebebühne", "podest ruchomy")),
+    ("welder_pass", ("schweisser", "schweißer", "spawacz")),
+    ("tax_certificate", ("steuerbescheinigung", "bescheinigung in steuersachen", "urzad skarbowy", "nip")),
+]
+
+ALLOWED_DOC_TYPE_CODES = (
+    "a1",
+    "insurance",
+    "forklift_license",
+    "lift_platform_license",
+    "welder_pass",
+    "tax_certificate",
+    "other_proof",
+    "other",
+)
+
+
+@dataclass
+class ExtractedMetadata:
+    document_type_code: str | None
+    issue_date: date | None
+    expiry_date: date | None
+    schein_number: str | None
+    contractor_hint: str | None
+    confidence: float
+    alternatives: list[str]
+    flags: list[str]
+    text_preview: str
+
+
+@dataclass
+class VisionResult:
+    """Combined result of a GPT-Vision call on a scanned PDF."""
+
+    ocr_text_polish: str = ""
+    translation_de: str = ""
+    metadata: ExtractedMetadata | None = None
+    raw_json: dict[str, Any] | None = None
+    page_count: int = 0
+    used_fallback: bool = False
+    error: str | None = None
+    derived_contact: dict[str, Any] | None = None
+    derived_contact_flags: list[str] = field(default_factory=list)
+
+
+def proper_case_words(value: str | None, max_length: int = 512) -> str | None:
+    """Rough title-case for German/Polish free text from OCR."""
+    if not value or not str(value).strip():
+        return None
+    s = " ".join(str(value).strip().split())
+    if len(s) > max_length:
+        s = s[:max_length]
+    parts: list[str] = []
+    for word in re.split(r"(\s+|[-/])", s):
+        if not word or re.fullmatch(r"\s+", word) or word in "-/":
+            parts.append(word)
+        elif word.isdigit() or re.fullmatch(r"\d+[A-Za-z]", word):
+            parts.append(word)
+        elif len(word) <= 3 and word.isupper():
+            parts.append(word.upper())
+        else:
+            parts.append(word[:1].upper() + word[1:].lower() if len(word) > 1 else word.upper())
+    out = "".join(parts)
+    return out if out.strip() else None
+
+
+def derived_contact_from_vision_json(data: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Normalize optional address/contact fields returned by Vision JSON."""
+    flags: list[str] = []
+    payload: dict[str, Any] = {}
+    addr = data.get("address_candidate")
+    if isinstance(addr, dict):
+        street = addr.get("street")
+        hn = addr.get("house_no")
+        plz = addr.get("postal_code")
+        city = addr.get("city")
+        country = addr.get("country")
+        combo: dict[str, Any] = {}
+        if street:
+            combo["street"] = proper_case_words(str(street))
+        if hn:
+            combo["house_number"] = str(hn).strip()[:32]
+        if plz:
+            combo["postal_code"] = str(plz).strip().replace(" ", "")[:16]
+        if city:
+            combo["city"] = proper_case_words(str(city))
+        if country:
+            combo["country"] = proper_case_words(str(country))
+        if combo:
+            flags.append("address_found")
+            payload["address"] = combo
+    phone = data.get("phone_candidate")
+    if phone and str(phone).strip():
+        flags.append("phone_found")
+        payload["phone"] = str(phone).strip()[:64]
+    email = data.get("email_candidate")
+    if email and str(email).strip() and "@" in str(email):
+        flags.append("email_found")
+        payload["email"] = str(email).strip().lower()[:255]
+    nip = data.get("nip_candidate")
+    if nip and str(nip).strip():
+        flags.append("nip_found")
+        payload["tax_id_pl_nip"] = str(nip).strip().replace(" ", "").replace("-", "")[:32]
+    return payload, flags
+
+
+def _parse_date(value: str | None) -> date | None:
+    if not value:
+        return None
+    value = value.strip()
+    if not value:
+        return None
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d-%m-%Y", "%Y/%m/%d", "%d/%m/%Y"):
+        try:
+            from datetime import datetime
+
+            return datetime.strptime(value, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def extract_text_from_pdf_bytes(pdf_bytes: bytes) -> str:
+    """Try to read embedded text from a PDF. Returns empty string on image-only PDFs."""
+    try:
+        import pypdf  # type: ignore
+    except Exception:
+        return ""
+
+    try:
+        reader = pypdf.PdfReader(BytesIO(pdf_bytes))
+        chunks = []
+        for page in reader.pages:
+            chunks.append(page.extract_text() or "")
+        return "\n".join(chunks).strip()
+    except Exception:
+        return ""
+
+
+def pdf_to_images(pdf_bytes: bytes, dpi: int = 180, max_pages: int = 6) -> list[bytes]:
+    """Render PDF pages to PNG byte strings (limited to max_pages for cost control)."""
+    try:
+        from pdf2image import convert_from_bytes  # type: ignore
+    except Exception:
+        return []
+    try:
+        images = convert_from_bytes(pdf_bytes, dpi=dpi, fmt="png")
+    except Exception:
+        return []
+    out: list[bytes] = []
+    for img in images[:max_pages]:
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        out.append(buf.getvalue())
+    return out
+
+
+def _build_data_url(png_bytes: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+
+
+def _heuristic_extract(text: str, filename: str, contractor_hint: str | None) -> ExtractedMetadata:
+    hay = f"{filename}\n{text}".lower()
+    alternatives: list[str] = []
+    best: str | None = None
+    for code, keys in TYPE_HINTS:
+        if any(k in hay for k in keys):
+            alternatives.append(code)
+            if not best:
+                best = code
+
+    date_matches = re.findall(r"\b(\d{2}[.\-]\d{2}[.\-]\d{4}|\d{4}-\d{2}-\d{2})\b", hay)
+    issue = _parse_date(date_matches[0]) if date_matches else None
+    expiry = _parse_date(date_matches[1]) if len(date_matches) > 1 else None
+
+    ref_match = re.search(r"(nr|no|numer|schein)[\s:._-]*([A-Z0-9/\-]{5,})", hay, flags=re.I)
+    ref = ref_match.group(2).strip() if ref_match else None
+
+    flags: list[str] = []
+    confidence = 0.4
+    if best:
+        confidence += 0.3
+    else:
+        flags.append("unresolved_document_type")
+    if not expiry:
+        flags.append("missing_expiry")
+    if not ref:
+        flags.append("missing_reference")
+    if confidence < 0.7:
+        flags.append("low_confidence")
+
+    return ExtractedMetadata(
+        document_type_code=best,
+        issue_date=issue,
+        expiry_date=expiry,
+        schein_number=ref,
+        contractor_hint=contractor_hint,
+        confidence=min(confidence, 0.99),
+        alternatives=alternatives,
+        flags=flags,
+        text_preview=text[:1200],
+    )
+
+
+VISION_SYSTEM_PROMPT = (
+    "Du bist ein praeziser Dokumentenparser fuer eingescannte Bescheinigungen "
+    "(haeufig polnisch, manchmal deutsch oder englisch). "
+    "Du erhaeltst eine oder mehrere Bildseiten eines einzigen Dokuments. "
+    "Antworte ausschliesslich als JSON-Objekt mit den Keys: "
+    "ocr_text_polish (string), translation_de (string), "
+    "document_type_code (string, einer von "
+    "a1, insurance, tax_certificate, forklift_license, lift_platform_license, welder_pass, other_proof, other), "
+    "issue_date (string YYYY-MM-DD oder null), "
+    "expiry_date (string YYYY-MM-DD oder null), "
+    "schein_number (string oder null), "
+    "contractor_name (string oder null), "
+    "confidence (float 0..1), "
+    "flags (array of strings), "
+    "address_candidate (object mit keys street, house_no, postal_code, city, country — jeweils string oder null), "
+    "phone_candidate (string oder null), "
+    "email_candidate (string oder null), "
+    "nip_candidate (string oder null, polnische NIP/Steuernummer)."
+)
+
+
+def _vision_request(
+    pages_png: list[bytes],
+    filename: str,
+    contractor_hint: str | None,
+) -> dict[str, Any] | None:
+    if not settings.openai_api_key or not pages_png:
+        return None
+
+    user_text = (
+        f"Dateiname: {filename}\n"
+        f"Erwarteter Contractor: {contractor_hint or 'unbekannt'}\n"
+        "Lies das Dokument vollstaendig aus. ocr_text_polish enthaelt den Originaltext "
+        "in der Originalsprache (Polnisch falls polnisch, sonst die Originalsprache). "
+        "translation_de ist die Volluebersetzung ins Deutsche. "
+        "document_type_code waehle gewissenhaft aus der erlaubten Liste. "
+        "Alle Datumsfelder normalisiert als YYYY-MM-DD. "
+        "Wenn im Dokument eine Wohn-/Geschaeftsadresse im Sinne eines Melde-/Kontaktdatums erkennbar ist, fuell address_candidate aus. "
+        "Antworte als JSON-Objekt ohne weitere Erklaerungen."
+    )
+
+    content: list[dict[str, Any]] = [{"type": "text", "text": user_text}]
+    for png in pages_png:
+        content.append(
+            {
+                "type": "image_url",
+                "image_url": {"url": _build_data_url(png), "detail": "high"},
+            }
+        )
+
+    try:
+        resp = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {settings.openai_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings.openai_model,
+                "temperature": 0,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": VISION_SYSTEM_PROMPT},
+                    {"role": "user", "content": content},
+                ],
+            },
+            timeout=300,
+        )
+        if resp.status_code >= 400:
+            return {"_error": f"OpenAI {resp.status_code}: {resp.text[:500]}"}
+        payload = resp.json()
+        raw_content = payload["choices"][0]["message"]["content"]
+        try:
+            return json.loads(raw_content)
+        except json.JSONDecodeError:
+            return {"_error": f"Vision returned non-JSON: {raw_content[:500]}"}
+    except Exception as exc:
+        return {"_error": f"Vision request failed: {exc}"}
+
+
+def _vision_json_to_metadata(
+    data: dict[str, Any],
+    contractor_hint: str | None,
+) -> ExtractedMetadata:
+    code = data.get("document_type_code")
+    if code not in ALLOWED_DOC_TYPE_CODES:
+        code = "other_proof" if code else None
+    flags = list(data.get("flags") or [])
+    if not code:
+        flags.append("unresolved_document_type")
+    if code not in {"tax_certificate"} and not data.get("expiry_date"):
+        flags.append("missing_expiry")
+    if code not in {"tax_certificate"} and not data.get("schein_number"):
+        flags.append("missing_reference")
+    try:
+        confidence = float(data.get("confidence") or 0.5)
+    except (TypeError, ValueError):
+        confidence = 0.5
+    if confidence < 0.7:
+        flags.append("low_confidence")
+
+    text_preview = (data.get("ocr_text_polish") or "")[:1200]
+    return ExtractedMetadata(
+        document_type_code=code,
+        issue_date=_parse_date(data.get("issue_date")),
+        expiry_date=_parse_date(data.get("expiry_date")),
+        schein_number=data.get("schein_number"),
+        contractor_hint=data.get("contractor_name") or contractor_hint,
+        confidence=confidence,
+        alternatives=[],
+        flags=flags,
+        text_preview=text_preview,
+    )
+
+
+def vision_ocr_and_extract(
+    pdf_bytes: bytes,
+    filename: str,
+    contractor_hint: str | None = None,
+) -> VisionResult:
+    """Run GPT-Vision on a scanned PDF. Falls back to pypdf text extraction.
+
+    Returns a VisionResult with original text, German translation and metadata.
+    """
+    pages = pdf_to_images(pdf_bytes, dpi=180, max_pages=6)
+    if pages and settings.openai_api_key:
+        data = _vision_request(pages, filename, contractor_hint)
+        if data and "_error" not in data:
+            meta = _vision_json_to_metadata(data, contractor_hint)
+            d_payload, d_flags = derived_contact_from_vision_json(data)
+            return VisionResult(
+                ocr_text_polish=str(data.get("ocr_text_polish") or "")[:12000],
+                translation_de=str(data.get("translation_de") or "")[:12000],
+                metadata=meta,
+                raw_json=data,
+                page_count=len(pages),
+                used_fallback=False,
+                error=None,
+                derived_contact=d_payload or None,
+                derived_contact_flags=d_flags,
+            )
+        error = data.get("_error") if isinstance(data, dict) else "vision_failed"
+        # Fall through to fallback
+    else:
+        error = "no_pages_or_no_api_key"
+
+    fallback_text = extract_text_from_pdf_bytes(pdf_bytes)
+    meta = _heuristic_extract(fallback_text, filename, contractor_hint)
+    return VisionResult(
+        ocr_text_polish=fallback_text[:12000],
+        translation_de="",
+        metadata=meta,
+        raw_json=None,
+        page_count=len(pages),
+        used_fallback=True,
+        error=error,
+    )
+
+
+def extract_metadata(
+    text: str,
+    filename: str,
+    contractor_hint: str | None = None,
+) -> ExtractedMetadata:
+    """Legacy text-only metadata path. Used only when no PDF bytes are available."""
+    heuristic = _heuristic_extract(text, filename, contractor_hint)
+    if not settings.openai_api_key or not text.strip():
+        return heuristic
+    prompt = (
+        "Extrahiere strukturiert aus Dokumenttext Felder als JSON mit Keys: "
+        "document_type_code, issue_date, expiry_date, schein_number, contractor_hint, confidence, alternatives, flags. "
+        "document_type_code nur aus "
+        "[a1,insurance,tax_certificate,forklift_license,lift_platform_license,welder_pass,other_proof,other]. "
+        "Datum im Format YYYY-MM-DD. confidence 0..1.\n"
+        f"Dateiname: {filename}\n"
+        f"Contractor-Hinweis: {contractor_hint or ''}\n"
+        f"Text:\n{text[:14000]}"
+    )
+    try:
+        resp = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {settings.openai_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings.openai_model,
+                "temperature": 0,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": "Du bist ein praeziser Dokumentenparser."},
+                    {"role": "user", "content": prompt},
+                ],
+            },
+            timeout=90,
+        )
+        if resp.status_code >= 400:
+            return heuristic
+        payload = resp.json()
+        ai = json.loads(payload["choices"][0]["message"]["content"])
+    except Exception:
+        return heuristic
+
+    return ExtractedMetadata(
+        document_type_code=ai.get("document_type_code") or heuristic.document_type_code,
+        issue_date=_parse_date(ai.get("issue_date")) or heuristic.issue_date,
+        expiry_date=_parse_date(ai.get("expiry_date")) or heuristic.expiry_date,
+        schein_number=ai.get("schein_number") or heuristic.schein_number,
+        contractor_hint=ai.get("contractor_hint") or heuristic.contractor_hint,
+        confidence=float(ai.get("confidence") or heuristic.confidence),
+        alternatives=list(ai.get("alternatives") or heuristic.alternatives),
+        flags=list(ai.get("flags") or heuristic.flags),
+        text_preview=heuristic.text_preview,
+    )
+
+
+def translate_to_german(text: str) -> str | None:
+    """Legacy translation helper. Vision path now produces translation directly."""
+    if not text or not text.strip() or not settings.openai_api_key:
+        return None
+    snippet = text[:6000]
+    try:
+        resp = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {settings.openai_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings.openai_model,
+                "temperature": 0.1,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "Du bist ein praezise arbeitender Uebersetzer fuer Behoerdendokumente.",
+                    },
+                    {
+                        "role": "user",
+                        "content": f"Uebersetze ins Deutsche, kurz und strukturiert:\n{snippet}",
+                    },
+                ],
+            },
+            timeout=120,
+        )
+        if resp.status_code >= 400:
+            return None
+        payload = resp.json()
+        return payload["choices"][0]["message"]["content"].strip() or None
+    except Exception:
+        return None
