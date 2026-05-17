@@ -9,8 +9,16 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class SupplierBase(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    first_name: str | None = Field(default=None, max_length=255)
     category: str | None = Field(default=None, max_length=128)
     email: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=64)
+    street: str | None = Field(default=None, max_length=4000)
+    house_number: str | None = Field(default=None, max_length=32)
+    postal_code: str | None = Field(default=None, max_length=32)
+    city: str | None = Field(default=None, max_length=128)
+    country: str | None = Field(default=None, max_length=128)
+    tax_id: str | None = Field(default=None, max_length=64)
     status: str = Field(default="active", max_length=32)
     notes: str | None = Field(default=None, max_length=20000)
 
@@ -21,8 +29,16 @@ class SupplierCreate(SupplierBase):
 
 class SupplierUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
+    first_name: str | None = Field(default=None, max_length=255)
     category: str | None = Field(default=None, max_length=128)
     email: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=64)
+    street: str | None = Field(default=None, max_length=4000)
+    house_number: str | None = Field(default=None, max_length=32)
+    postal_code: str | None = Field(default=None, max_length=32)
+    city: str | None = Field(default=None, max_length=128)
+    country: str | None = Field(default=None, max_length=128)
+    tax_id: str | None = Field(default=None, max_length=64)
     status: str | None = Field(default=None, max_length=32)
     notes: str | None = Field(default=None, max_length=20000)
 

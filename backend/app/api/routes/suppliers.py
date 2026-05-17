@@ -69,8 +69,16 @@ def create_supplier(
     row = Supplier(
         name=name[:255],
         name_normalized=normalized[:255],
+        first_name=_trim_or_none(payload.first_name),
         category=_trim_or_none(payload.category),
         email=_trim_or_none(payload.email),
+        phone=_trim_or_none(payload.phone),
+        street=_trim_or_none(payload.street),
+        house_number=_trim_or_none(payload.house_number),
+        postal_code=_trim_or_none(payload.postal_code),
+        city=_trim_or_none(payload.city),
+        country=_trim_or_none(payload.country),
+        tax_id=_trim_or_none(payload.tax_id),
         status=_trim_or_none(payload.status) or "active",
         notes=_trim_or_none(payload.notes),
     )
@@ -100,8 +108,24 @@ def update_supplier(
         row.name_normalized = _normalize_name(name)[:255]
     if "category" in data:
         row.category = _trim_or_none(data["category"])
+    if "first_name" in data:
+        row.first_name = _trim_or_none(data["first_name"])
     if "email" in data:
         row.email = _trim_or_none(data["email"])
+    if "phone" in data:
+        row.phone = _trim_or_none(data["phone"])
+    if "street" in data:
+        row.street = _trim_or_none(data["street"])
+    if "house_number" in data:
+        row.house_number = _trim_or_none(data["house_number"])
+    if "postal_code" in data:
+        row.postal_code = _trim_or_none(data["postal_code"])
+    if "city" in data:
+        row.city = _trim_or_none(data["city"])
+    if "country" in data:
+        row.country = _trim_or_none(data["country"])
+    if "tax_id" in data:
+        row.tax_id = _trim_or_none(data["tax_id"])
     if "status" in data and data["status"] is not None:
         row.status = str(data["status"]).strip() or row.status
     if "notes" in data:

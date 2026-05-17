@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import threading
+import time
 from pathlib import Path
 from datetime import datetime, timezone
 from uuid import UUID
@@ -16,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.config import get_settings
 from app.core.db import SessionLocal, get_db
+from app.models.document import Document
 from app.models.mail_stage import MailStageAttachment, MailStageItem
 from app.models.user import User
 from app.schemas.email_stage import (
@@ -109,15 +111,73 @@ from app.services.email_stage import (
     get_timesheet_domain_concept,
 )
 from app.services.graph_mail import GraphMailError
+from app.services import document_invoices
 
 
 settings = get_settings()
 router = APIRouter(prefix="/mail-stage", tags=["mail-stage"])
 
+INVOICE_PREFILL_FIELDS = [
+    "sender_name",
+    "sender_firstname",
+    "sender_company",
+    "sender_street",
+    "sender_hausnr",
+    "sender_plz",
+    "sender_city",
+    "sender_country",
+    "sender_email",
+    "recipient_name",
+    "recipient_firstname",
+    "recipient_company",
+    "recipient_street",
+    "recipient_hausnr",
+    "recipient_city",
+    "recipient_plz",
+    "recipient_country",
+    "invoice_nr",
+    "value_euro",
+    "value_net_euro",
+    "value_vat_euro",
+    "value_gross_euro",
+    "tax_exchange",
+]
+
+
+def _has_prefill_value(value) -> bool:
+    if isinstance(value, bool):
+        return True
+    if value is None:
+        return False
+    return str(value).strip() != ""
+
 
 def _default_mailbox() -> str:
     value = settings.ms_graph_mailbox_user or "kai@askb.eu"
     return str(value).strip() or "kai@askb.eu"
+
+
+def _resolve_local_file_by_hash(db: Session, *, file_hash: str | None) -> tuple[Path | None, str | None]:
+    hash_value = str(file_hash or "").strip()
+    if not hash_value:
+        return None, None
+    docs = db.execute(
+        select(Document)
+        .where(
+            Document.content_hash == hash_value,
+            Document.deleted_at.is_(None),
+            Document.file_path.is_not(None),
+        )
+        .order_by(Document.created_at.desc())
+    ).scalars().all()
+    fallback_doc_id: str | None = None
+    for doc in docs:
+        if fallback_doc_id is None:
+            fallback_doc_id = str(doc.id)
+        candidate = Path(str(doc.file_path))
+        if candidate.exists():
+            return candidate, str(doc.id)
+    return None, fallback_doc_id
 
 
 def _run_stage_background(run_id: UUID, top: int) -> None:
@@ -141,7 +201,18 @@ def _run_stage_background(run_id: UUID, top: int) -> None:
 def _enrich_stage_background(mailbox: str) -> None:
     db = SessionLocal()
     try:
-        process_pending_attachment_enrichment(db, mailbox=mailbox, limit=500)
+        idle_rounds = 0
+        while True:
+            stats = process_pending_attachment_enrichment(db, mailbox=mailbox, limit=100)
+            remaining = int(stats.get("remaining") or 0)
+            running = bool(list_running_runs(db, mailbox=mailbox))
+            if remaining == 0 and not running:
+                idle_rounds += 1
+            else:
+                idle_rounds = 0
+            if idle_rounds >= 2:
+                break
+            time.sleep(1.5)
     finally:
         db.close()
 
@@ -524,7 +595,14 @@ def list_attachments(
         features = r.extracted_features or {}
         flags = list(features.get("analysis_flags") or [])
         payload["translation_text_de"] = features.get("translation_text_de")
-        payload["is_broken"] = ("file_missing_broken" in flags) or (not Path(r.storage_path).exists())
+        payload["invoices_text_original"] = features.get("invoices_text_original")
+        payload["invoice_text_german"] = features.get("invoice_text_german") or features.get("translation_text_de")
+        payload["pipeline_state"] = features.get("pipeline_state") or {}
+        local_file_exists = Path(r.storage_path).exists()
+        hash_file_path, hash_doc_id = _resolve_local_file_by_hash(db, file_hash=r.file_hash)
+        payload["is_broken"] = ("file_missing_broken" in flags) or (not local_file_exists)
+        payload["resolved_document_id"] = payload.get("existing_document_id") or hash_doc_id
+        payload["existing_document_file_available"] = False
         payload["analysis_flags"] = flags
         payload["analysis_status"] = "error" if any(str(f).startswith("analyze_failed:") for f in flags) else (
             "ready" if r.ocr_status == "done" else ("processing" if r.ocr_status == "processing" else "pending")
@@ -533,7 +611,9 @@ def list_attachments(
             (str(f).split(":", 1)[1] for f in flags if str(f).startswith("analyze_failed:")),
             None,
         )
-        invoice_preview = build_attachment_invoice_preview(item, r)
+        payload["dedupe_scope"] = (features.get("dedupe_scope") if isinstance(features.get("dedupe_scope"), str) else None)
+        payload["hash_seen_before_count"] = int(features.get("hash_seen_before_count") or 0)
+        invoice_preview = build_attachment_invoice_preview(item, r, allow_llm_fallback=False)
         payload["invoice_prefill"] = invoice_preview.get("prefill")
         payload["invoice_field_meta"] = invoice_preview.get("field_meta") or {}
         payload["invoice_fillable_fields"] = invoice_preview.get("fillable_fields") or []
@@ -552,6 +632,59 @@ def list_attachments(
         payload["document_fillable_fields"] = document_preview.get("fillable_fields") or []
         payload["document_fillable_count"] = int(document_preview.get("fillable_count") or 0)
         payload["document_fillable_total"] = int(document_preview.get("fillable_total") or 0)
+        existing_doc_id = str(payload.get("existing_document_id") or "").strip()
+        if existing_doc_id:
+            try:
+                doc_uuid = UUID(existing_doc_id)
+                doc = db.get(Document, doc_uuid)
+                if doc and doc.deleted_at is None and doc.file_path and Path(doc.file_path).exists():
+                    payload["existing_document_file_available"] = True
+                    payload["is_broken"] = False
+                inv = document_invoices.get_invoice_by_document_id(db, document_id=doc_uuid)
+                if inv is not None:
+                    merged_prefill = dict(payload.get("invoice_prefill") or {})
+                    invoice_row_payload = {
+                        "sender_name": inv.sender_name,
+                        "sender_firstname": inv.sender_firstname,
+                        "sender_company": inv.sender_company,
+                        "sender_street": inv.sender_street,
+                        "sender_hausnr": inv.sender_hausnr,
+                        "sender_plz": inv.sender_plz,
+                        "sender_city": inv.sender_city,
+                        "sender_country": inv.sender_country,
+                        "sender_email": inv.sender_email,
+                        "recipient_name": inv.recipient_name,
+                        "recipient_firstname": inv.recipient_firstname,
+                        "recipient_company": inv.recipient_company,
+                        "recipient_street": inv.recipient_street,
+                        "recipient_hausnr": inv.recipient_hausnr,
+                        "recipient_city": inv.recipient_city,
+                        "recipient_plz": inv.recipient_plz,
+                        "recipient_country": inv.recipient_country,
+                        "invoice_nr": inv.invoice_nr,
+                        "value_euro": float(inv.value_euro) if inv.value_euro is not None else None,
+                        "value_net_euro": float(inv.value_net_euro) if inv.value_net_euro is not None else None,
+                        "value_vat_euro": float(inv.value_vat_euro) if inv.value_vat_euro is not None else None,
+                        "value_vat_percent": float(inv.value_vat_percent) if inv.value_vat_percent is not None else None,
+                        "value_gross_euro": float(inv.value_gross_euro) if inv.value_gross_euro is not None else None,
+                        "tax_exchange": bool(inv.tax_exchange),
+                    }
+                    for key in INVOICE_PREFILL_FIELDS:
+                        if not _has_prefill_value(merged_prefill.get(key)) and _has_prefill_value(invoice_row_payload.get(key)):
+                            merged_prefill[key] = invoice_row_payload.get(key)
+                    if not _has_prefill_value(merged_prefill.get("value_vat_percent")) and _has_prefill_value(invoice_row_payload.get("value_vat_percent")):
+                        merged_prefill["value_vat_percent"] = invoice_row_payload.get("value_vat_percent")
+                    payload["invoice_prefill"] = merged_prefill
+                    fillable_fields = [k for k in INVOICE_PREFILL_FIELDS if _has_prefill_value(merged_prefill.get(k))]
+                    payload["invoice_fillable_fields"] = fillable_fields
+                    payload["invoice_fillable_count"] = len(fillable_fields)
+            except Exception:
+                pass
+        if not payload["existing_document_file_available"] and hash_file_path is not None:
+            payload["existing_document_file_available"] = True
+            payload["is_broken"] = False
+            if not payload.get("existing_document_id") and hash_doc_id:
+                payload["existing_document_id"] = hash_doc_id
         if not payload["required_missing"]:
             payload["required_missing"] = list(document_preview.get("required_missing") or [])
         if not payload["validation_flags"]:
@@ -846,7 +979,28 @@ def attachment_file(
         raise HTTPException(status_code=404, detail="Attachment not found")
     file_path = Path(row.storage_path)
     if not file_path.exists():
-        raise HTTPException(status_code=404, detail="Attachment file missing on storage")
+        hash_file_path, hash_doc_id = _resolve_local_file_by_hash(db, file_hash=row.file_hash)
+        if hash_file_path is not None:
+            file_path = hash_file_path
+            if hash_doc_id and row.existing_document_id != hash_doc_id:
+                row.existing_document_id = hash_doc_id
+                row.is_duplicate = True
+                db.commit()
+        else:
+            existing_doc_id = str(row.existing_document_id or "").strip()
+            if existing_doc_id:
+                try:
+                    doc = db.get(Document, UUID(existing_doc_id))
+                    if doc and doc.deleted_at is None and doc.file_path and Path(doc.file_path).exists():
+                        file_path = Path(doc.file_path)
+                    else:
+                        raise HTTPException(status_code=404, detail="Attachment file missing on storage")
+                except HTTPException:
+                    raise
+                except Exception:
+                    raise HTTPException(status_code=404, detail="Attachment file missing on storage")
+            else:
+                raise HTTPException(status_code=404, detail="Attachment file missing on storage")
     media_type = row.mime_type or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
     return FileResponse(path=file_path, media_type=media_type, filename=row.attachment_name)
 

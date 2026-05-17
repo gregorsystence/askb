@@ -48,8 +48,13 @@ class EmailStageAttachmentRead(BaseModel):
     extracted_features: dict | None = None
     extracted_classification: str | None = None
     translation_text_de: str | None = None
+    invoices_text_original: str | None = None
+    invoice_text_german: str | None = None
+    pipeline_state: dict | None = None
     is_broken: bool = False
     existing_document_id: str | None = None
+    resolved_document_id: str | None = None
+    existing_document_file_available: bool = False
     is_duplicate: bool
     invoice_prefill: dict | None = None
     invoice_field_meta: dict | None = None
@@ -63,6 +68,8 @@ class EmailStageAttachmentRead(BaseModel):
     analysis_status: str | None = None
     analysis_flags: list[str] = Field(default_factory=list)
     analysis_error: str | None = None
+    dedupe_scope: str | None = None
+    hash_seen_before_count: int = 0
     document_prefill: dict | None = None
     document_fillable_fields: list[str] = Field(default_factory=list)
     document_fillable_count: int = 0
@@ -113,6 +120,13 @@ class EmailStageItemRead(BaseModel):
     processing_state: str
     committed_at: datetime | None = None
     stage_timeline: list[dict] = Field(default_factory=list)
+    invoice_fillable_count: int = 0
+    invoice_fillable_total: int = 0
+    document_fillable_count: int = 0
+    document_fillable_total: int = 0
+    ocr_done_count: int = 0
+    ocr_failed_count: int = 0
+    ocr_total_count: int = 0
     existing_document_id_for_type: str | None = None
     existing_document_valid_until: str | None = None
     created_at: datetime
@@ -368,6 +382,7 @@ class EmailStageAttachmentAnalyzeResponse(BaseModel):
     ocr_status: str
     ocr_text: str | None = None
     translation_text_de: str | None = None
+    pipeline_state: dict = Field(default_factory=dict)
     classification_hint: str | None = None
     confidence: float = 0.0
     reasons: list[str] = Field(default_factory=list)

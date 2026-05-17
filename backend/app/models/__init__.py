@@ -17,8 +17,11 @@ from app.models.documents_email import (
     DocumentsEmailThread,
 )
 from app.models.import_batch import ImportBatch, ImportItem
+from app.models.invoice_learning_memory import InvoiceLearningMemory
 from app.models.mail_stage import MailStageActionEvent, MailStageAttachment, MailStageItem, MailStageMailboxState, MailStageRun
 from app.models.mail_storage import MailStorage, MailStorageAttachment
+from app.models.mandant import Mandant
+from app.models.mandant_contact import MandantContact
 from app.models.refresh_token import RefreshToken
 from app.models.review_task import ReviewTask
 from app.models.subcontractor_invoice_entry import SubcontractorInvoiceEntry
@@ -48,6 +51,7 @@ __all__ = [
     "DocumentsEmailThread",
     "ImportBatch",
     "ImportItem",
+    "InvoiceLearningMemory",
     "MailStageAttachment",
     "MailStageItem",
     "MailStageRun",
@@ -55,6 +59,8 @@ __all__ = [
     "MailStageMailboxState",
     "MailStorage",
     "MailStorageAttachment",
+    "Mandant",
+    "MandantContact",
     "RefreshToken",
     "ReviewTask",
     "SubcontractorInvoiceEntry",

@@ -31,7 +31,7 @@ from app.models._base import (
 )
 
 
-class DocumentType(Base, TimestampMixin):
+class DocumentType(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "document_types"
 
     id: Mapped[uuid.UUID] = uuid_pk()

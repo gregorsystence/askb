@@ -6,6 +6,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -26,6 +27,8 @@ class DocumentInvoice(Base, TimestampMixin, SoftDeleteMixin):
     )
     sender_type: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     sender_reference_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
+    mandant_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
+    mandant_contact_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
     invoice_type: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     paid_status: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     classification_status: Mapped[str] = mapped_column(String(32), nullable=False, default="not_finalized", index=True)
@@ -40,7 +43,12 @@ class DocumentInvoice(Base, TimestampMixin, SoftDeleteMixin):
     value_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     value_net_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     value_vat_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    value_vat_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
     value_gross_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    invoices_text_original: Mapped[str | None] = mapped_column(Text, nullable=True)
+    invoice_text_german: Mapped[str | None] = mapped_column(Text, nullable=True)
+    policy_contract: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    policy_decision_version: Mapped[str | None] = mapped_column(String(48), nullable=True)
     tax_exchange: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     invoice_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     invoice_nr: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)

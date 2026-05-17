@@ -39,6 +39,8 @@ class DocumentsEmail(Base, TimestampMixin, SoftDeleteMixin):
 
     classification_type: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     entity_kind: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    mandant_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
+    mandant_contact_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
     matching_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     processing_state: Mapped[str] = mapped_column(String(24), nullable=False, default="committed", index=True)
     classification_snapshot_json: Mapped[dict | None] = mapped_column(JSONB, nullable=True)

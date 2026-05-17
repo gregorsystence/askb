@@ -15,8 +15,14 @@ from app.models.customer import Customer
 from app.models.document import Document
 from app.models.document import DocumentType
 from app.models.document_invoice import DocumentInvoice
+from app.models.mandant import Mandant
 from app.models.supplier import Supplier
 from app.services.buchhaltungsbutler import BuchhaltungsButlerClient, BuchhaltungsButlerError
+from app.services.invoice_policy_engine import (
+    evaluate_policy,
+    remember_policy_feedback,
+)
+from app.schemas.invoice_policy import InvoiceInputContext, InvoiceProposalSet
 
 
 INVOICE_DOCUMENT_CODES = {
@@ -24,7 +30,7 @@ INVOICE_DOCUMENT_CODES = {
     "supplier_invoice",
     "mahnung",
 }
-SENDER_TYPES = {"subunternehmer", "lieferant", "kunde"}
+SENDER_TYPES = {"subunternehmer", "lieferant", "kunde", "mandant"}
 CLASSIFICATION_STATUSES = {"not_finalized", "finalized"}
 STRICT_FINALIZE_REQUIRED_FIELDS = [
     "sender_company",
@@ -68,6 +74,7 @@ def _validate_sender_reference(db: Session, *, sender_type: str | None, sender_r
         "subunternehmer": Contractor,
         "lieferant": Supplier,
         "kunde": Customer,
+        "mandant": Mandant,
     }
     model = model_by_type.get(sender)
     if model is None:
@@ -94,6 +101,7 @@ def _apply_finalized_propagation(db: Session, row: DocumentInvoice) -> None:
         "subunternehmer": "contractor",
         "lieferant": "supplier",
         "kunde": "customer",
+        "mandant": "customer",
     }
     owner_kind = owner_kind_map.get(row.sender_type)
     if owner_kind is None:
@@ -170,10 +178,13 @@ def _validate_invoice_fields_for_finalize(payload: dict[str, Any], row: Document
 
     net_value = payload.get("value_net_euro") if "value_net_euro" in payload else row.value_net_euro
     vat_value = payload.get("value_vat_euro") if "value_vat_euro" in payload else row.value_vat_euro
+    vat_percent = payload.get("value_vat_percent") if "value_vat_percent" in payload else row.value_vat_percent
     if net_value not in (None, "") and not _looks_numeric(net_value):
         errors["value_net_euro"] = "invalid_numeric"
     if vat_value not in (None, "") and not _looks_numeric(vat_value):
         errors["value_vat_euro"] = "invalid_numeric"
+    if vat_percent not in (None, "") and not _looks_numeric(vat_percent):
+        errors["value_vat_percent"] = "invalid_numeric"
     sender_email = payload.get("sender_email") if "sender_email" in payload else row.sender_email
     if sender_email and not _is_valid_email(sender_email):
         errors["sender_email"] = "invalid_email"
@@ -255,16 +266,33 @@ def upsert_invoice_by_document_id(
     if doc_type is None or doc_type.code not in INVOICE_DOCUMENT_CODES:
         raise ValueError("Document is not an invoice document type")
     row = get_invoice_by_document_id(db, document_id=document_id)
+    previous_values: dict[str, Any] = {}
     if row is None:
         row = DocumentInvoice(document_id=document_id)
         db.add(row)
         db.flush()
+    else:
+        previous_values = {
+            "invoice_nr": row.invoice_nr,
+            "sender_company": row.sender_company,
+            "recipient_company": row.recipient_company,
+            "recipient_name": row.recipient_name,
+            "recipient_firstname": row.recipient_firstname,
+            "value_euro": str(row.value_euro) if row.value_euro is not None else None,
+            "value_net_euro": str(row.value_net_euro) if row.value_net_euro is not None else None,
+            "value_vat_euro": str(row.value_vat_euro) if row.value_vat_euro is not None else None,
+            "value_vat_percent": str(row.value_vat_percent) if row.value_vat_percent is not None else None,
+            "value_gross_euro": str(row.value_gross_euro) if row.value_gross_euro is not None else None,
+            "tax_exchange": bool(row.tax_exchange),
+        }
 
     fill_only_missing = bool(payload.get("_fill_only_missing", False))
 
     for field in (
         "sender_type",
         "sender_reference_id",
+        "mandant_id",
+        "mandant_contact_id",
         "invoice_type",
         "paid_status",
         "classification_status",
@@ -290,8 +318,21 @@ def upsert_invoice_by_document_id(
         "recipient_city",
         "recipient_plz",
         "recipient_country",
+        "invoices_text_original",
+        "invoice_text_german",
+        "policy_decision_version",
     ):
         _set_if_present(row, payload, field, fill_only_missing=fill_only_missing)
+    for uuid_field in ("mandant_id", "mandant_contact_id"):
+        if uuid_field in payload and (not fill_only_missing or getattr(row, uuid_field) in (None, "")):
+            raw = payload.get(uuid_field)
+            if raw in (None, ""):
+                setattr(row, uuid_field, None)
+            else:
+                try:
+                    setattr(row, uuid_field, UUID(str(raw)))
+                except Exception as exc:
+                    raise ValueError(f"{uuid_field}_must_be_uuid") from exc
 
     if "classification_status" in payload:
         status = str(payload.get("classification_status") or "").strip()
@@ -314,14 +355,23 @@ def upsert_invoice_by_document_id(
     if "value_vat_euro" in payload:
         if not fill_only_missing or row.value_vat_euro is None:
             row.value_vat_euro = _safe_decimal(payload.get("value_vat_euro"))
+    if "value_vat_percent" in payload:
+        if not fill_only_missing or row.value_vat_percent is None:
+            row.value_vat_percent = _safe_decimal(payload.get("value_vat_percent"))
     if "value_gross_euro" in payload:
         if not fill_only_missing or row.value_gross_euro is None:
             row.value_gross_euro = _safe_decimal(payload.get("value_gross_euro"))
-    if row.value_gross_euro is None and row.value_euro is not None:
-        row.value_gross_euro = row.value_euro
+    # Legacy compatibility: keep value_euro as canonical total amount.
     if row.value_euro is None and row.value_gross_euro is not None:
         row.value_euro = row.value_gross_euro
     row.tax_exchange = _derive_tax_exchange(payload=payload, row=row)
+    total_base = row.value_euro if row.value_euro is not None else row.value_gross_euro
+    if row.value_net_euro is None and total_base is not None and (
+        row.tax_exchange or row.value_vat_euro in (None, Decimal("0"))
+    ):
+        row.value_net_euro = total_base
+        if row.value_vat_euro is None:
+            row.value_vat_euro = Decimal("0")
     if "invoice_date" in payload:
         if not fill_only_missing or row.invoice_date is None:
             row.invoice_date = _safe_date(payload.get("invoice_date"))
@@ -350,6 +400,63 @@ def upsert_invoice_by_document_id(
             except Exception:
                 row.bb_last_push_at = None
 
+    # Deterministic policy contract: all invoice writes are normalized by policy.
+    policy_contract = evaluate_policy(
+        context=InvoiceInputContext(
+            document_id=str(document_id),
+            stage_item_id=str(source_stage_item_id) if source_stage_item_id else None,
+            sender_email=payload.get("sender_email") or row.sender_email,
+            text_original=payload.get("invoices_text_original") or row.invoices_text_original,
+            text_german=payload.get("invoice_text_german") or row.invoice_text_german,
+        ),
+        proposals=InvoiceProposalSet(
+            deterministic={
+                "invoice_nr": payload.get("invoice_nr", row.invoice_nr),
+                "value_euro": payload.get("value_euro", row.value_euro),
+                "value_net_euro": payload.get("value_net_euro", row.value_net_euro),
+                "value_vat_euro": payload.get("value_vat_euro", row.value_vat_euro),
+                "value_vat_percent": payload.get("value_vat_percent", row.value_vat_percent),
+                "value_gross_euro": payload.get("value_gross_euro", row.value_gross_euro),
+                "tax_exchange": payload.get("tax_exchange", row.tax_exchange),
+                "sender_company": payload.get("sender_company", row.sender_company),
+                "recipient_company": payload.get("recipient_company", row.recipient_company),
+                "recipient_name": payload.get("recipient_name", row.recipient_name),
+                "recipient_firstname": payload.get("recipient_firstname", row.recipient_firstname),
+            },
+            learned={},
+            llm={},
+            typed_llm={},
+        ),
+    )
+    final_fields = dict(policy_contract.final_fields or {})
+    for text_field in ("invoices_text_original", "invoice_text_german"):
+        candidate = payload.get(text_field) if text_field in payload else getattr(row, text_field, None)
+        if candidate not in (None, ""):
+            setattr(row, text_field, str(candidate))
+    for key in (
+        "invoice_nr",
+        "sender_company",
+        "recipient_company",
+        "recipient_name",
+        "recipient_firstname",
+    ):
+        if key in final_fields:
+            setattr(row, key, final_fields.get(key))
+    if "value_euro" in final_fields:
+        row.value_euro = _safe_decimal(final_fields.get("value_euro"))
+    if "value_net_euro" in final_fields:
+        row.value_net_euro = _safe_decimal(final_fields.get("value_net_euro"))
+    if "value_vat_euro" in final_fields:
+        row.value_vat_euro = _safe_decimal(final_fields.get("value_vat_euro"))
+    if "value_vat_percent" in final_fields:
+        row.value_vat_percent = _safe_decimal(final_fields.get("value_vat_percent"))
+    if "value_gross_euro" in final_fields:
+        row.value_gross_euro = _safe_decimal(final_fields.get("value_gross_euro"))
+    if "tax_exchange" in final_fields:
+        row.tax_exchange = bool(final_fields.get("tax_exchange"))
+    row.policy_contract = policy_contract.model_dump()
+    row.policy_decision_version = policy_contract.policy_version
+
     field_errors = _validate_invoice_fields_for_finalize(payload, row)
     if field_errors:
         raise ValueError(f"invoice_validation_error::{json.dumps(field_errors)}")
@@ -363,6 +470,26 @@ def upsert_invoice_by_document_id(
         row.source_stage_item_id = source_stage_item_id
     if payload.get("notes") is not None:
         row.notes = str(payload["notes"])
+
+    corrected_fields = dict(payload.get("corrected_fields") or {})
+    if previous_values:
+        for key, old_value in previous_values.items():
+            if key not in final_fields:
+                continue
+            new_value = final_fields.get(key)
+            if str(old_value or "") != str(new_value or ""):
+                corrected_fields[key] = {"old": old_value, "new": new_value}
+
+    remember_policy_feedback(
+        db,
+        sender_type=row.sender_type,
+        sender_reference_id=row.sender_reference_id,
+        sender_email=row.sender_email,
+        text_original=row.invoices_text_original,
+        accepted_fields=dict(policy_contract.accepted_fields or {}),
+        corrected_fields=corrected_fields,
+        source_kind="manual" if payload.get("manual_override") else "auto",
+    )
 
     db.commit()
     db.refresh(row)
@@ -392,6 +519,7 @@ def push_invoice_to_buchhaltungsbutler(
         "value_euro": str(row.value_euro) if row.value_euro is not None else None,
         "value_net_euro": str(row.value_net_euro) if row.value_net_euro is not None else None,
         "value_vat_euro": str(row.value_vat_euro) if row.value_vat_euro is not None else None,
+        "value_vat_percent": str(row.value_vat_percent) if row.value_vat_percent is not None else None,
         "value_gross_euro": str(row.value_gross_euro) if row.value_gross_euro is not None else None,
         "tax_exchange": bool(row.tax_exchange),
         "sender_name": row.sender_name,
@@ -467,14 +595,23 @@ def seed_invoice_row_if_document_is_invoice(
     row.value_euro = _safe_decimal(defaults.get("value_euro"))
     row.value_net_euro = _safe_decimal(defaults.get("value_net_euro"))
     row.value_vat_euro = _safe_decimal(defaults.get("value_vat_euro"))
+    row.value_vat_percent = _safe_decimal(defaults.get("value_vat_percent"))
     row.value_gross_euro = _safe_decimal(defaults.get("value_gross_euro"))
-    if row.value_gross_euro is None and row.value_euro is not None:
-        row.value_gross_euro = row.value_euro
+    row.invoices_text_original = str(defaults.get("invoices_text_original") or "").strip() or None
+    row.invoice_text_german = str(defaults.get("invoice_text_german") or "").strip() or None
+    row.policy_decision_version = str(defaults.get("policy_decision_version") or "").strip() or None
     if row.value_euro is None and row.value_gross_euro is not None:
         row.value_euro = row.value_gross_euro
     row.tax_exchange = bool(defaults.get("tax_exchange")) if "tax_exchange" in defaults else bool(
         row.value_vat_euro in (None, Decimal("0"))
     )
+    total_base = row.value_euro if row.value_euro is not None else row.value_gross_euro
+    if row.value_net_euro is None and total_base is not None and (
+        row.tax_exchange or row.value_vat_euro in (None, Decimal("0"))
+    ):
+        row.value_net_euro = total_base
+        if row.value_vat_euro is None:
+            row.value_vat_euro = Decimal("0")
     row.invoice_date = _safe_date(defaults.get("invoice_date"))
     if row.classification_status not in CLASSIFICATION_STATUSES:
         row.classification_status = "not_finalized"
