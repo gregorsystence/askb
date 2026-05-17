@@ -117,6 +117,8 @@ export const documentsApi = {
   listInvoices: (params = {}) => api.get('/documents/invoices', { params }).then((r) => r.data),
   getInvoice: (documentId) => api.get(`/documents/${documentId}/invoice`).then((r) => r.data),
   upsertInvoice: (documentId, payload) => api.put(`/documents/${documentId}/invoice`, payload).then((r) => r.data),
+  pushInvoice: (documentId, payload = {}) =>
+    api.post(`/documents/${documentId}/invoice/push`, payload).then((r) => r.data),
   fileUrl: (id) => {
     const access = tokenStore.getAccess()
     return `${baseURL}/documents/${id}/file?token=${encodeURIComponent(access || '')}`
@@ -196,8 +198,28 @@ export const customerContactsApi = {
   update: (id, payload) => api.put(`/customer-contacts/${id}`, payload).then((r) => r.data),
 }
 
+export const mandantsApi = {
+  list: (params = {}) => api.get('/mandants', { params }).then((r) => r.data),
+  get: (id) => api.get(`/mandants/${id}`).then((r) => r.data),
+  create: (payload) => api.post('/mandants', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/mandants/${id}`, payload).then((r) => r.data),
+}
+
+export const mandantContactsApi = {
+  list: (params = {}) => api.get('/mandant-contacts', { params }).then((r) => r.data),
+  create: (payload) => api.post('/mandant-contacts', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/mandant-contacts/${id}`, payload).then((r) => r.data),
+}
+
+export const suppliersApi = {
+  list: (params = {}) => api.get('/suppliers', { params }).then((r) => r.data),
+  create: (payload) => api.post('/suppliers', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/suppliers/${id}`, payload).then((r) => r.data),
+}
+
 export const emailStageApi = {
   preflight: () => api.post('/mail-stage/preflight', {}).then((r) => r.data),
+  liveReadTest: (params = {}) => api.get('/mail-stage/live-read-test', { params }).then((r) => r.data),
   scan: (payload = {}) =>
     api
       .post('/mail-stage/scan', payload, { timeout: 180000 })
@@ -206,6 +228,7 @@ export const emailStageApi = {
   activeRun: () => api.get('/mail-stage/runs/active').then((r) => r.data),
   getRun: (runId) => api.get(`/mail-stage/runs/${runId}`).then((r) => r.data),
   getRunProgress: (runId) => api.get(`/mail-stage/runs/${runId}/progress`).then((r) => r.data),
+  getRunLiveLog: (runId) => api.get(`/mail-stage/runs/${runId}/live-log`).then((r) => r.data),
   pauseRun: (runId) => api.post(`/mail-stage/runs/${runId}/pause`, {}).then((r) => r.data),
   resumeRun: (runId, params = {}) =>
     api.post(`/mail-stage/runs/${runId}/resume`, {}, { params }).then((r) => r.data),
@@ -220,7 +243,7 @@ export const emailStageApi = {
   mailboxThreadDetail: (threadKey, params = {}) =>
     api.get(`/mail-stage/mailbox/threads/${encodeURIComponent(threadKey)}`, { params }).then((r) => r.data),
   patchItem: (id, payload) => api.patch(`/mail-stage/items/${id}`, payload).then((r) => r.data),
-  listAttachments: (id) => api.get(`/mail-stage/items/${id}/attachments`).then((r) => r.data),
+  listAttachments: (id) => api.get(`/mail-stage/items/${id}/attachments`, { timeout: 60000 }).then((r) => r.data),
   crossResearch: (id) => api.get(`/mail-stage/items/${id}/research`).then((r) => r.data),
   applyAction: (id, payload) => api.post(`/mail-stage/items/${id}/actions`, payload).then((r) => r.data),
   confirmItem: (id, payload = {}) => api.post(`/mail-stage/items/${id}/confirm`, payload).then((r) => r.data),
@@ -243,6 +266,24 @@ export const emailStageApi = {
   attachmentFileUrl: (attachmentId) => {
     const access = tokenStore.getAccess()
     return `${baseURL}/mail-stage/attachments/${attachmentId}/file?token=${encodeURIComponent(access || '')}`
+  },
+  attachmentFileBlob: (attachmentId) =>
+    api
+      .get(`/mail-stage/attachments/${attachmentId}/file`, { responseType: 'blob' })
+      .then((r) => ({
+        blob: r.data,
+        contentType: r.headers?.['content-type'] || '',
+      })),
+  downloadAttachmentFile: async (attachmentId, filename = 'attachment') => {
+    const { blob } = await emailStageApi.attachmentFileBlob(attachmentId)
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
   },
   upsertAttachmentInvoice: (attachmentId, payload) =>
     api.put(`/mail-stage/attachments/${attachmentId}/invoice`, payload).then((r) => r.data),

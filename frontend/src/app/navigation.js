@@ -14,10 +14,11 @@ export const NAV_ITEMS = [
   { to: '/lieferanten', label: 'Lieferanten', icon: 'suppliers' },
   {
     to: '/dokumente',
-    label: 'Dokumente / Scheine',
+    label: 'Dokumente',
     icon: 'documents',
     children: [
-      { to: '/dokumente', label: 'Dokumente' },
+      { to: '/dokumente', label: 'Nachweise SU' },
+      { to: '/dokumente/rechnungen', label: 'Rechnungen' },
       { to: '/dokumente/klassifizierung', label: 'Klassifizierung' },
     ],
   },

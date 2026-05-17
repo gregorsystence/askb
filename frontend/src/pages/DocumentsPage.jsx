@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { contractorsApi, documentsApi } from '../lib/api'
 
 function formatDate(value) {
@@ -47,9 +47,19 @@ function readableError(error) {
   return error?.message || 'unbekannt'
 }
 
+function formatDateTime(value) {
+  if (!value) return '—'
+  const dt = new Date(value)
+  if (Number.isNaN(dt.getTime())) return String(value)
+  return dt.toLocaleString('de-DE')
+}
+
 export function DocumentsPage() {
+  const qc = useQueryClient()
   const [q, setQ] = useState('')
   const [ownerFilter, setOwnerFilter] = useState('all')
+  const [invoiceDraftById, setInvoiceDraftById] = useState({})
+  const [invoiceNotice, setInvoiceNotice] = useState('')
   const [expandedRows, setExpandedRows] = useState({})
   const [selectedDocId, setSelectedDocId] = useState(null)
   const [viewerBlobUrl, setViewerBlobUrl] = useState('')
@@ -67,6 +77,27 @@ export function DocumentsPage() {
   const contractorsQuery = useQuery({
     queryKey: ['contractors-docs-classic'],
     queryFn: contractorsApi.list,
+  })
+  const invoicesQuery = useQuery({
+    queryKey: ['documents-invoices-classic'],
+    queryFn: () => documentsApi.listInvoices({ limit: 1000 }),
+  })
+
+  const invoiceUpdateMutation = useMutation({
+    mutationFn: ({ documentId, payload }) => documentsApi.upsertInvoice(documentId, payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['documents-invoices-classic'] })
+      setInvoiceNotice('Rechnungsdaten gespeichert.')
+    },
+    onError: (error) => setInvoiceNotice(`Speichern fehlgeschlagen: ${readableError(error)}`),
+  })
+  const invoicePushMutation = useMutation({
+    mutationFn: ({ documentId, payload }) => documentsApi.pushInvoice(documentId, payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['documents-invoices-classic'] })
+      setInvoiceNotice('Buchhaltungsbutler Push gestartet.')
+    },
+    onError: (error) => setInvoiceNotice(`Push fehlgeschlagen: ${readableError(error)}`),
   })
 
   const docTypeMap = useMemo(() => {
@@ -111,6 +142,52 @@ export function DocumentsPage() {
     () => rows.find((row) => row.id === selectedDocId) || null,
     [rows, selectedDocId],
   )
+  const docById = useMemo(() => {
+    const map = new Map()
+    for (const row of docsQuery.data || []) map.set(String(row.id), row)
+    return map
+  }, [docsQuery.data])
+  const invoiceRows = useMemo(() => {
+    return (invoicesQuery.data || []).map((row) => ({
+      ...row,
+      document: docById.get(String(row.document_id)) || null,
+    }))
+  }, [invoicesQuery.data, docById])
+
+  function setInvoiceDraftValue(rowId, key, value) {
+    setInvoiceDraftById((prev) => ({
+      ...prev,
+      [rowId]: {
+        ...(prev[rowId] || {}),
+        [key]: value,
+      },
+    }))
+  }
+
+  function getInvoiceDraftValue(row, key, fallback = '') {
+    const draft = invoiceDraftById[row.id] || {}
+    if (Object.prototype.hasOwnProperty.call(draft, key)) return draft[key]
+    const value = row[key]
+    return value == null ? fallback : value
+  }
+
+  function buildInvoicePayload(row, overrides = {}) {
+    const draft = invoiceDraftById[row.id] || {}
+    const sender_type = draft.sender_type ?? row.sender_type ?? null
+    const sender_reference_id = draft.sender_reference_id ?? row.sender_reference_id ?? null
+    const paid_status = draft.paid_status ?? row.paid_status ?? 'open'
+    const is_booked = typeof draft.is_booked === 'boolean' ? draft.is_booked : Boolean(row.is_booked)
+    const classification_status = draft.classification_status ?? row.classification_status ?? 'not_finalized'
+    return {
+      sender_type,
+      sender_reference_id: sender_reference_id || null,
+      paid_status,
+      is_booked,
+      booked_at: is_booked ? (row.booked_at || new Date().toISOString()) : null,
+      classification_status,
+      ...overrides,
+    }
+  }
 
   useEffect(() => {
     if (!selectedDocId) return undefined
@@ -160,8 +237,8 @@ export function DocumentsPage() {
   return (
     <div className="flex flex-col gap-6">
       <header>
-        <p className="text-xs uppercase tracking-[0.32em] text-text-muted">Dokumente / Scheine</p>
-        <h1 className="mt-2 font-display text-3xl tracking-[0.16em] uppercase">Scheinliste</h1>
+        <p className="text-xs uppercase tracking-[0.32em] text-text-muted">Dokumente</p>
+        <h1 className="mt-2 font-display text-3xl tracking-[0.16em] uppercase">Nachweise SU</h1>
         <p className="mt-2 text-sm text-text-muted">
           Übersicht klassischer Dokumente mit Popup-Viewer, Ablauf-Farbmarken und OCR/Übersetzungsdaten.
         </p>
@@ -202,7 +279,7 @@ export function DocumentsPage() {
 
       <section className="askb-card p-5">
         <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Dokumentenliste</p>
-        {docsQuery.isLoading && <p className="mt-3 text-sm text-text-muted">Lade Scheinliste…</p>}
+        {docsQuery.isLoading && <p className="mt-3 text-sm text-text-muted">Lade Nachweisliste…</p>}
         {docsQuery.isError && (
           <p className="mt-3 text-sm text-danger">
             Fehler beim Laden: {readableError(docsQuery.error)}
@@ -315,6 +392,176 @@ export function DocumentsPage() {
                   <tr>
                     <td colSpan={6} className="px-2 py-4 text-sm text-text-muted">
                       Keine passenden Einträge.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
+      <section className="askb-card p-5">
+        <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Documents-Rechnung / Buchhaltungsbutler</p>
+        {invoicesQuery.isLoading && <p className="mt-3 text-sm text-text-muted">Lade Rechnungsdaten…</p>}
+        {invoicesQuery.isError && (
+          <p className="mt-3 text-sm text-danger">
+            Fehler beim Laden: {readableError(invoicesQuery.error)}
+          </p>
+        )}
+        {!!invoiceNotice && <p className="mt-3 text-xs text-text-muted">{invoiceNotice}</p>}
+        {!invoicesQuery.isLoading && !invoicesQuery.isError && (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full min-w-[1600px] table-fixed border-collapse text-xs">
+              <colgroup>
+                <col className="w-[18%]" />
+                <col className="w-[9%]" />
+                <col className="w-[11%]" />
+                <col className="w-[11%]" />
+                <col className="w-[10%]" />
+                <col className="w-[9%]" />
+                <col className="w-[9%]" />
+                <col className="w-[8%]" />
+                <col className="w-[9%]" />
+                <col className="w-[10%]" />
+                <col className="w-[16%]" />
+              </colgroup>
+              <thead className="bg-bg-elev/60 text-text-muted uppercase tracking-[0.16em]">
+                <tr className="border-b border-border-glow/60">
+                  <th className="px-2 py-2 text-left">Dokument</th>
+                  <th className="px-2 py-2 text-left">Sender-Typ</th>
+                  <th className="px-2 py-2 text-left">Sender Ref-ID</th>
+                  <th className="px-2 py-2 text-left">Stage-II</th>
+                  <th className="px-2 py-2 text-left">Rechnungs-Nr</th>
+                  <th className="px-2 py-2 text-left">Wert</th>
+                  <th className="px-2 py-2 text-left">Bezahlt</th>
+                  <th className="px-2 py-2 text-left">Verbucht</th>
+                  <th className="px-2 py-2 text-left">BB Sync</th>
+                  <th className="px-2 py-2 text-left">Letzter Push</th>
+                  <th className="px-2 py-2 text-left">Aktionen</th>
+                </tr>
+              </thead>
+              <tbody>
+                {invoiceRows.map((row) => (
+                  <tr key={row.id} className="border-b border-border-glow/40 align-top">
+                    <td className="px-2 py-2 text-text-primary">
+                      <p className="break-words">{row.document?.original_filename || row.document_id}</p>
+                      <p className="text-text-muted">BB-ID: {row.bb_external_id || '—'}</p>
+                    </td>
+                    <td className="px-2 py-2">
+                      <select
+                        className="askb-input"
+                        value={getInvoiceDraftValue(row, 'sender_type', '')}
+                        onChange={(event) => setInvoiceDraftValue(row.id, 'sender_type', event.target.value || null)}
+                      >
+                        <option value="">—</option>
+                        <option value="subunternehmer">subunternehmer</option>
+                        <option value="lieferant">lieferant</option>
+                        <option value="kunde">kunde</option>
+                      </select>
+                    </td>
+                    <td className="px-2 py-2">
+                      <input
+                        className="askb-input"
+                        value={getInvoiceDraftValue(row, 'sender_reference_id', '')}
+                        placeholder="UUID"
+                        onChange={(event) => setInvoiceDraftValue(row.id, 'sender_reference_id', event.target.value || null)}
+                      />
+                    </td>
+                    <td className="px-2 py-2">
+                      <select
+                        className="askb-input"
+                        value={getInvoiceDraftValue(row, 'classification_status', 'not_finalized')}
+                        onChange={(event) => setInvoiceDraftValue(row.id, 'classification_status', event.target.value)}
+                      >
+                        <option value="not_finalized">not_finalized</option>
+                        <option value="finalized">finalized</option>
+                      </select>
+                    </td>
+                    <td className="px-2 py-2 text-text-primary">{row.invoice_nr || '—'}</td>
+                    <td className="px-2 py-2 text-text-primary">{row.value_euro ?? '—'}</td>
+                    <td className="px-2 py-2">
+                      <select
+                        className="askb-input"
+                        value={getInvoiceDraftValue(row, 'paid_status', 'open')}
+                        onChange={(event) => setInvoiceDraftValue(row.id, 'paid_status', event.target.value)}
+                      >
+                        <option value="open">offen</option>
+                        <option value="partial">teilbezahlt</option>
+                        <option value="paid">bezahlt</option>
+                      </select>
+                    </td>
+                    <td className="px-2 py-2">
+                      <label className="flex items-center gap-2 text-text-primary">
+                        <input
+                          type="checkbox"
+                          checked={Boolean(getInvoiceDraftValue(row, 'is_booked', Boolean(row.is_booked)))}
+                          onChange={(event) => setInvoiceDraftValue(row.id, 'is_booked', event.target.checked)}
+                        />
+                        {Boolean(getInvoiceDraftValue(row, 'is_booked', Boolean(row.is_booked))) ? 'ja' : 'nein'}
+                      </label>
+                    </td>
+                    <td className="px-2 py-2 text-text-primary">{row.bb_sync_status || '—'}</td>
+                    <td className="px-2 py-2 text-text-muted">
+                      <p>Stage-II: {row.classification_status || 'not_finalized'}</p>
+                      <p>{formatDateTime(row.bb_last_push_at)}</p>
+                      <p className="break-words text-danger">{row.bb_last_error || ''}</p>
+                    </td>
+                    <td className="px-2 py-2">
+                      <button
+                        type="button"
+                        className="mb-1 rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-bg-base/30"
+                        onClick={() =>
+                          invoiceUpdateMutation.mutate({
+                            documentId: row.document_id,
+                            payload: buildInvoicePayload(row),
+                          })
+                        }
+                        disabled={invoiceUpdateMutation.isPending}
+                      >
+                        Rechnungsdaten speichern
+                      </button>
+                      <button
+                        type="button"
+                        className="mb-1 ml-1 rounded border border-success/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-success hover:bg-success/10"
+                        onClick={() =>
+                          invoiceUpdateMutation.mutate({
+                            documentId: row.document_id,
+                            payload: buildInvoicePayload(row, { classification_status: 'finalized' }),
+                          })
+                        }
+                        disabled={invoiceUpdateMutation.isPending}
+                      >
+                        Klassifizierung abschließen
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
+                        onClick={() =>
+                          invoicePushMutation.mutate({
+                            documentId: row.document_id,
+                            payload: { path: 'invoices/import', dry_run: false },
+                          })
+                        }
+                        disabled={
+                          invoicePushMutation.isPending ||
+                          getInvoiceDraftValue(row, 'classification_status', row.classification_status || 'not_finalized') !== 'finalized'
+                        }
+                        title={
+                          getInvoiceDraftValue(row, 'classification_status', row.classification_status || 'not_finalized') !== 'finalized'
+                            ? 'Push erst nach finaler Klassifizierung möglich.'
+                            : ''
+                        }
+                      >
+                        Push to Buchhaltungsbutler
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {!invoiceRows.length && (
+                  <tr>
+                    <td colSpan={11} className="px-2 py-4 text-sm text-text-muted">
+                      Keine Rechnungsdatensätze vorhanden.
                     </td>
                   </tr>
                 )}

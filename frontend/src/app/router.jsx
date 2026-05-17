@@ -2,6 +2,7 @@ import { createBrowserRouter, Navigate } from 'react-router-dom'
 import { AppShell } from '../layouts/AppShell'
 import { DashboardPage } from '../pages/DashboardPage'
 import { DocumentsPage } from '../pages/DocumentsPage'
+import { DocumentsInvoicesPage } from '../pages/DocumentsInvoicesPage'
 import { CustomerContactsPage } from '../pages/CustomerContactsPage'
 import { CustomersPage } from '../pages/CustomersPage'
 import { EmailImportWizardPage } from '../pages/EmailImportWizardPage'
@@ -13,6 +14,7 @@ import { PlaceholderPage } from '../pages/PlaceholderPage'
 import { SettingsPage } from '../pages/SettingsPage'
 import { SharepointMigrationPage } from '../pages/SharepointMigrationPage'
 import { SharepointImportWizardPage } from '../pages/SharepointImportWizardPage'
+import { SuppliersPage } from '../pages/SuppliersPage'
 import { SubunternehmerPage } from '../pages/SubunternehmerPage'
 import { ProtectedRoute } from './ProtectedRoute'
 
@@ -50,17 +52,15 @@ export const router = createBrowserRouter([
       { path: 'subunternehmer', element: <Navigate to="/su" replace /> },
       {
         path: 'lieferanten',
-        element: (
-          <PlaceholderPage
-            title="Lieferanten"
-            phase="Phase 2"
-            description="Verwaltung von nicht-operativen Rechnungsausstellern (Materiallieferanten, Onlineshops, Tools, Hosting)."
-          />
-        ),
+        element: <SuppliersPage />,
       },
       {
         path: 'dokumente',
         element: <DocumentsPage />,
+      },
+      {
+        path: 'dokumente/rechnungen',
+        element: <DocumentsInvoicesPage />,
       },
       {
         path: 'dokumente/klassifizierung',

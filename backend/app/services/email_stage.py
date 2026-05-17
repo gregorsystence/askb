@@ -4235,7 +4235,71 @@ def _repair_missing_attachment_file(db: Session, *, item: MailStageItem, att: Ma
     return False
 
 
-def _analyze_attachment(db: Session, *, item: MailStageItem, att: MailStageAttachment, force: bool = False) -> dict[str, Any]:
+def _load_cached_text_payload(
+    db: Session,
+    *,
+    item: MailStageItem,
+    att: MailStageAttachment,
+) -> tuple[str | None, str | None, str | None]:
+    # 1) Current attachment cached payload.
+    own_features = dict(att.extracted_features or {})
+    own_text = str(own_features.get("invoices_text_original") or att.ocr_text or "").strip()
+    own_de = str(own_features.get("invoice_text_german") or own_features.get("translation_text_de") or "").strip()
+    if own_text:
+        return own_text[:20000], (own_de[:20000] or None), "attachment_self"
+
+    # 2) Same message + same file hash (message-id/hash scoped cache).
+    same_message_rows = db.execute(
+        select(MailStageAttachment)
+        .join(MailStageItem, MailStageAttachment.mail_stage_item_id == MailStageItem.id)
+        .where(
+            MailStageAttachment.deleted_at.is_(None),
+            MailStageItem.deleted_at.is_(None),
+            MailStageItem.message_id == item.message_id,
+            MailStageItem.mailbox == item.mailbox,
+            MailStageAttachment.file_hash == att.file_hash,
+            MailStageAttachment.id != att.id,
+            MailStageAttachment.ocr_status == "done",
+        )
+        .order_by(MailStageAttachment.updated_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if same_message_rows is not None:
+        features = dict(same_message_rows.extracted_features or {})
+        txt = str(features.get("invoices_text_original") or same_message_rows.ocr_text or "").strip()
+        de = str(features.get("invoice_text_german") or features.get("translation_text_de") or "").strip()
+        if txt:
+            return txt[:20000], (de[:20000] or None), "message_hash_cache"
+
+    # 3) Global document hash cache from committed documents.
+    doc = db.execute(
+        select(Document)
+        .where(
+            Document.content_hash == att.file_hash,
+            Document.deleted_at.is_(None),
+        )
+        .order_by(Document.created_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if doc is not None:
+        txt = str(doc.ocr_text or "").strip()
+        de = str(doc.translation_text_de or "").strip()
+        if txt:
+            return txt[:20000], (de[:20000] or None), "document_hash_cache"
+
+    return None, None, None
+
+
+def _analyze_attachment(
+    db: Session,
+    *,
+    item: MailStageItem,
+    att: MailStageAttachment,
+    force: bool = False,
+    preloaded_text: str | None = None,
+    preloaded_translation_de: str | None = None,
+    preload_source: str | None = None,
+) -> dict[str, Any]:
     needs_processing = force or att.ocr_status in {"queued", "failed"} or att.text_is_empty or not (att.ocr_text or "").strip()
     if not needs_processing and att.ocr_status == "done":
         return _attachment_analysis_payload(att)
@@ -4247,38 +4311,60 @@ def _analyze_attachment(db: Session, *, item: MailStageItem, att: MailStageAttac
     extracted_text: str | None = None
     translation_text_de: str | None = None
     try:
+        # Stage-1 cache first: message/hash and global document hash.
+        if preloaded_text and str(preloaded_text).strip():
+            extracted_text = str(preloaded_text).strip()[:20000]
+            translation_text_de = str(preloaded_translation_de or "").strip()[:20000] or None
+            if preload_source:
+                flags.append(f"cache_hit:{preload_source}")
+        else:
+            cached_text, cached_de, cache_source = _load_cached_text_payload(db, item=item, att=att)
+            if cached_text:
+                extracted_text = cached_text
+                translation_text_de = cached_de
+                if cache_source:
+                    flags.append(f"cache_hit:{cache_source}")
+
         source_path = Path(att.storage_path)
-        if not source_path.exists():
+        if not extracted_text and not source_path.exists():
             repaired = _repair_missing_attachment_file(db, item=item, att=att)
             db.flush()
             if not repaired:
                 _mark_attachment_broken(att, reason="file_missing_broken")
                 db.flush()
                 raise FileNotFoundError("attachment_file_missing")
-        payload = Path(att.storage_path).read_bytes()
-        name_low = (att.attachment_name or "").lower()
-        mime_low = (att.mime_type or "").lower()
-        if name_low.endswith(".pdf") or "pdf" in mime_low:
-            extracted_text = (extract_text_from_pdf_bytes(payload) or "")[:20000]
-            # If PDF has no embedded text, run vision OCR path (scanned/image PDFs).
-            if not (extracted_text or "").strip():
-                vision = vision_ocr_and_extract(
-                    payload,
-                    att.attachment_name or "attachment.pdf",
-                    contractor_hint=item.prematch_label or item.sender_name,
-                )
-                extracted_text = (vision.ocr_text_polish or "")[:20000]
-                translation_text_de = (vision.translation_de or "")[:20000] or None
-                if vision.used_fallback:
-                    flags.append("vision_fallback_used")
-                if vision.error:
-                    flags.append(f"vision_error:{str(vision.error)[:80]}")
-        elif name_low.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")) or mime_low.startswith("image/"):
-            flags.append("image_ocr_not_configured")
-        elif name_low.endswith((".xls", ".xlsx")):
-            flags.append("xls_preview_requires_secure_download")
-        else:
-            flags.append("binary_preview_only")
+        if not extracted_text:
+            payload = Path(att.storage_path).read_bytes()
+            name_low = (att.attachment_name or "").lower()
+            mime_low = (att.mime_type or "").lower()
+            likely_invoice_doc = (
+                any(token in name_low for token in ("rechnung", "invoice", "faktura", "fv"))
+                or _effective_doc_type_code(item.classification_type) in INVOICE_CLASSIFICATIONS
+            )
+            if name_low.endswith(".pdf") or "pdf" in mime_low:
+                extracted_text = (extract_text_from_pdf_bytes(payload) or "")[:20000]
+                # If PDF has no embedded text, run vision OCR path (scanned/image PDFs).
+                if not (extracted_text or "").strip():
+                    if likely_invoice_doc:
+                        vision = vision_ocr_and_extract(
+                            payload,
+                            att.attachment_name or "attachment.pdf",
+                            contractor_hint=item.prematch_label or item.sender_name,
+                        )
+                        extracted_text = (vision.ocr_text_polish or "")[:20000]
+                        translation_text_de = (vision.translation_de or "")[:20000] or None
+                        if vision.used_fallback:
+                            flags.append("vision_fallback_used")
+                        if vision.error:
+                            flags.append(f"vision_error:{str(vision.error)[:80]}")
+                    else:
+                        flags.append("pdf_no_textlayer_skip_vision_non_invoice")
+            elif name_low.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")) or mime_low.startswith("image/"):
+                flags.append("image_ocr_not_configured")
+            elif name_low.endswith((".xls", ".xlsx")):
+                flags.append("xls_preview_requires_secure_download")
+            else:
+                flags.append("binary_preview_only")
 
         if extracted_text and extracted_text.strip() and not translation_text_de:
             translation_text_de = translate_to_german(extracted_text)
@@ -5340,7 +5426,77 @@ def process_pending_attachment_enrichment(
     rows = db.execute(stmt).all()
     processed = 0
     failed = 0
+    deferred_vision = 0
+    processed_fast = 0
+    staged_text_cache: dict[str, tuple[str, str | None]] = {}
+    fast_rows: list[tuple[MailStageAttachment, MailStageItem, str | None, str | None, str | None]] = []
+    slow_rows: list[tuple[MailStageAttachment, MailStageItem]] = []
+
     for att, item in rows:
+        preloaded_text: str | None = None
+        preloaded_de: str | None = None
+        preload_source: str | None = None
+        cache_key = str(att.file_hash or "").strip()
+        cached = staged_text_cache.get(cache_key)
+        if cached:
+            preloaded_text, preloaded_de = cached
+            preload_source = "batch_hash_cache"
+        else:
+            cached_text, cached_de, cache_src = _load_cached_text_payload(db, item=item, att=att)
+            if cached_text:
+                preloaded_text = cached_text
+                preloaded_de = cached_de
+                preload_source = cache_src
+        if preloaded_text:
+            fast_rows.append((att, item, preloaded_text, preloaded_de, preload_source))
+            continue
+
+        name_low = (att.attachment_name or "").lower()
+        mime_low = (att.mime_type or "").lower()
+        if name_low.endswith(".pdf") or "pdf" in mime_low:
+            try:
+                p = Path(att.storage_path)
+                if p.exists():
+                    quick_text = (extract_text_from_pdf_bytes(p.read_bytes()) or "").strip()
+                    if quick_text:
+                        fast_rows.append((att, item, quick_text[:20000], None, "pdf_textlayer_quick"))
+                        continue
+            except Exception:
+                pass
+        slow_rows.append((att, item))
+
+    # Fast pass first (text already available/cached/text-layer).
+    for att, item, preloaded_text, preloaded_de, preload_source in fast_rows:
+        try:
+            _analyze_attachment(
+                db,
+                item=item,
+                att=att,
+                force=False,
+                preloaded_text=preloaded_text,
+                preloaded_translation_de=preloaded_de,
+                preload_source=preload_source,
+            )
+            after_text = str(att.ocr_text or "").strip()
+            key = str(att.file_hash or "").strip()
+            if key and after_text:
+                after_features = dict(att.extracted_features or {})
+                after_de = str(
+                    after_features.get("invoice_text_german")
+                    or after_features.get("translation_text_de")
+                    or ""
+                ).strip() or None
+                staged_text_cache[key] = (after_text[:20000], after_de[:20000] if after_de else None)
+            processed += 1
+            processed_fast += 1
+        except Exception:
+            att.ocr_status = "failed"
+            failed += 1
+        db.commit()
+
+    # Slow path (no text-layer/cached text) is capped per batch to avoid UI freeze perception.
+    slow_budget = 1
+    for att, item in slow_rows[:slow_budget]:
         try:
             _analyze_attachment(db, item=item, att=att, force=False)
             processed += 1
@@ -5348,6 +5504,7 @@ def process_pending_attachment_enrichment(
             att.ocr_status = "failed"
             failed += 1
         db.commit()
+    deferred_vision = max(0, len(slow_rows) - slow_budget)
 
     remaining = (
         db.execute(
@@ -5358,7 +5515,13 @@ def process_pending_attachment_enrichment(
         ).scalar_one()
         or 0
     )
-    return {"processed": processed, "failed": failed, "remaining": int(remaining)}
+    return {
+        "processed": processed,
+        "processed_fast": processed_fast,
+        "failed": failed,
+        "remaining": int(remaining),
+        "deferred_vision": int(deferred_vision),
+    }
 
 
 def repair_stage_items_missing_attachments(

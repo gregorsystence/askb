@@ -131,7 +131,7 @@ def detect_document_type_with_llm(
                     {"role": "user", "content": f"{prompt}\n\n{payload_text}"},
                 ],
             },
-            timeout=90,
+            timeout=25,
         )
         if resp.status_code >= 400:
             return {
@@ -435,7 +435,7 @@ def _vision_request(
                     {"role": "user", "content": content},
                 ],
             },
-            timeout=300,
+            timeout=90,
         )
         if resp.status_code >= 400:
             return {"_error": f"OpenAI {resp.status_code}: {resp.text[:500]}"}

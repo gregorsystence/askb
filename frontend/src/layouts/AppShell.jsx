@@ -57,7 +57,7 @@ export function AppShell() {
                   </span>
                 </NavLink>
                 {Array.isArray(item.children) && item.children.length > 0 && (
-                  <ul className="mt-1 ml-8 space-y-1">
+                  <ul className="mt-1 ml-8 space-y-1 border-l border-border-glow/40 pl-2">
                     {item.children.map((child) => (
                       <li key={child.to}>
                         <NavLink
@@ -65,7 +65,7 @@ export function AppShell() {
                           end={child.to === item.to}
                           className={({ isActive }) =>
                             [
-                              'block rounded px-2 py-1 text-[11px] uppercase tracking-[0.14em]',
+                              'block rounded px-2 py-1 text-[10px] uppercase tracking-[0.14em] border-b border-border-glow/20 last:border-b-0',
                               isActive
                                 ? 'bg-accent-soft/20 text-text-primary'
                                 : 'text-text-muted hover:bg-bg-elev/60 hover:text-text-primary',
@@ -155,7 +155,7 @@ export function AppShell() {
                   </span>
                 </NavLink>
                 {Array.isArray(item.children) && item.children.length > 0 && (
-                  <div className="ml-2 flex gap-1">
+                  <div className="ml-2 flex gap-1 border-l border-border-glow/40 pl-2">
                     {item.children.map((child) => (
                       <NavLink
                         key={child.to}
@@ -163,7 +163,7 @@ export function AppShell() {
                         end={child.to === item.to}
                         className={({ isActive }) =>
                           [
-                            'whitespace-nowrap rounded px-2 py-1 text-[10px] uppercase tracking-[0.14em]',
+                            'whitespace-nowrap rounded px-2 py-1 text-[9px] uppercase tracking-[0.14em] border-b border-border-glow/20 last:border-b-0',
                             isActive
                               ? 'bg-accent-soft/20 text-text-primary'
                               : 'text-text-muted',

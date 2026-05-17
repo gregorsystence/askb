@@ -1,0 +1,82 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Faktura xmlns="http://crd.gov.pl/wzor/2025/06/25/13775/">
+   <Naglowek>
+      <KodFormularza kodSystemowy="FA (3)" wersjaSchemy="1-0E">FA</KodFormularza>
+      <WariantFormularza>3</WariantFormularza>
+      <DataWytworzeniaFa>2026-05-14T11:53:06.000+02:00</DataWytworzeniaFa>
+      <SystemInfo>Fakturownia.pl</SystemInfo>
+   </Naglowek>
+   <Podmiot1>
+      <PrefiksPodatnika>PL</PrefiksPodatnika>
+      <DaneIdentyfikacyjne>
+         <NIP>6131123999</NIP>
+         <Nazwa>Firma Usługowa "SUŁTAN" KRZYSZTOF SUŁTANOWSKI</Nazwa>
+      </DaneIdentyfikacyjne>
+      <Adres>
+         <KodKraju>PL</KodKraju>
+         <AdresL1>Tkacka 4A/31</AdresL1>
+         <AdresL2>59-800 Lubań</AdresL2>
+      </Adres>
+   </Podmiot1>
+   <Podmiot2>
+      <DaneIdentyfikacyjne>
+         <KodUE>DE</KodUE>
+         <NrVatUE>353882328</NrVatUE>
+         <Nazwa>ASKB Anlagenservice Kai Bischoff</Nazwa>
+      </DaneIdentyfikacyjne>
+      <Adres>
+         <KodKraju>DE</KodKraju>
+         <AdresL1>Heidestraße 24a</AdresL1>
+         <AdresL2>06901 Kemberg</AdresL2>
+      </Adres>
+      <JST>2</JST>
+      <GV>2</GV>
+   </Podmiot2>
+   <Fa>
+      <KodWaluty>EUR</KodWaluty>
+      <P_1>2026-05-14</P_1>
+      <P_1M>Lubań</P_1M>
+      <P_2>FV 2026/07</P_2>
+      <P_6>2026-04-30</P_6>
+      <P_13_9>6289</P_13_9>
+      <P_15>6289</P_15>
+      <Adnotacje>
+         <P_16>2</P_16>
+         <P_17>2</P_17>
+         <P_18>2</P_18>
+         <P_18A>2</P_18A>
+         <Zwolnienie>
+            <P_19N>1</P_19N>
+         </Zwolnienie>
+         <NoweSrodkiTransportu>
+            <P_22N>1</P_22N>
+         </NoweSrodkiTransportu>
+         <P_23>2</P_23>
+         <PMarzy>
+            <P_PMarzyN>1</P_PMarzyN>
+         </PMarzy>
+      </Adnotacje>
+      <RodzajFaktury>VAT</RodzajFaktury>
+      <DodatkowyOpis>
+         <Klucz>Uwaga</Klucz>
+         <Wartosc>Gemäß § 13b UStG wird die Rechnung netto ausgestellt. Die Auftraggeber ist verpflichtet, auf den oben genannten Nettobetrag die gesetzliche MwSt. in Hohe von 19 % an sein zuständiges Finanzamt abzuführen. REVERSE CHARGE</Wartosc>
+      </DodatkowyOpis>
+      <FaWiersz>
+         <NrWierszaFa>1</NrWierszaFa>
+         <P_7>Usługa montażu instalacji technicznej z tworzyw sztucznych, zgodnie z umową 09-2025 / Dienstleistung zur Montage einer technischen Kunststoff Installation, gemäß Vertrag 09-2025</P_7>
+         <P_8A>usł.</P_8A>
+         <P_8B>1</P_8B>
+         <P_9A>6289</P_9A>
+         <P_11>6289</P_11>
+         <P_12>np II</P_12>
+      </FaWiersz>
+      <Platnosc>
+         <FormaPlatnosci>6</FormaPlatnosci>
+         <RachunekBankowy>
+            <NrRB>PL50160014621723969090000002</NrRB>
+            <SWIFT>PPABPLPKXXX</SWIFT>
+            <NazwaBanku>BNP Paribas Bank Polska SA</NazwaBanku>
+         </RachunekBankowy>
+      </Platnosc>
+   </Fa>
+</Faktura>
