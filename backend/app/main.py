@@ -12,6 +12,7 @@ from app.api.routes import documents as documents_routes
 from app.api.routes import email_stage as email_stage_routes
 from app.api.routes import mail_stage as mail_stage_routes
 from app.api.routes import health as health_routes
+from app.api.routes import suppliers as suppliers_routes
 from app.core.config import get_settings
 
 
@@ -44,6 +45,7 @@ app.include_router(contractors_routes.router, prefix="/api/v1")
 app.include_router(documents_routes.router, prefix="/api/v1")
 app.include_router(customers_routes.router, prefix="/api/v1")
 app.include_router(customer_contacts_routes.router, prefix="/api/v1")
+app.include_router(suppliers_routes.router, prefix="/api/v1")
 app.include_router(email_stage_routes.router, prefix="/api/v1")
 app.include_router(mail_stage_routes.router, prefix="/api/v1")
 

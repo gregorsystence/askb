@@ -1,0 +1,112 @@
+"""Supplier CRUD routes."""
+from __future__ import annotations
+
+import re
+import unicodedata
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.core.db import get_db
+from app.models.supplier import Supplier
+from app.models.user import User
+from app.schemas.supplier import SupplierCreate, SupplierRead, SupplierUpdate
+
+
+router = APIRouter(prefix="/suppliers", tags=["suppliers"])
+
+
+def _normalize_name(value: str) -> str:
+    text = unicodedata.normalize("NFKD", value or "")
+    text = "".join(ch for ch in text if not unicodedata.combining(ch))
+    text = re.sub(r"[^a-zA-Z0-9]+", "_", text.strip().lower())
+    return text.strip("_")
+
+
+def _trim_or_none(value: str | None) -> str | None:
+    if value is None:
+        return None
+    trimmed = str(value).strip()
+    return trimmed or None
+
+
+@router.get("", response_model=list[SupplierRead], summary="List suppliers")
+def list_suppliers(
+    q: str | None = None,
+    sort: str = "name_asc",
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[SupplierRead]:
+    stmt = select(Supplier).where(Supplier.deleted_at.is_(None))
+    if q and q.strip():
+        needle = f"%{q.strip()}%"
+        stmt = stmt.where(Supplier.name.ilike(needle))
+    if sort == "name_desc":
+        stmt = stmt.order_by(Supplier.name_normalized.desc())
+    elif sort == "created_desc":
+        stmt = stmt.order_by(Supplier.created_at.desc())
+    else:
+        stmt = stmt.order_by(Supplier.name_normalized.asc())
+    rows = db.execute(stmt).scalars().all()
+    return [SupplierRead.model_validate(r) for r in rows]
+
+
+@router.post("", response_model=SupplierRead, status_code=201, summary="Create supplier")
+def create_supplier(
+    payload: SupplierCreate,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> SupplierRead:
+    name = payload.name.strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="name required")
+    normalized = _normalize_name(name)
+    if not normalized:
+        raise HTTPException(status_code=400, detail="name not normalizable")
+    row = Supplier(
+        name=name[:255],
+        name_normalized=normalized[:255],
+        category=_trim_or_none(payload.category),
+        email=_trim_or_none(payload.email),
+        status=_trim_or_none(payload.status) or "active",
+        notes=_trim_or_none(payload.notes),
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return SupplierRead.model_validate(row)
+
+
+@router.put("/{supplier_id}", response_model=SupplierRead, summary="Update supplier")
+def update_supplier(
+    supplier_id: UUID,
+    payload: SupplierUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> SupplierRead:
+    row = db.get(Supplier, supplier_id)
+    if not row or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+
+    data = payload.model_dump(exclude_unset=True)
+    if "name" in data and data["name"] is not None:
+        name = str(data["name"]).strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="name must not be empty")
+        row.name = name[:255]
+        row.name_normalized = _normalize_name(name)[:255]
+    if "category" in data:
+        row.category = _trim_or_none(data["category"])
+    if "email" in data:
+        row.email = _trim_or_none(data["email"])
+    if "status" in data and data["status"] is not None:
+        row.status = str(data["status"]).strip() or row.status
+    if "notes" in data:
+        row.notes = _trim_or_none(data["notes"])
+
+    db.commit()
+    db.refresh(row)
+    return SupplierRead.model_validate(row)

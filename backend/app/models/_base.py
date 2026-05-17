@@ -69,6 +69,8 @@ class DocumentTypeCode(str, enum.Enum):
     customer_timesheet = "customer_timesheet"
     subcontractor_timesheet = "subcontractor_timesheet"
     supplier_invoice = "supplier_invoice"
+    bank_statement = "bank_statement"
+    mahnung = "mahnung"
     other_proof = "other_proof"
     other = "other"
 

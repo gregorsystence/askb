@@ -102,6 +102,18 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "is_mandatory_default": False,
     },
     {
+        "code": DocumentTypeCode.bank_statement.value,
+        "label_de": "Kontoauszuege",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+    },
+    {
+        "code": DocumentTypeCode.mahnung.value,
+        "label_de": "Mahnung",
+        "has_expiry": True,
+        "is_mandatory_default": False,
+    },
+    {
         "code": DocumentTypeCode.other_proof.value,
         "label_de": "Sonstiger Nachweis",
         "has_expiry": True,

@@ -51,6 +51,22 @@ class EmailStageAttachmentRead(BaseModel):
     is_broken: bool = False
     existing_document_id: str | None = None
     is_duplicate: bool
+    invoice_prefill: dict | None = None
+    invoice_field_meta: dict | None = None
+    invoice_fillable_fields: list[str] = Field(default_factory=list)
+    invoice_fillable_count: int = 0
+    invoice_fillable_total: int = 0
+    language_detected: str | None = None
+    doc_type_confidence: float | None = None
+    required_missing: list[str] = Field(default_factory=list)
+    validation_flags: list[str] = Field(default_factory=list)
+    analysis_status: str | None = None
+    analysis_flags: list[str] = Field(default_factory=list)
+    analysis_error: str | None = None
+    document_prefill: dict | None = None
+    document_fillable_fields: list[str] = Field(default_factory=list)
+    document_fillable_count: int = 0
+    document_fillable_total: int = 0
     created_at: datetime
     updated_at: datetime
 
@@ -76,6 +92,7 @@ class EmailStageItemRead(BaseModel):
     signature_text: str | None = None
     classification_type: str
     classification_label_de: str | None = None
+    classification_target_table: str | None = None
     storage_concept_status: str | None = None
     storage_concept_label: str | None = None
     entity_kind: str
@@ -87,11 +104,17 @@ class EmailStageItemRead(BaseModel):
     matching_score: float | None = None
     matching_quality: str | None = None
     matching_reasons: dict | None = None
+    identity_source: str | None = None
+    identity_conflict: bool = False
+    classification_source: str | None = None
+    ocr_ready: bool = False
     has_attachments: bool
     attachment_count: int
     processing_state: str
     committed_at: datetime | None = None
     stage_timeline: list[dict] = Field(default_factory=list)
+    existing_document_id_for_type: str | None = None
+    existing_document_valid_until: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -143,9 +166,57 @@ class EmailStageRunProgressResponse(BaseModel):
     attachment_counts: dict = Field(default_factory=dict)
 
 
+class EmailStageLiveCheckRead(BaseModel):
+    name: str
+    title: str
+    status: str
+    percent: int = 0
+    detail: str | None = None
+
+
+class EmailStageLiveMailRead(BaseModel):
+    message_id: str
+    subject: str | None = None
+    sender: str | None = None
+    received_at: str | None = None
+    mail_state: str
+    last_step_at: datetime | None = None
+    in_stage: bool | None = None
+    stage_item_id: str | None = None
+    stage_match_reason: str | None = None
+    checks_done: int = 0
+    checks_total: int = 0
+    matching_percent: int = 0
+    checks: list[EmailStageLiveCheckRead] = Field(default_factory=list)
+
+
+class EmailStageRunLiveLogResponse(BaseModel):
+    run_id: UUID
+    mailbox: str
+    started_at: datetime | None = None
+    last_event_at: datetime | None = None
+    elapsed_ms: int = 0
+    first_mail_latency_ms: int | None = None
+    mails_read: int = 0
+    mails_per_second: float = 0.0
+    currently_processing_message_id: str | None = None
+    items: list[EmailStageLiveMailRead] = Field(default_factory=list)
+
+
+class EmailStageLiveReadTestResponse(BaseModel):
+    mailbox: str
+    folder_id: str | None = None
+    folder_path: str | None = None
+    top: int
+    duration_ms: int
+    messages_read: int
+    with_attachments: int
+
+
 class EmailStageRunStartRequest(BaseModel):
-    top: int = Field(default=100, ge=1, le=200)
+    top: int = Field(default=50, ge=1, le=200)
     mode: str = Field(default="full", max_length=24)
+    reset_stage: bool = True
 
 
 class EmailStageReconciliationResponse(BaseModel):
@@ -243,6 +314,7 @@ class EmailStageBatchCommitChunkResult(BaseModel):
     processed: int
     failed: int
     failed_item_ids: list[str] = Field(default_factory=list)
+    failed_reasons: dict[str, str] = Field(default_factory=dict)
 
 
 class EmailStageBatchCommitResponse(BaseModel):
@@ -268,6 +340,7 @@ class EmailStageBatchConfirmChunkResult(BaseModel):
     processed: int
     failed: int
     failed_item_ids: list[str] = Field(default_factory=list)
+    failed_reasons: dict[str, str] = Field(default_factory=dict)
     skipped_item_ids: list[str] = Field(default_factory=list)
 
 
@@ -299,6 +372,8 @@ class EmailStageAttachmentAnalyzeResponse(BaseModel):
     confidence: float = 0.0
     reasons: list[str] = Field(default_factory=list)
     flags: list[str] = Field(default_factory=list)
+    required_missing: list[str] = Field(default_factory=list)
+    validation_flags: list[str] = Field(default_factory=list)
 
 
 class EmailStageBulkReclassificationRequest(BaseModel):

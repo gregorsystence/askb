@@ -1,10 +1,11 @@
 """Mail Stage-1 alias endpoints (same behavior as email-stage)."""
 from __future__ import annotations
 
+import json
 import mimetypes
 import threading
 from pathlib import Path
-from datetime import datetime
+from datetime import datetime, timezone
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -48,6 +49,7 @@ from app.schemas.email_stage import (
     EmailStageReconciliationResponse,
     EmailStageRunRead,
     EmailStageRunProgressResponse,
+    EmailStageRunLiveLogResponse,
     EmailStageRunStartRequest,
     EmailStageScanRequest,
     EmailStageScanResponse,
@@ -61,6 +63,7 @@ from app.schemas.email_stage import (
     MailboxThreadRead,
     MailArchiveListResponse,
     MailArchiveItemRead,
+    EmailStageLiveReadTestResponse,
 )
 from app.services.email_stage import (
     analyze_stage_attachment,
@@ -80,6 +83,9 @@ from app.services.email_stage import (
     create_stage_run,
     get_stage_run,
     build_run_progress,
+    build_run_live_log,
+    build_attachment_invoice_preview,
+    build_attachment_document_preview,
     cancel_running_runs,
     get_latest_running_run,
     list_running_runs,
@@ -92,6 +98,8 @@ from app.services.email_stage import (
     list_mailbox_threads,
     get_mailbox_thread_detail,
     preflight_mailbox,
+    reset_staged_items_for_mailbox,
+    run_mailbox_live_read_test,
     run_stage_ingestion_full,
     scan_mailbox_stage1,
     confirm_stage_item,
@@ -116,6 +124,16 @@ def _run_stage_background(run_id: UUID, top: int) -> None:
     db = SessionLocal()
     try:
         run_stage_ingestion_full(db, run_id=run_id, top=top)
+    except Exception as exc:
+        try:
+            run = db.get(MailStageRun, run_id)
+            if run is not None and run.status not in {"done", "cancelled"}:
+                run.status = "failed"
+                run.last_error = f"background_crash: {str(exc)[:1800]}"
+                run.finished_at = datetime.now(timezone.utc)
+                db.commit()
+        except Exception:
+            db.rollback()
     finally:
         db.close()
 
@@ -159,6 +177,21 @@ def preflight(
     return EmailStagePreflightResponse(**out)
 
 
+@router.get("/live-read-test", response_model=EmailStageLiveReadTestResponse, summary="Run live mailbox read-speed test")
+def live_read_test(
+    top: int = 25,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageLiveReadTestResponse:
+    del db
+    mailbox = _default_mailbox()
+    try:
+        out = run_mailbox_live_read_test(mailbox, top=max(1, min(int(top), 100)))
+    except GraphMailError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return EmailStageLiveReadTestResponse(**out)
+
+
 @router.post("/scan", response_model=EmailStageScanResponse, summary="Scan inbox for messages with attachments")
 def scan(
     payload: EmailStageScanRequest,
@@ -189,6 +222,8 @@ def start_run(
             status_code=409,
             detail="Es läuft bereits ein Stage-Run. Bitte zuerst 'hängende Runs beenden' oder den aktiven Run pausieren/abbrechen.",
         )
+    if payload.reset_stage:
+        reset_staged_items_for_mailbox(db, mailbox=mailbox)
     run = create_stage_run(db, mailbox=mailbox, mode=payload.mode)
     run = update_run_status(db, run_id=run.id, status="running")
     _spawn_stage_background_workers(run_id=run.id, top=int(payload.top), mailbox=mailbox)
@@ -233,6 +268,20 @@ def run_progress(
     return EmailStageRunProgressResponse(**payload)
 
 
+@router.get("/runs/{run_id}/live-log", response_model=EmailStageRunLiveLogResponse, summary="Get per-mail live reader log")
+def run_live_log(
+    run_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageRunLiveLogResponse:
+    try:
+        get_stage_run(db, run_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    payload = build_run_live_log(run_id=run_id)
+    return EmailStageRunLiveLogResponse(**payload)
+
+
 @router.post("/runs/{run_id}/pause", response_model=EmailStageRunRead, summary="Pause run")
 def pause_run(
     run_id: UUID,
@@ -242,7 +291,15 @@ def pause_run(
     try:
         run = update_run_status(db, run_id=run_id, status="paused")
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        detail = str(exc)
+        if detail.startswith("invoice_validation_error::"):
+            field_blob = detail.split("::", 1)[1]
+            try:
+                field_errors = json.loads(field_blob)
+            except Exception:
+                field_errors = {"_error": "invalid_validation_payload"}
+            raise HTTPException(status_code=400, detail={"code": "invoice_validation_error", "fields": field_errors}) from exc
+        raise HTTPException(status_code=400, detail=detail) from exc
     return EmailStageRunRead.model_validate(run)
 
 
@@ -250,7 +307,7 @@ def pause_run(
 def resume_run(
     run_id: UUID,
     bg: BackgroundTasks,
-    top: int = 100,
+    top: int = 50,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> EmailStageRunRead:
@@ -332,6 +389,7 @@ def list_archive(
     classification_type: str | None = None,
     entity_kind: str | None = None,
     processing_state: str | None = None,
+    run_id: UUID | None = None,
     limit: int = 200,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
@@ -342,6 +400,7 @@ def list_archive(
         classification_type=classification_type,
         entity_kind=entity_kind,
         processing_state=processing_state,
+        run_id=run_id,
         limit=limit,
     )
     return MailArchiveListResponse(total=len(rows), items=[MailArchiveItemRead.model_validate(r) for r in rows])
@@ -466,6 +525,37 @@ def list_attachments(
         flags = list(features.get("analysis_flags") or [])
         payload["translation_text_de"] = features.get("translation_text_de")
         payload["is_broken"] = ("file_missing_broken" in flags) or (not Path(r.storage_path).exists())
+        payload["analysis_flags"] = flags
+        payload["analysis_status"] = "error" if any(str(f).startswith("analyze_failed:") for f in flags) else (
+            "ready" if r.ocr_status == "done" else ("processing" if r.ocr_status == "processing" else "pending")
+        )
+        payload["analysis_error"] = next(
+            (str(f).split(":", 1)[1] for f in flags if str(f).startswith("analyze_failed:")),
+            None,
+        )
+        invoice_preview = build_attachment_invoice_preview(item, r)
+        payload["invoice_prefill"] = invoice_preview.get("prefill")
+        payload["invoice_field_meta"] = invoice_preview.get("field_meta") or {}
+        payload["invoice_fillable_fields"] = invoice_preview.get("fillable_fields") or []
+        payload["invoice_fillable_count"] = int(invoice_preview.get("fillable_count") or 0)
+        payload["invoice_fillable_total"] = int(invoice_preview.get("fillable_total") or 0)
+        payload["language_detected"] = invoice_preview.get("language_detected") or features.get("language_detected")
+        payload["doc_type_confidence"] = (
+            float(invoice_preview.get("doc_type_confidence"))
+            if invoice_preview.get("doc_type_confidence") is not None
+            else (float(features.get("doc_type_confidence")) if features.get("doc_type_confidence") is not None else None)
+        )
+        payload["required_missing"] = list(invoice_preview.get("required_missing") or [])
+        payload["validation_flags"] = list(invoice_preview.get("validation_flags") or [])
+        document_preview = build_attachment_document_preview(item, r)
+        payload["document_prefill"] = document_preview.get("prefill")
+        payload["document_fillable_fields"] = document_preview.get("fillable_fields") or []
+        payload["document_fillable_count"] = int(document_preview.get("fillable_count") or 0)
+        payload["document_fillable_total"] = int(document_preview.get("fillable_total") or 0)
+        if not payload["required_missing"]:
+            payload["required_missing"] = list(document_preview.get("required_missing") or [])
+        if not payload["validation_flags"]:
+            payload["validation_flags"] = list(document_preview.get("validation_flags") or [])
         out.append(EmailStageAttachmentRead(**payload))
     return out
 
@@ -532,7 +622,44 @@ def confirm_item(
             allow_manual_without_ocr=payload.allow_manual_without_ocr,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        code = str(exc)
+        detail: dict[str, str | list[str]] = {"code": code}
+        if code.startswith("classification_required_fields_missing:"):
+            missing = [x for x in code.split(":", 1)[1].split(",") if x]
+            detail["message"] = "Pflichtfelder fehlen fuer die Klassifizierung."
+            detail["missing_fields"] = missing
+        elif code.startswith("classification_validation_flags:"):
+            flags = [x for x in code.split(":", 1)[1].split(",") if x]
+            detail["message"] = "Klassifizierung enthaelt Validierungswarnungen."
+            detail["validation_flags"] = flags
+        elif code == "ocr_not_ready":
+            detail["message"] = "OCR ist noch nicht abgeschlossen."
+        elif code == "prematch_entity_missing":
+            detail["message"] = "Kein Entity-Match ausgewaehlt."
+        elif code == "classification_not_ready":
+            detail["message"] = "Dokumenttyp ist noch nicht commit-bereit."
+        elif code.startswith("matching_score_below_threshold"):
+            detail["message"] = "Matching-Score liegt unter dem geforderten Schwellwert."
+            payload = code.split(":", 1)[1] if ":" in code else ""
+            parts = dict(
+                p.split("=", 1)
+                for p in payload.split(",")
+                if "=" in p
+            )
+            actual_raw = parts.get("actual")
+            required_raw = parts.get("required")
+            try:
+                if actual_raw is not None:
+                    detail["actual_score"] = float(actual_raw)
+                if required_raw is not None:
+                    detail["required_score"] = float(required_raw)
+            except ValueError:
+                pass
+        elif code == "item_not_staged":
+            detail["message"] = "Eintrag ist nicht mehr im Stage-Status."
+        else:
+            detail["message"] = code
+        raise HTTPException(status_code=400, detail=detail) from exc
     return EmailStageActionResponse(
         ok=True,
         item=EmailStageItemRead.model_validate(item),

@@ -22,6 +22,7 @@ from app.models.import_batch import ImportItem
 from app.models.user import User
 from app.services import document_import
 from app.services import document_invoices
+from app.services.buchhaltungsbutler import BuchhaltungsButlerError
 from app.services.document_rename_sync import apply_sync, preview_candidates
 
 
@@ -173,9 +174,23 @@ def _serialize_document_invoice(row: DocumentInvoice) -> dict[str, Any]:
         "id": str(row.id),
         "document_id": str(row.document_id),
         "sender_type": row.sender_type,
+        "sender_reference_id": row.sender_reference_id,
         "invoice_type": row.invoice_type,
         "paid_status": row.paid_status,
+        "classification_status": row.classification_status,
+        "classification_status_comment": row.classification_status_comment,
+        "classification_status_updated_at": row.classification_status_updated_at.isoformat() if row.classification_status_updated_at else None,
+        "is_booked": bool(row.is_booked),
+        "booked_at": row.booked_at.isoformat() if row.booked_at else None,
+        "bb_sync_status": row.bb_sync_status,
+        "bb_last_push_at": row.bb_last_push_at.isoformat() if row.bb_last_push_at else None,
+        "bb_last_error": row.bb_last_error,
+        "bb_external_id": row.bb_external_id,
         "value_euro": float(row.value_euro) if row.value_euro is not None else None,
+        "value_net_euro": float(row.value_net_euro) if row.value_net_euro is not None else None,
+        "value_vat_euro": float(row.value_vat_euro) if row.value_vat_euro is not None else None,
+        "value_gross_euro": float(row.value_gross_euro) if row.value_gross_euro is not None else None,
+        "tax_exchange": bool(row.tax_exchange),
         "invoice_date": row.invoice_date.isoformat() if row.invoice_date else None,
         "invoice_nr": row.invoice_nr,
         "sender_name": row.sender_name,
@@ -203,8 +218,12 @@ def _serialize_document_invoice(row: DocumentInvoice) -> dict[str, Any]:
 @router.get("/invoices", summary="List invoice domain rows")
 def list_document_invoices(
     sender_type: str | None = None,
+    sender_reference_id: str | None = None,
     invoice_type: str | None = None,
     paid_status: str | None = None,
+    classification_status: str | None = None,
+    bb_sync_status: str | None = None,
+    is_booked: bool | None = None,
     limit: int = Query(default=200, ge=1, le=1000),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
@@ -212,8 +231,12 @@ def list_document_invoices(
     rows = document_invoices.list_invoice_rows(
         db,
         sender_type=sender_type,
+        sender_reference_id=sender_reference_id,
         invoice_type=invoice_type,
         paid_status=paid_status,
+        classification_status=classification_status,
+        bb_sync_status=bb_sync_status,
+        is_booked=is_booked,
         limit=limit,
     )
     return [_serialize_document_invoice(row) for row in rows]
@@ -245,8 +268,56 @@ def upsert_document_invoice(
             payload=payload or {},
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+        detail = str(exc)
+        if detail.startswith("invoice_validation_error::"):
+            field_blob = detail.split("::", 1)[1]
+            try:
+                field_errors = json.loads(field_blob)
+            except Exception:
+                field_errors = {"_error": "invalid_validation_payload"}
+            raise HTTPException(status_code=400, detail={"code": "invoice_validation_error", "fields": field_errors}) from exc
+        if detail in {
+            "Unsupported sender_type",
+            "sender_reference_id_missing",
+            "sender_type_required_for_sender_reference_id",
+            "sender_reference_id_must_be_uuid",
+            "sender_reference_id_not_found_for_sender_type",
+            "Unsupported classification_status",
+        }:
+            raise HTTPException(status_code=400, detail=detail) from exc
+        raise HTTPException(status_code=404, detail=detail) from exc
     return _serialize_document_invoice(row)
+
+
+@router.post("/{document_id}/invoice/push", summary="Push invoice metadata to Buchhaltungsbutler")
+def push_document_invoice(
+    document_id: UUID,
+    payload: dict[str, Any] | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    data = payload or {}
+    path = str(data.get("path") or "invoices/import").strip()
+    dry_run = bool(data.get("dry_run", False))
+    try:
+        row, remote_response = document_invoices.push_invoice_to_buchhaltungsbutler(
+            db,
+            document_id=document_id,
+            path=path,
+            dry_run=dry_run,
+        )
+    except ValueError as exc:
+        detail = str(exc)
+        if detail == "invoice_not_finalized":
+            raise HTTPException(status_code=409, detail=detail) from exc
+        raise HTTPException(status_code=404, detail=detail) from exc
+    except BuchhaltungsButlerError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    return {
+        "ok": True,
+        "invoice": _serialize_document_invoice(row),
+        "remote_response": remote_response,
+    }
 
 
 @router.get("/contractor-certificate-status")

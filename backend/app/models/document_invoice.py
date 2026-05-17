@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Date, ForeignKey, Index, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -25,9 +25,23 @@ class DocumentInvoice(Base, TimestampMixin, SoftDeleteMixin):
         index=True,
     )
     sender_type: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    sender_reference_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     invoice_type: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     paid_status: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    classification_status: Mapped[str] = mapped_column(String(32), nullable=False, default="not_finalized", index=True)
+    classification_status_comment: Mapped[str | None] = mapped_column(Text, nullable=True)
+    classification_status_updated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    is_booked: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    booked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bb_sync_status: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    bb_last_push_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bb_last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    bb_external_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     value_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    value_net_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    value_vat_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    value_gross_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    tax_exchange: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     invoice_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     invoice_nr: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
 

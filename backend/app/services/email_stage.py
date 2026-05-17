@@ -2,16 +2,21 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import re
 import shutil
+import threading
+import time
 import unicodedata
-from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
+import requests
+from sqlalchemy import and_, bindparam, delete, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -39,7 +44,11 @@ from app.models.subcontractor_invoice_entry import SubcontractorInvoiceEntry
 from app.models.supplier import Supplier
 from app.models._base import DocumentSource, DocumentStatus, OwnerKind, ReviewStatus
 from app.services.graph_mail import GraphMailClient
-from app.services.text_extraction import extract_text_from_pdf_bytes, translate_to_german
+from app.services.text_extraction import (
+    detect_document_type_with_llm,
+    extract_text_from_pdf_bytes,
+    translate_to_german,
+)
 from app.services import document_invoices
 from app.services.document_import import REQUIRED_CODES as SHAREPOINT_REQUIRED_DOC_CODES
 
@@ -60,6 +69,7 @@ ACTION_TYPES = {
     "create_eingangsrechnung",
     "mark_mahnung",
     "mark_schein_processed",
+    "upsert_document_metadata",
 }
 
 READY_CLASSIFICATIONS = {
@@ -100,7 +110,7 @@ CLASSIFICATION_TO_DOC_TYPE = {
     "stundenabrechnung_kunde": "customer_timesheet",
     "bestellung_kunde": "purchase_order",
     "scheine_subunternehmer": "other_proof",
-    "mahnungseingang": "other_proof",
+    "mahnungseingang": "mahnung",
     "sonstiges": "other",
 }
 
@@ -124,6 +134,37 @@ MATCHING_CHECK_KEYS = [
     "p3_token_match_kunde",
     "p3_token_match_kundenkontakt",
 ]
+
+LIVE_CHECK_TITLES = {
+    "stage_lookup": "Stage-Abgleich",
+    "attachment_fetch": "Anhang laden",
+    "ocr": "OCR",
+    "doc_classification": "Dokument-Klassifizierung",
+    "entity_match": "Entitäts-Matching",
+    "persist": "Persistenz",
+}
+LIVE_CHECK_ORDER = [
+    "stage_lookup",
+    "attachment_fetch",
+    "ocr",
+    "doc_classification",
+    "entity_match",
+    "persist",
+]
+_RUN_LIVE_LOG: dict[str, dict[str, Any]] = {}
+_RUN_LIVE_LOCK = threading.RLock()
+
+
+def _has_manual_override(item: MailStageItem) -> bool:
+    reasons = item.matching_reasons
+    return isinstance(reasons, dict) and bool(reasons.get("manual_override"))
+
+
+def _set_manual_override(item: MailStageItem) -> None:
+    reasons = dict(item.matching_reasons or {})
+    reasons["manual_override"] = True
+    reasons["manual_override_at"] = datetime.now(UTC).isoformat()
+    item.matching_reasons = reasons
 
 
 def _normalize(value: str | None) -> str:
@@ -192,6 +233,48 @@ def _split_person_name(value: str | None) -> tuple[str | None, str | None]:
     return parts[-1], " ".join(parts[:-1])
 
 
+def _proper_case_words(value: str | None) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    parts = re.split(r"(\s+|[-/])", text)
+    out: list[str] = []
+    for part in parts:
+        if not part:
+            continue
+        if re.fullmatch(r"\s+|[-/]", part):
+            out.append(part)
+            continue
+        if part.isupper() or part.islower():
+            out.append(part[:1].upper() + part[1:].lower() if len(part) > 1 else part.upper())
+        else:
+            out.append(part[:1].upper() + part[1:])
+    return "".join(out)
+
+
+def _normalize_invoice_prefill_strings(prefill: dict[str, Any]) -> dict[str, Any]:
+    title_case_fields = {
+        "sender_name",
+        "sender_firstname",
+        "sender_company",
+        "sender_street",
+        "sender_city",
+        "sender_country",
+        "recipient_name",
+        "recipient_firstname",
+        "recipient_company",
+        "recipient_street",
+        "recipient_city",
+        "recipient_country",
+    }
+    out = dict(prefill or {})
+    for key in title_case_fields:
+        out[key] = _proper_case_words(out.get(key))
+    if out.get("sender_email"):
+        out["sender_email"] = str(out["sender_email"]).strip().lower()
+    return out
+
+
 def _extract_contact_fields_from_text(text: str | None, fallback_email: str | None = None) -> dict[str, Any]:
     blob = (text or "").strip()
     if not blob:
@@ -207,6 +290,621 @@ def _extract_contact_fields_from_text(text: str | None, fallback_email: str | No
         "sender_plz": (plz_city_match.group(1).strip() if plz_city_match else None),
         "sender_city": (plz_city_match.group(2).strip() if plz_city_match else None),
         "sender_company": (blob[:255] if company_match else None),
+    }
+
+
+INVOICE_PREFILL_FIELDS = [
+    "sender_name",
+    "sender_firstname",
+    "sender_company",
+    "sender_street",
+    "sender_hausnr",
+    "sender_plz",
+    "sender_city",
+    "sender_country",
+    "sender_email",
+    "recipient_name",
+    "recipient_firstname",
+    "recipient_company",
+    "recipient_street",
+    "recipient_hausnr",
+    "recipient_city",
+    "recipient_plz",
+    "recipient_country",
+    "invoice_nr",
+    "value_euro",
+    "value_net_euro",
+    "value_vat_euro",
+    "value_gross_euro",
+    "tax_exchange",
+]
+
+DOCUMENT_PREFILL_FIELDS = [
+    "document_number",
+    "issuer_name",
+    "issue_date",
+    "valid_from",
+    "valid_until",
+    "notes",
+]
+
+DOC_TYPE_EXTRACTION_PROMPTS: dict[str, str] = {
+    "invoice": (
+        "Extrahiere Rechnungsfelder als JSON. Keys: "
+        "sender_name,sender_firstname,sender_company,sender_street,sender_hausnr,sender_plz,sender_city,sender_country,sender_email,"
+        "recipient_name,recipient_firstname,recipient_company,recipient_street,recipient_hausnr,recipient_city,recipient_plz,recipient_country,"
+        "invoice_nr,value_euro,value_net_euro,value_vat_euro,value_gross_euro,tax_exchange,tax_id,confidence_map,missing_required,validation_flags. "
+        "Pflicht: Sprache erkennen, Rechnungsnummer und Steuernummer (NIP/USt-IdNr) priorisiert extrahieren. "
+        "WICHTIG Betraege: value_gross_euro/value_euro = finaler Rechnungs-Gesamtbetrag (Brutto/Total/Amount Due/Kwota do zaplaty), "
+        "value_net_euro = Netto, value_vat_euro = USt/MwSt/VAT-Betrag. "
+        "Wenn brutto/netto/ust nicht eindeutig, dann die unsicheren Felder auf null setzen. "
+        "tax_exchange auf true setzen, wenn keine USt ausgewiesen ist oder Reverse-Charge/Steuerschuldnerschaft beim Empfaenger gilt, sonst false. "
+        "Erkenne europaeische Zahlen korrekt: Punkt oder Leerzeichen als Tausendertrenner, Komma als Dezimaltrenner. "
+        "Beispiele: '6.289,00' => 6289.00, '1 234,56' => 1234.56, '289,00' => 289.00. "
+        "Alle Betragsfelder immer als Zahl mit Punkt-Dezimaltrennzeichen und genau 2 Nachkommastellen liefern (z.B. 6289.00), sonst null. "
+        "Wenn unsicher: null statt raten."
+    ),
+    "tax_certificate": (
+        "Extrahiere Steuerbescheinigungsdaten als JSON. Keys: "
+        "document_number,issuer_name,issue_date,valid_from,valid_until,tax_id,subject_name,subject_company,"
+        "confidence_map,missing_required,validation_flags. "
+        "Pflicht: tax_id und valid_until so praezise wie moeglich."
+    ),
+    "other_proof": (
+        "Extrahiere Schein/Bescheinigungsdaten als JSON. Keys: "
+        "document_number,issuer_name,issue_date,valid_from,valid_until,subject_name,subject_company,"
+        "confidence_map,missing_required,validation_flags."
+    ),
+}
+
+REQUIRED_FIELDS_BY_DOC_TYPE: dict[str, list[str]] = {
+    "subcontractor_invoice": ["invoice_nr", "tax_id", "sender_country"],
+    "supplier_invoice": ["invoice_nr", "tax_id", "sender_country"],
+    "tax_certificate": ["tax_id", "valid_until", "issuer_name"],
+}
+
+
+def _normalize_document_meta(payload: dict[str, Any] | None) -> dict[str, Any]:
+    data = dict(payload or {})
+    out: dict[str, Any] = {}
+    for key in DOCUMENT_PREFILL_FIELDS:
+        value = data.get(key)
+        if value is None:
+            out[key] = None
+            continue
+        text_value = str(value).strip()
+        out[key] = text_value or None
+    return out
+
+
+def _coerce_date(value: Any) -> date | None:
+    text_value = str(value or "").strip()
+    if not text_value:
+        return None
+    for fmt in ("%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(text_value, fmt).date()
+        except Exception:
+            continue
+    try:
+        return date.fromisoformat(text_value)
+    except Exception:
+        return None
+
+
+def _doc_prompt_group(doc_type_code: str | None) -> str:
+    code = str(doc_type_code or "").strip()
+    if code in INVOICE_CLASSIFICATIONS:
+        return "invoice"
+    if code == "tax_certificate":
+        return "tax_certificate"
+    return "other_proof"
+
+
+def _validate_extracted_fields(*, doc_type_code: str | None, fields: dict[str, Any]) -> tuple[list[str], list[str]]:
+    required = REQUIRED_FIELDS_BY_DOC_TYPE.get(str(doc_type_code or "").strip(), [])
+    missing = [key for key in required if not str(fields.get(key) or "").strip()]
+    flags: list[str] = []
+    tax_id = str(fields.get("tax_id") or "").strip()
+    if tax_id and not re.search(r"[A-Z]{0,2}\s*\d{8,14}", tax_id, flags=re.I):
+        flags.append("tax_id_format_suspicious")
+    invoice_nr = str(fields.get("invoice_nr") or "").strip()
+    if invoice_nr and len(invoice_nr) < 3:
+        flags.append("invoice_nr_too_short")
+    return missing, flags
+
+
+def _llm_extract_by_doc_type(
+    *,
+    text: str,
+    attachment_name: str | None,
+    doc_type_code: str | None,
+    context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    blob = _clean_invoice_text(text)
+    if not blob or not settings.openai_api_key:
+        return {"fields": {}, "confidence": {}, "missing_required": [], "validation_flags": [], "raw": None}
+    group = _doc_prompt_group(doc_type_code)
+    prompt = DOC_TYPE_EXTRACTION_PROMPTS.get(group) or DOC_TYPE_EXTRACTION_PROMPTS["other_proof"]
+    context_json = json.dumps(context or {}, ensure_ascii=False)[:2000]
+    try:
+        resp = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {settings.openai_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings.openai_model,
+                "temperature": 0,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": "Du bist ein praeziser Belegdaten-Extraktor mit striktem JSON-Output."},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Datei: {attachment_name or 'unknown'}\n"
+                            f"Dokumenttyp: {doc_type_code or 'unknown'}\n"
+                            f"Kontext: {context_json}\n"
+                            f"{prompt}\n\nText:\n{blob[:12000]}"
+                        ),
+                    },
+                ],
+            },
+            timeout=90,
+        )
+        if resp.status_code >= 400:
+            return {"fields": {}, "confidence": {}, "missing_required": [], "validation_flags": [], "raw": {"error": f"openai_{resp.status_code}"}}
+        parsed = json.loads(resp.json()["choices"][0]["message"]["content"])
+    except Exception as exc:  # noqa: BLE001
+        return {"fields": {}, "confidence": {}, "missing_required": [], "validation_flags": [], "raw": {"error": str(exc)[:200]}}
+
+    fields = {str(k): v for k, v in (parsed.items() if isinstance(parsed, dict) else []) if k not in {"confidence_map", "missing_required", "validation_flags"}}
+    confidence_raw = parsed.get("confidence_map") if isinstance(parsed, dict) else {}
+    confidence: dict[str, float] = {}
+    if isinstance(confidence_raw, dict):
+        for key, value in confidence_raw.items():
+            try:
+                confidence[str(key)] = max(0.0, min(1.0, float(value)))
+            except Exception:
+                confidence[str(key)] = 0.0
+    missing, extra_flags = _validate_extracted_fields(doc_type_code=doc_type_code, fields=fields)
+    missing_required = list(parsed.get("missing_required") or []) if isinstance(parsed, dict) else []
+    validation_flags = list(parsed.get("validation_flags") or []) if isinstance(parsed, dict) else []
+    for key in missing:
+        if key not in missing_required:
+            missing_required.append(key)
+    for flag in extra_flags:
+        if flag not in validation_flags:
+            validation_flags.append(flag)
+    return {
+        "fields": fields,
+        "confidence": confidence,
+        "missing_required": missing_required,
+        "validation_flags": validation_flags,
+        "raw": parsed,
+    }
+
+
+def build_attachment_document_preview(item: MailStageItem, attachment: MailStageAttachment) -> dict[str, Any]:
+    del item
+    features = dict(attachment.extracted_features or {})
+    manual = dict(features.get("document_meta_manual") or {})
+    typed_extract = features.get("typed_extraction") if isinstance(features.get("typed_extraction"), dict) else {}
+    typed_fields = typed_extract.get("fields") if isinstance(typed_extract, dict) else {}
+    prefill = {
+        "document_number": manual.get("document_number") or (typed_fields.get("document_number") if isinstance(typed_fields, dict) else None) or features.get("document_number"),
+        "issuer_name": manual.get("issuer_name") or (typed_fields.get("issuer_name") if isinstance(typed_fields, dict) else None) or features.get("issuer_name"),
+        "issue_date": manual.get("issue_date") or (typed_fields.get("issue_date") if isinstance(typed_fields, dict) else None) or features.get("issue_date"),
+        "valid_from": manual.get("valid_from") or (typed_fields.get("valid_from") if isinstance(typed_fields, dict) else None) or features.get("valid_from"),
+        "valid_until": manual.get("valid_until") or (typed_fields.get("valid_until") if isinstance(typed_fields, dict) else None) or features.get("valid_until") or features.get("expiry_date"),
+        "notes": manual.get("notes"),
+    }
+    normalized = _normalize_document_meta(prefill)
+    fillable_fields = [key for key in DOCUMENT_PREFILL_FIELDS if str(normalized.get(key) or "").strip()]
+    return {
+        "prefill": normalized,
+        "fillable_fields": fillable_fields,
+        "fillable_count": len(fillable_fields),
+        "fillable_total": len(DOCUMENT_PREFILL_FIELDS),
+        "language_detected": features.get("language_detected"),
+        "doc_type_confidence": features.get("doc_type_confidence"),
+        "required_missing": list(typed_extract.get("missing_required") or features.get("required_missing") or []),
+        "validation_flags": list(typed_extract.get("validation_flags") or features.get("validation_flags") or []),
+    }
+
+
+def _llm_invoice_second_pass(text: str, attachment_name: str | None = None) -> dict[str, Any]:
+    out = _llm_extract_by_doc_type(
+        text=text,
+        attachment_name=attachment_name,
+        doc_type_code="subcontractor_invoice",
+    )
+    fields = dict(out.get("fields") or {})
+    normalized: dict[str, Any] = {}
+    confidence = dict(out.get("confidence") or {})
+    for key in INVOICE_PREFILL_FIELDS + ["tax_id"]:
+        value = fields.get(key)
+        if value in ("", "null"):
+            value = None
+        if key in {"value_euro", "value_net_euro", "value_vat_euro", "value_gross_euro"}:
+            value = _normalize_value_euro(value)
+        if key == "tax_exchange" and value is not None:
+            value = bool(value)
+        normalized[key] = value
+        if key not in confidence:
+            confidence[key] = 0.0
+    return {
+        "fields": normalized,
+        "confidence": confidence,
+        "missing_required": out.get("missing_required") or [],
+        "validation_flags": out.get("validation_flags") or [],
+        "raw": out.get("raw"),
+    }
+
+
+def _parse_euro_decimal(value: Any) -> Decimal | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    cleaned = text.replace("\u00a0", " ")
+    cleaned = re.sub(r"(?i)\b(eur|euro|pln|zl|zł)\b", "", cleaned)
+    cleaned = cleaned.replace("€", "").replace("'", "").replace(" ", "")
+    cleaned = re.sub(r"[^0-9,.\-]", "", cleaned)
+    if not cleaned:
+        return None
+
+    # Handle mixed separators (e.g. 6.289,00 or 6,289.00)
+    if "," in cleaned and "." in cleaned:
+        last_comma = cleaned.rfind(",")
+        last_dot = cleaned.rfind(".")
+        if last_comma > last_dot:
+            cleaned = cleaned.replace(".", "").replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
+    else:
+        # Single separator: treat comma as decimal separator.
+        cleaned = cleaned.replace(",", ".")
+
+    try:
+        return Decimal(cleaned)
+    except InvalidOperation:
+        return None
+
+
+def _normalize_value_euro(value: Any) -> str | None:
+    dec = _parse_euro_decimal(value)
+    if dec is None:
+        return None
+    return f"{dec.quantize(Decimal('0.01'))}"
+
+
+def _has_prefill_value(value: Any) -> bool:
+    if isinstance(value, bool):
+        return True
+    if value is None:
+        return False
+    return str(value).strip() != ""
+
+
+def _extract_best_invoice_amount(text: str | None) -> str | None:
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return None
+
+    # Capture common monetary formats (EU/US separators, optional currency suffix).
+    amount_pattern = re.compile(r"(?<!\d)(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})(?!\d)")
+    keyword_total = (
+        "brutto",
+        "gesamt",
+        "summe",
+        "zu zahlen",
+        "zahlbetrag",
+        "amount due",
+        "total due",
+        "grand total",
+        "kwota do zaplaty",
+        "do zaplaty",
+        "naleznosc",
+        "wartosc brutto",
+    )
+    keyword_non_total = ("netto", "vat", "mwst", "tax", "podatek")
+
+    candidates: list[tuple[int, Decimal, str]] = []
+    for m in amount_pattern.finditer(blob):
+        raw = m.group(1)
+        dec = _parse_euro_decimal(raw)
+        if dec is None:
+            continue
+        ctx = blob[max(0, m.start() - 40) : min(len(blob), m.end() + 40)].lower()
+        score = 0
+        if any(k in ctx for k in keyword_total):
+            score += 50
+        if any(k in ctx for k in keyword_non_total):
+            score -= 15
+        # Prefer larger amounts when context is ambiguous.
+        score += int(min(dec, Decimal("1000000")) / Decimal("1000"))
+        candidates.append((score, dec, raw))
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    best = candidates[0][1]
+    return f"{best.quantize(Decimal('0.01'))}"
+
+
+def _extract_invoice_amount_breakdown(text: str | None) -> dict[str, Any]:
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return {
+            "gross": None,
+            "net": None,
+            "vat": None,
+            "tax_exchange": True,
+        }
+
+    amount_pattern = re.compile(r"(?<!\d)(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})(?!\d)")
+    rows: list[tuple[Decimal, str]] = []
+    for m in amount_pattern.finditer(blob):
+        val = _parse_euro_decimal(m.group(1))
+        if val is None:
+            continue
+        ctx = blob[max(0, m.start() - 45) : min(len(blob), m.end() + 45)].lower()
+        rows.append((val, ctx))
+
+    gross: Decimal | None = None
+    net: Decimal | None = None
+    vat: Decimal | None = None
+    for val, ctx in rows:
+        if gross is None and any(k in ctx for k in ("brutto", "gesamt", "summe", "zu zahlen", "amount due", "kwota do zaplaty")):
+            gross = val
+        if net is None and "netto" in ctx:
+            net = val
+        if vat is None and any(k in ctx for k in ("mwst", "ust", "vat", "podatek")):
+            vat = val
+
+    if gross is None:
+        gross_raw = _extract_best_invoice_amount(blob)
+        gross = _parse_euro_decimal(gross_raw) if gross_raw else None
+
+    if vat is None and gross is not None and net is not None:
+        diff = gross - net
+        if diff >= Decimal("0"):
+            vat = diff.quantize(Decimal("0.01"))
+
+    tax_exchange = (vat is None) or (vat == Decimal("0"))
+    return {
+        "gross": f"{gross.quantize(Decimal('0.01'))}" if gross is not None else None,
+        "net": f"{net.quantize(Decimal('0.01'))}" if net is not None else None,
+        "vat": f"{vat.quantize(Decimal('0.01'))}" if vat is not None else None,
+        "tax_exchange": bool(tax_exchange),
+    }
+
+
+def _field_validation_state(field: str, value: Any, source: str, confidence: float) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return "empty"
+    if field.endswith("_email") and "@" not in text:
+        return "invalid"
+    if field in {"value_euro", "value_net_euro", "value_vat_euro", "value_gross_euro"}:
+        if _parse_euro_decimal(text) is None:
+            return "invalid"
+    if field == "tax_exchange" and not isinstance(value, bool):
+        return "invalid"
+    if source == "llm" and confidence < 0.6:
+        return "needs_review"
+    return "filled"
+
+
+def _clean_invoice_text(text: str | None) -> str:
+    blob = str(text or "")
+    blob = blob.replace("**", "")
+    blob = re.sub(r"\r\n?", "\n", blob)
+    return blob.strip()
+
+
+def _parse_company_and_address(block: str | None) -> dict[str, str | None]:
+    text = _clean_invoice_text(block)
+    if not text:
+        return {
+            "company": None,
+            "street": None,
+            "hausnr": None,
+            "plz": None,
+            "city": None,
+        }
+    lines = [ln.strip(" -\t") for ln in text.split("\n") if ln.strip()]
+    company = lines[0] if lines else None
+    street = None
+    hausnr = None
+    plz = None
+    city = None
+    for ln in lines:
+        plz_city_match = re.search(r"\b(\d{4,5})\s+([A-Za-zÄÖÜäöüß\-\s]{2,})", ln)
+        if plz_city_match and not plz:
+            plz = plz_city_match.group(1).strip()
+            city = plz_city_match.group(2).strip()
+        street_match = re.search(r"([A-Za-zÄÖÜäöüß\-\s]{3,})\s+(\d+[a-zA-Z]?)", ln)
+        if street_match and not street:
+            street = street_match.group(1).strip()
+            hausnr = street_match.group(2).strip()
+    return {
+        "company": company,
+        "street": street,
+        "hausnr": hausnr,
+        "plz": plz,
+        "city": city,
+    }
+
+
+def _extract_invoice_party_fields(text: str | None) -> dict[str, Any]:
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return {}
+    recipient_match = re.search(
+        r"(?:Auftraggeber|Rechnungsempfänger|Leistungsempfänger)\s*:?\s*(.+?)(?=(?:Auftragnehmer|Rechnungsteller|Leistungserbringer|Beschreibung|Rechnungsbetrag|Zahlungsform|$))",
+        blob,
+        flags=re.I | re.S,
+    )
+    sender_match = re.search(
+        r"(?:Auftragnehmer|Rechnungsteller|Leistungserbringer)\s*:?\s*(.+?)(?=(?:Auftraggeber|Rechnungsempfänger|Beschreibung|Rechnungsbetrag|Zahlungsform|$))",
+        blob,
+        flags=re.I | re.S,
+    )
+    recipient = _parse_company_and_address(recipient_match.group(1) if recipient_match else None)
+    sender = _parse_company_and_address(sender_match.group(1) if sender_match else None)
+    return {
+        "sender_company": sender.get("company"),
+        "sender_street": sender.get("street"),
+        "sender_hausnr": sender.get("hausnr"),
+        "sender_plz": sender.get("plz"),
+        "sender_city": sender.get("city"),
+        "recipient_company": recipient.get("company"),
+        "recipient_street": recipient.get("street"),
+        "recipient_hausnr": recipient.get("hausnr"),
+        "recipient_plz": recipient.get("plz"),
+        "recipient_city": recipient.get("city"),
+    }
+
+
+def _infer_invoice_sender_country(
+    *,
+    text: str | None,
+    sender_email: str | None,
+    sender_company: str | None,
+    sender_city: str | None,
+) -> str:
+    blob = " ".join(
+        [
+            str(text or ""),
+            str(sender_email or ""),
+            str(sender_company or ""),
+            str(sender_city or ""),
+        ]
+    ).lower()
+    if re.search(r"\bpl\d{8,14}\b", blob, flags=re.I):
+        return "Polen"
+    if re.search(r"\b\d{2}-\d{3}\b", blob):
+        return "Polen"
+    if any(token in blob for token in (".pl", "polska", "poland", "nip", "regon", "warszawa", "wroclaw", "krakow", "poznan", "lodz", "slask")):
+        return "Polen"
+    return "Deutschland"
+
+
+def build_attachment_invoice_preview(item: MailStageItem, attachment: MailStageAttachment) -> dict[str, Any]:
+    features = attachment.extracted_features or {}
+    text_for_parsing = features.get("translation_text_de") or attachment.ocr_text or ""
+    party_fields = _extract_invoice_party_fields(text_for_parsing)
+    fallback_contact = _extract_contact_fields_from_text(text_for_parsing, fallback_email=item.sender_email)
+    sender_name = (item.sender_name or "").strip() or (item.prematch_label or "").strip() or None
+    _last_name, first_name = _split_person_name(sender_name)
+    invoice_match = (
+        re.search(r"\brechnung(?:\s*(?:nr\.?|nummer))?\s*[:#-]\s*([A-Z0-9][A-Z0-9\/.-]{2,})", text_for_parsing, flags=re.I)
+        or re.search(r"\brechnungsnummer\s*[:#-]\s*([A-Z0-9][A-Z0-9\/.-]{2,})", text_for_parsing, flags=re.I)
+        or re.search(r"\binvoice(?:\s*(?:no\.?|number|nr\.?))?\s*[:#-]\s*([A-Z0-9][A-Z0-9\/.-]{2,})", text_for_parsing, flags=re.I)
+        or re.search(r"\bfaktura(?:\s*(?:nr\.?|numer))?\s*[:#-]\s*([A-Z0-9][A-Z0-9\/.-]{2,})", text_for_parsing, flags=re.I)
+    )
+    invoice_nr = features.get("invoice_no")
+    if invoice_nr and ("nummer" in str(invoice_nr).lower() or not any(ch.isdigit() for ch in str(invoice_nr))):
+        invoice_nr = None
+    if not invoice_nr and invoice_match:
+        candidate = str(invoice_match.group(1) or "").strip()
+        if ("nummer" not in candidate.lower()) and any(ch.isdigit() for ch in candidate):
+            invoice_nr = candidate
+    sender_country = _infer_invoice_sender_country(
+        text=text_for_parsing,
+        sender_email=fallback_contact.get("sender_email") or item.sender_email,
+        sender_company=party_fields.get("sender_company") or fallback_contact.get("sender_company"),
+        sender_city=party_fields.get("sender_city") or fallback_contact.get("sender_city"),
+    )
+    prefill = {
+        "sender_name": sender_name,
+        "sender_firstname": first_name,
+        "sender_company": party_fields.get("sender_company") or fallback_contact.get("sender_company"),
+        "sender_street": party_fields.get("sender_street") or fallback_contact.get("sender_street"),
+        "sender_hausnr": party_fields.get("sender_hausnr") or fallback_contact.get("sender_hausnr"),
+        "sender_plz": party_fields.get("sender_plz") or fallback_contact.get("sender_plz"),
+        "sender_city": party_fields.get("sender_city") or fallback_contact.get("sender_city"),
+        "sender_country": sender_country,
+        "sender_email": fallback_contact.get("sender_email"),
+        "recipient_name": party_fields.get("recipient_company"),
+        "recipient_firstname": None,
+        "recipient_company": party_fields.get("recipient_company"),
+        "recipient_street": party_fields.get("recipient_street"),
+        "recipient_hausnr": party_fields.get("recipient_hausnr"),
+        "recipient_city": party_fields.get("recipient_city"),
+        "recipient_plz": party_fields.get("recipient_plz"),
+        "recipient_country": "Deutschland" if party_fields.get("recipient_company") else None,
+        "invoice_nr": invoice_nr,
+        "value_euro": features.get("amount_hint"),
+        "value_net_euro": features.get("amount_net_hint"),
+        "value_vat_euro": features.get("amount_vat_hint"),
+        "value_gross_euro": features.get("amount_gross_hint") or features.get("amount_hint"),
+        "tax_exchange": features.get("tax_exchange_hint"),
+    }
+    prefill = _normalize_invoice_prefill_strings(prefill)
+    llm_pass = features.get("llm_second_pass")
+    if not isinstance(llm_pass, dict):
+        llm_pass = _llm_invoice_second_pass(text_for_parsing, attachment.attachment_name)
+    typed_extract = features.get("typed_extraction") if isinstance(features.get("typed_extraction"), dict) else {}
+    typed_fields = typed_extract.get("fields") if isinstance(typed_extract, dict) else {}
+    typed_confidence = typed_extract.get("confidence") if isinstance(typed_extract, dict) else {}
+    llm_fields = llm_pass.get("fields") if isinstance(llm_pass, dict) else {}
+    llm_confidence = llm_pass.get("confidence") if isinstance(llm_pass, dict) else {}
+    field_meta: dict[str, dict[str, Any]] = {}
+    merged_prefill: dict[str, Any] = {}
+    for key in INVOICE_PREFILL_FIELDS:
+        deterministic_value = prefill.get(key)
+        llm_value = (
+            (typed_fields or {}).get(key)
+            if isinstance(typed_fields, dict) and _has_prefill_value((typed_fields or {}).get(key))
+            else ((llm_fields or {}).get(key) if isinstance(llm_fields, dict) else None)
+        )
+        value = deterministic_value if _has_prefill_value(deterministic_value) else llm_value
+        source = "auto" if _has_prefill_value(deterministic_value) else ("llm" if _has_prefill_value(llm_value) else "none")
+        confidence = 0.82 if source == "auto" else float(
+            (typed_confidence or {}).get(key) or (llm_confidence or {}).get(key) or 0.0
+        )
+        validation_state = _field_validation_state(key, value, source, confidence)
+        merged_prefill[key] = value
+        field_meta[key] = {
+            "source": source,
+            "confidence": round(confidence, 3),
+            "validation_state": validation_state,
+        }
+    tax_id_value = None
+    if isinstance(typed_fields, dict):
+        tax_id_value = typed_fields.get("tax_id")
+    if not tax_id_value and isinstance(llm_fields, dict):
+        tax_id_value = llm_fields.get("tax_id")
+    if str(tax_id_value or "").strip():
+        merged_prefill["tax_id"] = tax_id_value
+        field_meta["tax_id"] = {
+            "source": "llm",
+            "confidence": round(float((typed_confidence or {}).get("tax_id") or (llm_confidence or {}).get("tax_id") or 0.0), 3),
+            "validation_state": _field_validation_state("tax_id", tax_id_value, "llm", 0.8),
+        }
+    prefill = _normalize_invoice_prefill_strings(merged_prefill)
+    if prefill.get("value_gross_euro") and not prefill.get("value_euro"):
+        prefill["value_euro"] = prefill.get("value_gross_euro")
+    vat_dec = _parse_euro_decimal(prefill.get("value_vat_euro"))
+    if prefill.get("tax_exchange") is None:
+        prefill["tax_exchange"] = vat_dec is None or vat_dec == Decimal("0")
+    fillable_fields = [key for key in INVOICE_PREFILL_FIELDS if _has_prefill_value(prefill.get(key))]
+    required_missing = list(typed_extract.get("missing_required") or llm_pass.get("missing_required") or [])
+    validation_flags = list(typed_extract.get("validation_flags") or llm_pass.get("validation_flags") or [])
+    return {
+        "prefill": prefill,
+        "field_meta": field_meta,
+        "fillable_fields": fillable_fields,
+        "fillable_count": len(fillable_fields),
+        "fillable_total": len(INVOICE_PREFILL_FIELDS),
+        "language_detected": features.get("language_detected"),
+        "doc_type_confidence": features.get("doc_type_confidence"),
+        "required_missing": required_missing,
+        "validation_flags": validation_flags,
     }
 
 
@@ -240,16 +938,330 @@ def _extract_recipient_hints(text: str | None) -> list[str]:
     return hints[:10]
 
 
+def _resolve_identity_candidates(
+    db: Session,
+    *,
+    sender_email: str | None,
+    sender_name: str | None,
+    subject: str | None,
+    body_preview: str | None,
+    signature_text: str | None,
+    attachment_names: list[str],
+    recipient_hints: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    candidates: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+
+    def _add_candidate(
+        *,
+        kind: str,
+        entity_id: str | None,
+        label: str | None,
+        score: float,
+        source: str,
+        reason: str,
+    ) -> None:
+        entity_id_str = str(entity_id or "").strip()
+        if not entity_id_str:
+            return
+        normalized_kind = "kunde" if kind in {"kunde", "mandant"} else kind
+        key = (normalized_kind, entity_id_str)
+        if key in seen:
+            return
+        seen.add(key)
+        candidates.append(
+            {
+                "kind": normalized_kind,
+                "entity_id": entity_id_str,
+                "label": str(label or entity_id_str),
+                "score": float(max(0.0, min(0.99, score))),
+                "source": source,
+                "reason": reason,
+            }
+        )
+
+    sender_email_low = str(sender_email or "").strip().lower()
+    if sender_email_low:
+        contractor_hit = db.execute(
+            select(Contractor)
+            .where(
+                func.lower(func.trim(Contractor.contractor_email)) == sender_email_low,
+                Contractor.deleted_at.is_(None),
+            )
+            .order_by(Contractor.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if contractor_hit:
+            _add_candidate(
+                kind="subunternehmer",
+                entity_id=str(contractor_hit.id),
+                label=f"{contractor_hit.contractor_name} {contractor_hit.contractor_first_name or ''}".strip(),
+                score=0.99,
+                source="exact_email",
+                reason="identity_exact_email_subunternehmer",
+            )
+
+        supplier_hit = db.execute(
+            select(Supplier)
+            .where(
+                func.lower(func.trim(Supplier.email)) == sender_email_low,
+                Supplier.deleted_at.is_(None),
+            )
+            .order_by(Supplier.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if supplier_hit:
+            _add_candidate(
+                kind="lieferant",
+                entity_id=str(supplier_hit.id),
+                label=supplier_hit.name,
+                score=0.99,
+                source="exact_email",
+                reason="identity_exact_email_lieferant",
+            )
+
+        contact_hit = db.execute(
+            select(CustomerContact)
+            .where(
+                func.lower(func.trim(CustomerContact.email)) == sender_email_low,
+                CustomerContact.deleted_at.is_(None),
+            )
+            .order_by(CustomerContact.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if contact_hit and contact_hit.customer_id:
+            _add_candidate(
+                kind="kunde",
+                entity_id=str(contact_hit.customer_id),
+                label=f"{contact_hit.last_name}, {contact_hit.first_name or ''}".strip(", "),
+                score=0.99,
+                source="exact_email",
+                reason="identity_exact_email_kundenkontakt",
+            )
+
+    tokens = [
+        _normalize(sender_email),
+        _normalize(sender_name),
+        _normalize(subject),
+        _normalize(body_preview),
+        _normalize(signature_text),
+        _normalize(" ".join(attachment_names)),
+        _normalize(" ".join(recipient_hints or [])),
+    ]
+    token_blob = " ".join(t for t in tokens if t)
+    if token_blob:
+        contractor_rows = db.execute(select(Contractor).where(Contractor.deleted_at.is_(None))).scalars().all()
+        supplier_rows = db.execute(select(Supplier).where(Supplier.deleted_at.is_(None))).scalars().all()
+        customer_rows = db.execute(select(Customer).where(Customer.deleted_at.is_(None))).scalars().all()
+        customer_contact_rows = db.execute(
+            select(CustomerContact).where(CustomerContact.deleted_at.is_(None))
+        ).scalars().all()
+
+        for c in contractor_rows:
+            for key in (_normalize(c.contractor_name), _normalize(c.contractor_first_name), _normalize(c.contractor_email)):
+                if key and key in token_blob:
+                    _add_candidate(
+                        kind="subunternehmer",
+                        entity_id=str(c.id),
+                        label=f"{c.contractor_name} {c.contractor_first_name or ''}".strip(),
+                        score=0.82,
+                        source="token",
+                        reason="identity_token_subunternehmer",
+                    )
+                    break
+        for s in supplier_rows:
+            for key in (_normalize(s.name), _normalize(s.name_normalized), _normalize(s.email)):
+                if key and key in token_blob:
+                    _add_candidate(
+                        kind="lieferant",
+                        entity_id=str(s.id),
+                        label=s.name,
+                        score=0.8,
+                        source="token",
+                        reason="identity_token_lieferant",
+                    )
+                    break
+        for c in customer_rows:
+            for key in (_normalize(c.company_name), _normalize(c.company_name_normalized)):
+                if key and key in token_blob:
+                    _add_candidate(
+                        kind="kunde",
+                        entity_id=str(c.id),
+                        label=c.company_name,
+                        score=0.79,
+                        source="token",
+                        reason="identity_token_kunde",
+                    )
+                    break
+        for cc in customer_contact_rows:
+            for key in (_normalize(cc.email), _normalize(cc.last_name), _normalize(cc.first_name)):
+                if key and key in token_blob and cc.customer_id:
+                    _add_candidate(
+                        kind="kunde",
+                        entity_id=str(cc.customer_id),
+                        label=f"{cc.last_name}, {cc.first_name or ''}".strip(", "),
+                        score=0.78,
+                        source="token",
+                        reason="identity_token_kundenkontakt",
+                    )
+                    break
+
+    return sorted(candidates, key=lambda h: (2 if h["source"] == "exact_email" else 1, float(h["score"])), reverse=True)
+
+
+def _choose_identity_candidate(candidates: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, bool]:
+    if not candidates:
+        return None, False
+    exact = [c for c in candidates if c.get("source") == "exact_email"]
+    if exact:
+        unique_exact = {(str(c.get("kind")), str(c.get("entity_id"))) for c in exact}
+        if len(unique_exact) > 1:
+            return None, True
+        return exact[0], False
+
+    best = candidates[0]
+    if len(candidates) > 1:
+        second = candidates[1]
+        if abs(float(best.get("score") or 0.0) - float(second.get("score") or 0.0)) < 0.08:
+            if str(best.get("entity_id")) != str(second.get("entity_id")):
+                return None, True
+    return best, False
+
+
+def _apply_identity_first_resolution(
+    db: Session,
+    *,
+    item: MailStageItem,
+    sender_email: str | None,
+    sender_name: str | None,
+    subject: str | None,
+    body_preview: str | None,
+    signature_text: str | None,
+    attachment_names: list[str],
+    recipient_hints: list[str] | None = None,
+) -> dict[str, Any]:
+    candidates = _resolve_identity_candidates(
+        db,
+        sender_email=sender_email,
+        sender_name=sender_name,
+        subject=subject,
+        body_preview=body_preview,
+        signature_text=signature_text,
+        attachment_names=attachment_names,
+        recipient_hints=recipient_hints,
+    )
+    best, has_conflict = _choose_identity_candidate(candidates)
+    reasons = dict(item.matching_reasons or {})
+    reasons["identity_candidates"] = [
+        {
+            "kind": str(c.get("kind") or ""),
+            "entity_id": str(c.get("entity_id") or ""),
+            "score": float(c.get("score") or 0.0),
+            "source": str(c.get("source") or ""),
+        }
+        for c in candidates[:5]
+    ]
+
+    if has_conflict:
+        item.entity_kind = "unknown"
+        item.prematch_entity_id = None
+        item.prematch_label = None
+        item.prematch_confidence = None
+        item.prematch_reason = "identity_conflict_multiple_hits"
+        item.matching_status = "needs_review"
+        item.matching_score = None
+        item.matching_quality = None
+        reasons["identity_source"] = "conflict"
+        reasons["identity_conflict"] = True
+        item.matching_reasons = reasons
+        return {"state": "conflict", "identity_kind": None, "confidence": None, "reason": item.prematch_reason}
+
+    if best:
+        score = float(best.get("score") or 0.0)
+        item.entity_kind = str(best.get("kind") or "unknown")
+        item.prematch_entity_id = str(best.get("entity_id") or "").strip() or None
+        item.prematch_label = str(best.get("label") or "").strip() or None
+        item.prematch_confidence = score
+        item.prematch_reason = str(best.get("reason") or "identity_resolved")
+        item.matching_status = "matched" if item.prematch_entity_id else "needs_review"
+        item.matching_score = score if item.prematch_entity_id else None
+        item.matching_quality = _quality_from_score(item.matching_score)
+        reasons["identity_source"] = str(best.get("source") or "unknown")
+        reasons["identity_conflict"] = False
+        reasons["identity_selected_kind"] = item.entity_kind
+        item.matching_reasons = reasons
+        return {"state": "resolved", "identity_kind": item.entity_kind, "confidence": score, "reason": item.prematch_reason}
+
+    item.entity_kind = "unknown"
+    item.prematch_entity_id = None
+    item.prematch_label = None
+    item.prematch_confidence = None
+    item.prematch_reason = "identity_not_found"
+    item.matching_status = "needs_review"
+    item.matching_score = None
+    item.matching_quality = None
+    reasons["identity_source"] = "none"
+    reasons["identity_conflict"] = False
+    item.matching_reasons = reasons
+    return {"state": "none", "identity_kind": None, "confidence": None, "reason": item.prematch_reason}
+
+
 def _classify_message(subject: str | None, sender: str | None, attachment_names: list[str]) -> str:
     hay = " ".join([subject or "", sender or "", " ".join(attachment_names)]).lower()
+    sender_l = (sender or "").strip().lower()
+    sender_domain = sender_l.split("@")[-1] if "@" in sender_l else sender_l
+    polish_mail_domains = {
+        "wp.pl",
+        "onet.pl",
+        "interia.pl",
+        "o2.pl",
+        "gazeta.pl",
+        "op.pl",
+        "tlen.pl",
+        "vp.pl",
+        "wp.eu",
+    }
+    is_polish_sender = bool(sender_domain.endswith(".pl") or sender_domain in polish_mail_domains)
+    if "a1" in hay and any(k in hay for k in ("bescheinigung", "certificate", "zaświadczenie", "zaswiadczenie")):
+        return "a1"
+    if any(k in hay for k in ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")):
+        return "first_aid_certificate"
+    if any(k in hay for k in ("gewerbeanmeldung", "dzialalnosc gospodarcza", "trade registration")):
+        return "trade_registration"
+    if any(
+        k in hay
+        for k in (
+            "steuerbescheinigung",
+            "steuerbescheid",
+            "bescheinigung in steuersachen",
+            "umsatzsteuer-identifikationsnummer",
+            "ust-id",
+            "steuer-id",
+            "identifikationsnummer aktiviert",
+            "finanzamt",
+            "urzad skarbowy",
+        )
+    ):
+        return "tax_certificate"
+    if any(k in hay for k in ("versicherung", "insurance", "oc polisa", "polisa")):
+        return "insurance"
+    if any(k in hay for k in ("staplerschein", "forklift", "wozek widlowy")):
+        return "forklift_license"
+    if any(k in hay for k in ("hubarbeitsbühne", "lift platform", "podest ruchomy")):
+        return "lift_platform_license"
+    if any(k in hay for k in ("schweisser", "spawacz", "welder")):
+        return "welder_pass"
     if any(k in hay for k in ("vertrag", "verträge", "contract", "rahmenvertrag")):
         return "contract"
     if any(k in hay for k in ("stundenzettel", "timesheet", "hours", "godziny")):
         if any(k in hay for k in ("kunde", "customer")):
             return "customer_timesheet"
         return "subcontractor_timesheet"
-    if any(k in hay for k in ("rechnung", "invoice", "faktura")):
+    if any(k in hay for k in ("rechnung", "invoice", "faktura", "fv/")):
         if any(k in hay for k in ("subunternehmer", "su")):
+            return "subcontractor_invoice"
+        # Strong subcontractor hints that occur frequently in Polish invoice mails.
+        if is_polish_sender or any(k in hay for k in ("faktura", "sprzedawca", "nabywca", "nip", "rachunek")):
             return "subcontractor_invoice"
         return "supplier_invoice"
     if any(k in hay for k in ("bestellung", "purchase order", "po-")):
@@ -259,11 +1271,125 @@ def _classify_message(subject: str | None, sender: str | None, attachment_names:
     return "other"
 
 
+def _document_type_codes_for_classification(db: Session) -> list[str]:
+    rows = db.execute(
+        select(DocumentType.code)
+        .where(DocumentType.deleted_at.is_(None))
+        .order_by(DocumentType.created_at.desc())
+    ).scalars().all()
+    out: list[str] = []
+    for code in rows:
+        normalized = _effective_doc_type_code(str(code or "").strip())
+        if normalized and normalized not in out:
+            out.append(normalized)
+    return out
+
+
+def _ensure_document_type_seed_row(
+    db: Session,
+    *,
+    code: str,
+    label_de: str,
+    has_expiry: bool,
+    is_mandatory_default: bool = False,
+) -> bool:
+    existing = db.execute(
+        select(DocumentType.id)
+        .where(DocumentType.code == code)
+        .order_by(DocumentType.created_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if existing:
+        return False
+    db.add(
+        DocumentType(
+            code=code,
+            label_de=label_de,
+            file_format="PDF",
+            has_expiry=has_expiry,
+            is_mandatory_default=is_mandatory_default,
+        )
+    )
+    db.flush()
+    return True
+
+
+def _ensure_runtime_document_types(db: Session) -> None:
+    created = _ensure_document_type_seed_row(
+        db,
+        code="tax_certificate",
+        label_de="Steuerbescheinigung",
+        has_expiry=True,
+        is_mandatory_default=False,
+    )
+    if created:
+        logger.info("runtime-document-types: inserted missing core rows")
+
+
+def _resolve_message_classification(
+    db: Session,
+    *,
+    subject: str | None,
+    sender_email: str | None,
+    sender_name: str | None,
+    body_preview: str | None,
+    attachment_names: list[str],
+    locked_entity_kind: str | None = None,
+) -> tuple[str, str]:
+    invoice_terms = any(k in (f"{subject or ''} {' '.join(attachment_names)}").lower() for k in ("rechnung", "invoice", "faktura", "fv/"))
+    if invoice_terms and locked_entity_kind == "subunternehmer":
+        return "subcontractor_invoice", "identity_locked:subunternehmer"
+    if invoice_terms and locked_entity_kind == "lieferant":
+        return "supplier_invoice", "identity_locked:lieferant"
+
+    heuristic = _effective_doc_type_code(_classify_message(subject, sender_email, attachment_names))
+    if heuristic not in {"other", "other_proof"}:
+        return heuristic, "heuristic"
+
+    llm_text = "\n".join(
+        [
+            f"subject: {subject or ''}",
+            f"sender_email: {sender_email or ''}",
+            f"sender_name: {sender_name or ''}",
+            f"attachments: {', '.join(attachment_names)}",
+            f"body: {body_preview or ''}",
+        ]
+    ).strip()
+    allowed_codes = _document_type_codes_for_classification(db)
+    type_detect = detect_document_type_with_llm(
+        text=llm_text[:14000],
+        filename=attachment_names[0] if attachment_names else None,
+        sender_email=sender_email,
+        sender_name=sender_name,
+        subject_hint=subject,
+        body_hint=body_preview,
+        allowed_codes=allowed_codes,
+    )
+    llm_code = _effective_doc_type_code(type_detect.get("document_type_code"))
+    llm_conf = float(type_detect.get("confidence") or 0.0)
+    if llm_code and llm_code not in {"other"} and llm_conf >= 0.35:
+        return llm_code, f"llm:{llm_conf:.2f}"
+
+    # Avoid falling back to pure "other" for attachment mails.
+    return ("other_proof" if heuristic == "other" else heuristic), "fallback"
+
+
+def _invoice_priority_hint(subject: str | None, sender: str | None) -> int:
+    hay = " ".join([subject or "", sender or ""]).lower()
+    score = 0
+    if any(token in hay for token in ("rechnung", "invoice", "faktura", "vat", "ust")):
+        score += 5
+    if ".pl" in hay:
+        score += 2
+    return score
+
+
 def _entity_from_classification(classification: str) -> str:
     if classification in {"subcontractor_timesheet", "subcontractor_invoice"}:
         return "subunternehmer"
     if classification == "supplier_invoice":
-        return "lieferant"
+        # Do not pre-bias to supplier; require an explicit entity hit.
+        return "unknown"
     if classification in {"customer_timesheet", "purchase_order"}:
         return "kunde"
     if classification == "contract":
@@ -306,6 +1432,19 @@ def _committed_mail_attachment_path(item: MailStageItem, attachment: MailStageAt
     target_dir = root / owner_kind / owner_ref / doc_type / year
     target_dir.mkdir(parents=True, exist_ok=True)
     stem = _safe_storage_name(attachment.attachment_name, "attachment.bin")
+    file_name = f"{attachment.file_hash[:12]}_{stem}"
+    return target_dir / file_name
+
+
+def _incoming_invoice_document_path(item: MailStageItem, attachment: MailStageAttachment) -> Path:
+    root = Path(settings.documents_storage_root).parent / "rechnungseingang"
+    root.mkdir(parents=True, exist_ok=True)
+    owner_kind = _normalize(item.entity_kind or "unknown") or "unknown"
+    owner_ref = _normalize(item.prematch_entity_id or item.prematch_label or "unassigned") or "unassigned"
+    year = str(datetime.now(UTC).year)
+    target_dir = root / owner_kind / owner_ref / year
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stem = _safe_storage_name(attachment.attachment_name, "invoice.bin")
     file_name = f"{attachment.file_hash[:12]}_{stem}"
     return target_dir / file_name
 
@@ -589,12 +1728,208 @@ def preflight_mailbox(mailbox: str) -> dict[str, Any]:
     return {"ok": True, "mailbox": mailbox, "detail": "Mailbox erreichbar und berechtigt"}
 
 
+def run_mailbox_live_read_test(mailbox: str, *, top: int = 25) -> dict[str, Any]:
+    started = time.perf_counter()
+    client = GraphMailClient()
+    folder_ids = client.resolve_allowed_folder_ids(mailbox)
+    if not folder_ids:
+        return {
+            "mailbox": mailbox,
+            "folder_id": None,
+            "folder_path": None,
+            "top": int(top),
+            "duration_ms": int((time.perf_counter() - started) * 1000),
+            "messages_read": 0,
+            "with_attachments": 0,
+        }
+    folder_id = folder_ids[0]
+    page = client.list_folder_messages_page(mailbox, folder_id=folder_id, top=min(max(int(top), 1), 100))
+    messages = list(page.messages or [])
+    with_attachments = sum(1 for msg in messages if bool(getattr(msg, "has_attachments", False)))
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    return {
+        "mailbox": mailbox,
+        "folder_id": folder_id,
+        "folder_path": None,
+        "top": int(top),
+        "duration_ms": duration_ms,
+        "messages_read": len(messages),
+        "with_attachments": with_attachments,
+    }
+
+
+def _ensure_run_live_state(*, run_id: UUID, mailbox: str, started_at: datetime | None = None) -> dict[str, Any]:
+    key = str(run_id)
+    with _RUN_LIVE_LOCK:
+        state = _RUN_LIVE_LOG.get(key)
+        if state is None:
+            now = datetime.now(UTC)
+            state = {
+                "run_id": key,
+                "mailbox": mailbox,
+                "started_at": started_at or now,
+                "first_mail_latency_ms": None,
+                "last_event_at": now,
+                "phase_reason": "starting_ingest",
+                "currently_processing_message_id": None,
+                "messages": {},
+                "messages_read": 0,
+            }
+            _RUN_LIVE_LOG[key] = state
+        return state
+
+
+def _live_phase_reason(*, run_id: UUID, mailbox: str, reason: str) -> None:
+    state = _ensure_run_live_state(run_id=run_id, mailbox=mailbox)
+    with _RUN_LIVE_LOCK:
+        state["phase_reason"] = reason
+        state["last_event_at"] = datetime.now(UTC)
+
+
+def _live_finish_run(*, run_id: UUID, mailbox: str, reason: str) -> None:
+    state = _ensure_run_live_state(run_id=run_id, mailbox=mailbox)
+    with _RUN_LIVE_LOCK:
+        state["phase_reason"] = reason
+        state["currently_processing_message_id"] = None
+        state["last_event_at"] = datetime.now(UTC)
+
+
+def _live_mail_upsert(
+    *,
+    run_id: UUID,
+    mailbox: str,
+    message_id: str,
+    subject: str | None,
+    sender: str | None,
+    received_at: str | None,
+    mail_state: str,
+    in_stage: bool | None = None,
+    stage_item_id: str | None = None,
+    stage_match_reason: str | None = None,
+) -> None:
+    state = _ensure_run_live_state(run_id=run_id, mailbox=mailbox)
+    now = datetime.now(UTC)
+    with _RUN_LIVE_LOCK:
+        messages = state["messages"]
+        mail_row = messages.get(message_id) or {
+            "message_id": message_id,
+            "subject": subject,
+            "sender": sender,
+            "received_at": received_at,
+            "mail_state": "pending",
+            "last_step_at": now,
+            "in_stage": None,
+            "stage_item_id": None,
+            "stage_match_reason": None,
+            "checks": [
+                {
+                    "name": check_name,
+                    "title": LIVE_CHECK_TITLES.get(check_name, check_name),
+                    "status": "pending",
+                    "percent": 0,
+                    "detail": None,
+                }
+                for check_name in LIVE_CHECK_ORDER
+            ],
+        }
+        mail_row["subject"] = subject
+        mail_row["sender"] = sender
+        mail_row["received_at"] = received_at
+        mail_row["mail_state"] = mail_state
+        mail_row["last_step_at"] = now
+        if in_stage is not None:
+            mail_row["in_stage"] = bool(in_stage)
+        if stage_item_id is not None:
+            mail_row["stage_item_id"] = stage_item_id
+        if stage_match_reason is not None:
+            mail_row["stage_match_reason"] = stage_match_reason
+        messages[message_id] = mail_row
+        state["last_event_at"] = now
+        state["currently_processing_message_id"] = message_id
+        state["messages_read"] = len(messages)
+        if state.get("first_mail_latency_ms") is None and state.get("started_at"):
+            state["first_mail_latency_ms"] = int((now - state["started_at"]).total_seconds() * 1000)
+
+
+def _live_mail_check_update(
+    *,
+    run_id: UUID,
+    mailbox: str,
+    message_id: str,
+    check_name: str,
+    status: str,
+    percent: int,
+    detail: str | None = None,
+) -> None:
+    state = _ensure_run_live_state(run_id=run_id, mailbox=mailbox)
+    now = datetime.now(UTC)
+    with _RUN_LIVE_LOCK:
+        row = state["messages"].get(message_id)
+        if row is None:
+            return
+        checks = row.get("checks") or []
+        for check in checks:
+            if check.get("name") == check_name:
+                check["status"] = status
+                check["percent"] = max(0, min(100, int(percent)))
+                check["detail"] = detail
+                break
+        row["last_step_at"] = now
+        state["last_event_at"] = now
+        state["currently_processing_message_id"] = message_id
+
+
 def create_stage_run(db: Session, *, mailbox: str, mode: str = "full") -> MailStageRun:
     run = MailStageRun(mailbox=mailbox, status="queued", mode=mode)
     db.add(run)
     db.commit()
     db.refresh(run)
+    _ensure_run_live_state(run_id=run.id, mailbox=mailbox, started_at=run.created_at)
     return run
+
+
+def reset_staged_items_for_mailbox(db: Session, *, mailbox: str) -> int:
+    staged_rows = db.execute(
+        select(MailStageItem.id).where(
+            MailStageItem.mailbox == mailbox,
+            MailStageItem.deleted_at.is_(None),
+            MailStageItem.processing_state == "staged",
+        )
+    ).all()
+    staged_ids = [row[0] for row in staged_rows]
+    if staged_ids:
+        db.execute(
+            delete(MailStageAttachment).where(
+                MailStageAttachment.mail_stage_item_id.in_(staged_ids),
+            )
+        )
+        db.execute(
+            delete(MailStageItem).where(
+                MailStageItem.id.in_(staged_ids),
+            )
+        )
+    # Clean up historical soft-deleted rows as well, they block new inserts
+    # due uq_mail_stage_items_mailbox_message.
+    soft_deleted_rows = db.execute(
+        select(MailStageItem.id).where(
+            MailStageItem.mailbox == mailbox,
+            MailStageItem.deleted_at.is_not(None),
+        )
+    ).all()
+    soft_deleted_ids = [row[0] for row in soft_deleted_rows]
+    if soft_deleted_ids:
+        db.execute(
+            delete(MailStageAttachment).where(
+                MailStageAttachment.mail_stage_item_id.in_(soft_deleted_ids),
+            )
+        )
+        db.execute(
+            delete(MailStageItem).where(
+                MailStageItem.id.in_(soft_deleted_ids),
+            )
+        )
+    db.commit()
+    return len(staged_ids)
 
 
 def get_stage_run(db: Session, run_id: UUID) -> MailStageRun:
@@ -669,8 +2004,78 @@ def cancel_running_runs(
     }
 
 
+def build_run_live_log(*, run_id: UUID) -> dict[str, Any]:
+    key = str(run_id)
+    with _RUN_LIVE_LOCK:
+        state = _RUN_LIVE_LOG.get(key)
+        if state is None:
+            return {
+                "run_id": run_id,
+                "mailbox": "",
+                "started_at": None,
+                "last_event_at": None,
+                "elapsed_ms": 0,
+                "first_mail_latency_ms": None,
+                "mails_read": 0,
+                "mails_per_second": 0.0,
+                "currently_processing_message_id": None,
+                "phase_reason": None,
+                "items": [],
+            }
+        items = list(state["messages"].values())
+        current_msg_id = state.get("currently_processing_message_id")
+        items.sort(
+            key=lambda row: (
+                0 if row.get("message_id") == current_msg_id else 1,
+                -int((row.get("last_step_at") or datetime.now(UTC)).timestamp()),
+            )
+        )
+        start = state.get("started_at")
+        last_event = state.get("last_event_at")
+        elapsed_ms = int((last_event - start).total_seconds() * 1000) if start and last_event else 0
+        mails_read = int(state.get("messages_read") or 0)
+        mails_per_second = round((mails_read / max(1.0, elapsed_ms / 1000.0)), 3) if elapsed_ms > 0 else 0.0
+        out_items: list[dict[str, Any]] = []
+        for row in items:
+            checks = row.get("checks") or []
+            checks_done = sum(1 for c in checks if c.get("status") == "done")
+            checks_total = len(checks)
+            matching_percent = int((checks_done / checks_total) * 100) if checks_total else 0
+            out_items.append(
+                {
+                    "message_id": row.get("message_id"),
+                    "subject": row.get("subject"),
+                    "sender": row.get("sender"),
+                    "received_at": row.get("received_at"),
+                    "mail_state": row.get("mail_state") or "pending",
+                    "last_step_at": row.get("last_step_at"),
+                    "in_stage": row.get("in_stage"),
+                    "stage_item_id": row.get("stage_item_id"),
+                    "stage_match_reason": row.get("stage_match_reason"),
+                    "checks_done": checks_done,
+                    "checks_total": checks_total,
+                    "matching_percent": matching_percent,
+                    "checks": checks,
+                }
+            )
+        return {
+            "run_id": run_id,
+            "mailbox": state.get("mailbox") or "",
+            "started_at": start,
+            "last_event_at": last_event,
+            "elapsed_ms": elapsed_ms,
+            "first_mail_latency_ms": state.get("first_mail_latency_ms"),
+            "mails_read": mails_read,
+            "mails_per_second": mails_per_second,
+            "currently_processing_message_id": current_msg_id,
+            "phase_reason": state.get("phase_reason"),
+            "items": out_items,
+        }
+
+
 def build_run_progress(db: Session, *, run_id: UUID) -> dict[str, Any]:
     run = get_stage_run(db, run_id)
+    live = build_run_live_log(run_id=run_id)
     stale_after_seconds = RUN_STALE_AFTER_SECONDS_DEFAULT
     is_stale, stale_for_seconds = _run_stale_info(run, stale_after_seconds=stale_after_seconds)
     item_counts_rows = db.execute(
@@ -734,7 +2139,7 @@ def build_run_progress(db: Session, *, run_id: UUID) -> dict[str, Any]:
     upserted = int((run.total_inserted or 0) + (run.total_already_present or 0))
     discovery_total = int(max(run.total_messages_with_attachments or 0, upserted))
     current_phase = "queued"
-    phase_reason = None
+    phase_reason = live.get("phase_reason")
     if run.status == "running":
         if run.processed_folders < run.total_folders:
             current_phase = "ingest"
@@ -792,7 +2197,7 @@ def build_run_progress(db: Session, *, run_id: UUID) -> dict[str, Any]:
         "status": run.status,
         "current_phase": current_phase,
         "phase_reason": phase_reason,
-        "last_progress_at": run.updated_at,
+        "last_progress_at": live.get("last_event_at") or run.updated_at,
         "is_stale": is_stale,
         "stale_for_seconds": stale_for_seconds,
         "phases": phases,
@@ -827,12 +2232,18 @@ def update_run_status(db: Session, *, run_id: UUID, status: str) -> MailStageRun
 
 
 def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> MailStageRun:
+    max_messages = max(1, min(int(top), 200))
+    page_size = max(1, min(max_messages, 50))
     run = get_stage_run(db, run_id)
     if run.status in {"done", "cancelled"}:
         return run
     run.status = "running"
     run.started_at = run.started_at or datetime.now(UTC)
     db.commit()
+    _ensure_runtime_document_types(db)
+    db.commit()
+    _ensure_run_live_state(run_id=run.id, mailbox=run.mailbox, started_at=run.started_at)
+    _live_phase_reason(run_id=run.id, mailbox=run.mailbox, reason="starting_ingest")
 
     client = GraphMailClient()
     mailbox_state = get_or_create_mailbox_state(db, mailbox=run.mailbox)
@@ -844,6 +2255,7 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
     if run.mode in {"delta", "cron"}:
         delta_since = _parse_received(mailbox_state.last_seen_received_at)
 
+    _live_phase_reason(run_id=run.id, mailbox=run.mailbox, reason="resolving_allowed_folders")
     allowed_folder_ids, folder_paths = _allowed_folder_scope(client, run.mailbox)
     if not allowed_folder_ids:
         run.status = "failed"
@@ -851,6 +2263,7 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
         run.finished_at = datetime.now(UTC)
         db.commit()
         db.refresh(run)
+        _live_finish_run(run_id=run.id, mailbox=run.mailbox, reason="failed_no_allowed_folders")
         return run
     run.total_folders = len(allowed_folder_ids)
     db.commit()
@@ -861,8 +2274,13 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
             start_idx = allowed_folder_ids.index(run.current_folder_id)
 
         for idx in range(start_idx, len(allowed_folder_ids)):
+            if int(run.total_messages_seen or 0) >= max_messages:
+                break
+            if int(run.total_messages_with_attachments or 0) >= max_messages:
+                break
             run = get_stage_run(db, run_id)
             if run.status in {"paused", "cancelled"}:
+                _live_finish_run(run_id=run.id, mailbox=run.mailbox, reason=f"run_{run.status}")
                 return run
 
             folder_id = allowed_folder_ids[idx]
@@ -873,31 +2291,103 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
 
             next_link = run.next_link if run.current_folder_id == folder_id else None
             while True:
+                if int(run.total_messages_seen or 0) >= max_messages:
+                    break
+                if int(run.total_messages_with_attachments or 0) >= max_messages:
+                    break
                 run = get_stage_run(db, run_id)
                 if run.status in {"paused", "cancelled"}:
+                    _live_finish_run(run_id=run.id, mailbox=run.mailbox, reason=f"run_{run.status}")
                     return run
 
+                _live_phase_reason(run_id=run.id, mailbox=run.mailbox, reason=f"reading_folder:{folder_path}")
                 page = client.list_folder_messages_page(
                     run.mailbox,
                     folder_id=folder_id,
-                    top=top,
+                    top=page_size,
                     next_link=next_link,
                 )
-                if not page.messages and not next_link:
+                page_messages = list(page.messages or [])
+                page_messages.sort(
+                    key=lambda msg: (
+                        _invoice_priority_hint(msg.subject, msg.sender_email or msg.sender_name),
+                        (_parse_received(msg.received_at).timestamp() if _parse_received(msg.received_at) else 0),
+                    ),
+                    reverse=True,
+                )
+                if not page_messages and not next_link:
                     break
 
-                for msg in page.messages:
+                for msg in page_messages:
+                    if int(run.total_messages_seen or 0) >= max_messages:
+                        run.next_link = None
+                        run.current_folder_id = None
+                        run.current_folder_name = None
+                        _live_phase_reason(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            reason=f"batch_limit_seen_reached:{max_messages}",
+                        )
+                        next_link = None
+                        break
                     msg_received_dt = _parse_received(msg.received_at)
                     if delta_since and msg_received_dt and msg_received_dt <= delta_since:
                         continue
                     run.total_messages_seen += 1
+                    _live_mail_upsert(
+                        run_id=run.id,
+                        mailbox=run.mailbox,
+                        message_id=msg.id,
+                        subject=msg.subject,
+                        sender=msg.sender_email or msg.sender_name,
+                        received_at=msg.received_at,
+                        mail_state="email_read",
+                    )
                     if msg.received_at:
                         run.last_message_received_at = msg.received_at
                     if not msg.has_attachments:
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="attachment_fetch",
+                            status="skipped",
+                            percent=100,
+                            detail="mail_has_no_attachments",
+                        )
+                        _live_mail_upsert(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            subject=msg.subject,
+                            sender=msg.sender_email or msg.sender_name,
+                            received_at=msg.received_at,
+                            mail_state="ignored_no_attachments",
+                        )
                         continue
+                    if int(run.total_messages_with_attachments or 0) >= max_messages:
+                        run.next_link = None
+                        run.current_folder_id = None
+                        run.current_folder_name = None
+                        _live_phase_reason(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            reason=f"batch_limit_reached:{max_messages}",
+                        )
+                        next_link = None
+                        break
                     run.total_messages_with_attachments += 1
 
                     try:
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="stage_lookup",
+                            status="running",
+                            percent=15,
+                            detail="checking_stage_by_mailbox_and_message_id",
+                        )
                         existing = db.execute(
                             select(MailStageItem)
                             .where(
@@ -908,8 +2398,163 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
                             .order_by(MailStageItem.created_at.desc())
                             .limit(1)
                         ).scalar_one_or_none()
+                        _live_mail_upsert(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            subject=msg.subject,
+                            sender=msg.sender_email or msg.sender_name,
+                            received_at=msg.received_at,
+                            mail_state="stage_checked",
+                            in_stage=bool(existing),
+                            stage_item_id=str(existing.id) if existing else None,
+                            stage_match_reason="already_in_stage" if existing else "new_stage_item",
+                        )
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="stage_lookup",
+                            status="done",
+                            percent=100,
+                            detail="already_in_stage" if existing else "new_stage_item",
+                        )
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="attachment_fetch",
+                            status="running",
+                            percent=30,
+                            detail="loading_attachments_from_graph",
+                        )
                         raw_attachment_meta = client.list_attachments(run.mailbox, msg.id)
                         non_inline_attachment_meta = [a for a in raw_attachment_meta if not a.is_inline]
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="attachment_fetch",
+                            status="done",
+                            percent=100,
+                            detail=f"attachments_loaded:{len(non_inline_attachment_meta)}",
+                        )
+                        already_archived = _is_already_archived_mailbox_message(
+                            db,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                        )
+                        if existing and existing.processing_state != "staged":
+                            existing.run_id = run.id
+                            existing.source_folder_id = folder_id
+                            existing.source_folder_path = folder_path
+                            existing.source_folder_name = folder_path.split("/")[-1] if folder_path else folder_id
+                            existing.graph_parent_folder_id = msg.parent_folder_id or folder_id
+                            existing.subject = msg.subject
+                            existing.sender_name = msg.sender_name
+                            existing.sender_email = msg.sender_email
+                            existing.received_at = msg.received_at
+                            existing.sent_at = msg.sent_at
+                            existing.body_preview = msg.body_preview
+                            run.total_already_present += 1
+                            _live_mail_upsert(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                subject=msg.subject,
+                                sender=msg.sender_email or msg.sender_name,
+                                received_at=msg.received_at,
+                                mail_state="skipped_already_processed",
+                                in_stage=False,
+                                stage_item_id=str(existing.id),
+                                stage_match_reason=f"processing_state:{existing.processing_state}",
+                            )
+                            _live_mail_check_update(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                check_name="doc_classification",
+                                status="skipped",
+                                percent=100,
+                                detail=f"skipped_already_processed:{existing.processing_state}",
+                            )
+                            _live_mail_check_update(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                check_name="entity_match",
+                                status="skipped",
+                                percent=100,
+                                detail=f"skipped_already_processed:{existing.processing_state}",
+                            )
+                            continue
+                        if existing and existing.processing_state == "staged" and already_archived:
+                            existing.processing_state = "discarded"
+                            existing.matching_status = "duplicate"
+                            run.total_already_present += 1
+                            _live_mail_upsert(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                subject=msg.subject,
+                                sender=msg.sender_email or msg.sender_name,
+                                received_at=msg.received_at,
+                                mail_state="staged_duplicate_already_archived",
+                                in_stage=False,
+                                stage_item_id=str(existing.id),
+                                stage_match_reason="already_in_archive",
+                            )
+                            _live_mail_check_update(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                check_name="doc_classification",
+                                status="skipped",
+                                percent=100,
+                                detail="staged_duplicate_already_archived",
+                            )
+                            _live_mail_check_update(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                check_name="entity_match",
+                                status="skipped",
+                                percent=100,
+                                detail="staged_duplicate_already_archived",
+                            )
+                            continue
+                        if not existing and already_archived:
+                            run.total_already_present += 1
+                            _live_mail_upsert(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                subject=msg.subject,
+                                sender=msg.sender_email or msg.sender_name,
+                                received_at=msg.received_at,
+                                mail_state="skipped_already_archived",
+                                in_stage=False,
+                                stage_match_reason="already_in_archive",
+                            )
+                            _live_mail_check_update(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                check_name="doc_classification",
+                                status="skipped",
+                                percent=100,
+                                detail="skipped_already_archived",
+                            )
+                            _live_mail_check_update(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                check_name="entity_match",
+                                status="skipped",
+                                percent=100,
+                                detail="skipped_already_archived",
+                            )
+                            continue
                         if existing:
                             existing.run_id = run.id
                             existing.source_folder_id = folder_id
@@ -935,49 +2580,232 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
                                 persisted_count = _attachment_row_count(db, item_id=existing.id)
                                 existing.attachment_count = persisted_count
                                 existing.has_attachments = persisted_count > 0
-                            if run.mode == "full" and existing.processing_state == "staged":
+                            if run.mode == "full" and existing.processing_state == "staged" and not _has_manual_override(existing):
+                                # Clear stale prematch from prior runs before recomputing.
+                                existing.prematch_entity_id = None
+                                existing.prematch_label = None
+                                existing.prematch_confidence = None
+                                existing.prematch_reason = None
+                                existing.matching_status = "unmatched"
+                                existing.matching_score = None
+                                existing.matching_quality = None
+                                _live_mail_check_update(
+                                    run_id=run.id,
+                                    mailbox=run.mailbox,
+                                    message_id=msg.id,
+                                    check_name="doc_classification",
+                                    status="running",
+                                    percent=50,
+                                    detail="recomputing_classification",
+                                )
                                 attachment_names = [a.name for a in non_inline_attachment_meta if a.name]
-                                classification = _classify_message(msg.subject, msg.sender_email, attachment_names)
-                                existing.classification_type = classification
-                                existing.entity_kind = _entity_from_classification(classification)
                                 recipient_hints = _extract_recipient_hints(msg.body_preview)
-                                (
-                                    existing.prematch_entity_id,
-                                    existing.prematch_label,
-                                    existing.prematch_confidence,
-                                    existing.prematch_reason,
-                                    existing.matching_status,
-                                ) = _prematch_entity(
+                                identity_result = _apply_identity_first_resolution(
                                     db,
-                                    entity_kind=existing.entity_kind,
+                                    item=existing,
                                     sender_email=msg.sender_email,
+                                    sender_name=msg.sender_name,
                                     subject=msg.subject,
                                     body_preview=msg.body_preview,
-                                    attachment_names=attachment_names,
                                     signature_text=existing.signature_text,
+                                    attachment_names=attachment_names,
                                     recipient_hints=recipient_hints,
                                 )
+                                classification, cls_source = _resolve_message_classification(
+                                    db,
+                                    subject=msg.subject,
+                                    sender_email=msg.sender_email,
+                                    sender_name=msg.sender_name,
+                                    body_preview=msg.body_preview,
+                                    attachment_names=attachment_names,
+                                    locked_entity_kind=identity_result.get("identity_kind"),
+                                )
+                                existing.classification_type = classification
+                                if identity_result.get("state") != "resolved":
+                                    existing.entity_kind = _entity_from_classification(classification)
+                                _live_mail_check_update(
+                                    run_id=run.id,
+                                    mailbox=run.mailbox,
+                                    message_id=msg.id,
+                                    check_name="doc_classification",
+                                    status="done",
+                                    percent=100,
+                                    detail=f"classification:{classification} ({cls_source})",
+                                )
+                                _live_mail_check_update(
+                                    run_id=run.id,
+                                    mailbox=run.mailbox,
+                                    message_id=msg.id,
+                                    check_name="entity_match",
+                                    status="running",
+                                    percent=60,
+                                    detail="identity_first_resolution",
+                                )
+                                if identity_result.get("identity_kind") in {"subunternehmer", "lieferant"} and classification in {
+                                    "subcontractor_invoice",
+                                    "supplier_invoice",
+                                }:
+                                    classification = (
+                                        "subcontractor_invoice"
+                                        if identity_result.get("identity_kind") == "subunternehmer"
+                                        else "supplier_invoice"
+                                    )
+                                    existing.classification_type = classification
+                                reasons_payload = dict(existing.matching_reasons or {})
+                                reasons_payload["classification_source"] = cls_source
+                                existing.matching_reasons = reasons_payload
                                 existing_attachments = list_stage_attachments(db, existing.id)
+                                _live_mail_check_update(
+                                    run_id=run.id,
+                                    mailbox=run.mailbox,
+                                    message_id=msg.id,
+                                    check_name="ocr",
+                                    status="running",
+                                    percent=70,
+                                    detail="analyzing_existing_attachments",
+                                )
                                 for att in existing_attachments:
                                     _analyze_attachment(db, item=existing, att=att, force=True)
+                                _live_mail_check_update(
+                                    run_id=run.id,
+                                    mailbox=run.mailbox,
+                                    message_id=msg.id,
+                                    check_name="ocr",
+                                    status="done",
+                                    percent=100,
+                                    detail=f"attachments_analyzed:{len(existing_attachments)}",
+                                )
                                 _recompute_item_matching(db, existing)
+                                _live_mail_check_update(
+                                    run_id=run.id,
+                                    mailbox=run.mailbox,
+                                    message_id=msg.id,
+                                    check_name="entity_match",
+                                    status="done",
+                                    percent=100,
+                                    detail=existing.prematch_reason or existing.matching_status,
+                                )
+                            elif run.mode == "full" and existing.processing_state == "staged" and _has_manual_override(existing):
+                                _live_mail_check_update(
+                                    run_id=run.id,
+                                    mailbox=run.mailbox,
+                                    message_id=msg.id,
+                                    check_name="doc_classification",
+                                    status="skipped",
+                                    percent=100,
+                                    detail="manual_override_locked",
+                                )
+                                _live_mail_check_update(
+                                    run_id=run.id,
+                                    mailbox=run.mailbox,
+                                    message_id=msg.id,
+                                    check_name="entity_match",
+                                    status="skipped",
+                                    percent=100,
+                                    detail="manual_override_locked",
+                                )
                             run.total_already_present += 1
+                            _live_mail_upsert(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                subject=msg.subject,
+                                sender=msg.sender_email or msg.sender_name,
+                                received_at=msg.received_at,
+                                mail_state="already_in_stage",
+                            )
                             continue
 
                         attachment_names = [a.name for a in non_inline_attachment_meta if a.name]
-                        classification = _classify_message(msg.subject, msg.sender_email, attachment_names)
-                        entity_kind = _entity_from_classification(classification)
-                        signature = _extract_signature(msg.body_preview)
-                        recipient_hints = _extract_recipient_hints(msg.body_preview)
-                        prematch_entity_id, prematch_label, prematch_confidence, prematch_reason, matching_status = _prematch_entity(
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="doc_classification",
+                            status="running",
+                            percent=50,
+                            detail="classifying_message",
+                        )
+                        classification, cls_source = _resolve_message_classification(
                             db,
-                            entity_kind=entity_kind,
-                            sender_email=msg.sender_email,
                             subject=msg.subject,
+                            sender_email=msg.sender_email,
+                            sender_name=msg.sender_name,
                             body_preview=msg.body_preview,
                             attachment_names=attachment_names,
+                            locked_entity_kind=None,
+                        )
+                        entity_kind = _entity_from_classification(classification)
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="doc_classification",
+                            status="done",
+                            percent=100,
+                            detail=f"classification:{classification} ({cls_source})",
+                        )
+                        signature = _extract_signature(msg.body_preview)
+                        recipient_hints = _extract_recipient_hints(msg.body_preview)
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="entity_match",
+                            status="running",
+                            percent=60,
+                            detail="identity_first_resolution",
+                        )
+                        item_stub = MailStageItem(
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            subject=msg.subject,
+                            sender_name=msg.sender_name,
+                            sender_email=msg.sender_email,
+                            body_preview=msg.body_preview,
                             signature_text=signature,
+                            classification_type=classification,
+                            entity_kind=entity_kind,
+                            matching_status="needs_review",
+                        )
+                        identity_result = _apply_identity_first_resolution(
+                            db,
+                            item=item_stub,
+                            sender_email=msg.sender_email,
+                            sender_name=msg.sender_name,
+                            subject=msg.subject,
+                            body_preview=msg.body_preview,
+                            signature_text=signature,
+                            attachment_names=attachment_names,
                             recipient_hints=recipient_hints,
+                        )
+                        if identity_result.get("identity_kind") in {"subunternehmer", "lieferant"} and classification in {
+                            "subcontractor_invoice",
+                            "supplier_invoice",
+                        }:
+                            classification = (
+                                "subcontractor_invoice"
+                                if identity_result.get("identity_kind") == "subunternehmer"
+                                else "supplier_invoice"
+                            )
+                            cls_source = f"{cls_source}+identity_lock"
+                        entity_kind = item_stub.entity_kind
+                        prematch_entity_id = item_stub.prematch_entity_id
+                        prematch_label = item_stub.prematch_label
+                        prematch_confidence = item_stub.prematch_confidence
+                        prematch_reason = item_stub.prematch_reason
+                        matching_status = item_stub.matching_status
+                        matching_reasons = item_stub.matching_reasons
+                        matching_reasons = dict(matching_reasons or {})
+                        matching_reasons["classification_source"] = cls_source
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="entity_match",
+                            status="done",
+                            percent=100,
+                            detail=prematch_reason or matching_status,
                         )
 
                         item = MailStageItem(
@@ -1005,38 +2833,122 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
                             matching_status=matching_status,
                             matching_score=prematch_confidence,
                             matching_quality=_quality_from_score(prematch_confidence),
-                            matching_reasons={"initial_prematch_reason": prematch_reason},
+                            matching_reasons=matching_reasons or {"initial_prematch_reason": prematch_reason},
                             has_attachments=False,
                             attachment_count=0,
                             processing_state="staged",
                         )
                         db.add(item)
                         db.flush()
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="persist",
+                            status="running",
+                            percent=75,
+                            detail="persisting_stage_item",
+                        )
 
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="ocr",
+                            status="running",
+                            percent=80,
+                            detail="analyzing_attachment_content",
+                        )
                         ingest_stats = _ingest_stage_item_attachments(
                             db,
                             client=client,
                             item=item,
                             attachment_meta=raw_attachment_meta,
                         )
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="ocr",
+                            status="done",
+                            percent=100,
+                            detail=f"attachments_analyzed:{int(ingest_stats['stored'])}",
+                        )
                         run.total_failed += int(ingest_stats["failed"])
 
                         run.total_inserted += 1
+                        _live_mail_check_update(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            check_name="persist",
+                            status="done",
+                            percent=100,
+                            detail=f"stage_item_id:{item.id}",
+                        )
+                        _live_mail_upsert(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            subject=msg.subject,
+                            sender=msg.sender_email or msg.sender_name,
+                            received_at=msg.received_at,
+                            mail_state="ready_for_review",
+                            in_stage=True,
+                            stage_item_id=str(item.id),
+                            stage_match_reason="new_stage_item",
+                        )
                     except IntegrityError:
                         db.rollback()
                         run = get_stage_run(db, run_id)
+                        run.total_messages_seen += 1
+                        run.total_messages_with_attachments += 1
                         run.total_already_present += 1
+                        _live_mail_upsert(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            subject=msg.subject,
+                            sender=msg.sender_email or msg.sender_name,
+                            received_at=msg.received_at,
+                            mail_state="already_in_stage",
+                        )
                         db.commit()
                     except Exception as exc:  # noqa: BLE001
                         db.rollback()
                         run = get_stage_run(db, run_id)
+                        run.total_messages_seen += 1
+                        run.total_messages_with_attachments += 1
                         run.total_failed += 1
                         run.last_error = str(exc)[:2000]
+                        _live_mail_upsert(
+                            run_id=run.id,
+                            mailbox=run.mailbox,
+                            message_id=msg.id,
+                            subject=msg.subject,
+                            sender=msg.sender_email or msg.sender_name,
+                            received_at=msg.received_at,
+                            mail_state="failed",
+                        )
+                        for check_name in LIVE_CHECK_ORDER:
+                            _live_mail_check_update(
+                                run_id=run.id,
+                                mailbox=run.mailbox,
+                                message_id=msg.id,
+                                check_name=check_name,
+                                status="failed",
+                                percent=100 if check_name in {"stage_lookup", "attachment_fetch"} else 0,
+                                detail=str(exc)[:300],
+                            )
                         db.commit()
                     else:
                         db.commit()
 
                 next_link = page.next_link
+                if int(run.total_messages_seen or 0) >= max_messages:
+                    next_link = None
+                if int(run.total_messages_with_attachments or 0) >= max_messages:
+                    next_link = None
                 run.next_link = next_link
                 db.commit()
                 if next_link:
@@ -1063,6 +2975,7 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
                 mailbox_state.next_run_at = datetime.now(UTC) + timedelta(minutes=max(1, mailbox_state.cron_interval_minutes))
         db.commit()
         db.refresh(run)
+        _live_finish_run(run_id=run.id, mailbox=run.mailbox, reason="done")
         return run
     except Exception as exc:  # noqa: BLE001
         run = get_stage_run(db, run_id)
@@ -1075,6 +2988,7 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
         mailbox_state.last_run_error = str(exc)[:2000]
         db.commit()
         db.refresh(run)
+        _live_finish_run(run_id=run.id, mailbox=run.mailbox, reason="failed")
         return run
 
 
@@ -1172,12 +3086,8 @@ def list_stage_items(
     stmt = select(MailStageItem).where(MailStageItem.deleted_at.is_(None))
     if not include_processed:
         stmt = stmt.where(MailStageItem.processing_state == "staged")
-    if (settings.ms_graph_mail_folder_scope_mode or "allowlist").strip().lower() == "allowlist":
-        allow_names = [name.strip() for name in settings.ms_graph_mail_folder_allowlist_names if name.strip()]
-        if allow_names:
-            stmt = stmt.where(
-                or_(*[MailStageItem.source_folder_name.ilike(name) for name in allow_names])
-            )
+    # Do not apply mailbox allowlist to already staged records.
+    # The allowlist is for ingestion scope; the review list must show all staged items.
     if classification_type:
         normalized = _effective_doc_type_code(classification_type)
         aliases = _classification_aliases(normalized)
@@ -1248,16 +3158,59 @@ def list_stage_items(
     type_rows = db.execute(
         select(DocumentType).where(
             DocumentType.code.in_(codes),
-            DocumentType.deleted_at.is_(None),
         )
     ).scalars().all()
     label_by_code = {str(r.code): r.label_de for r in type_rows}
+    doc_type_id_by_code = {str(r.code): r.id for r in type_rows}
+    target_by_code: dict[str, str] = {}
+    try:
+        target_rows = db.execute(
+            text(
+                "SELECT code::text AS code, COALESCE(storage_target_table, 'documents') AS storage_target_table "
+                "FROM document_types WHERE code::text = ANY(:codes)"
+            ).bindparams(bindparam("codes", expanding=True)),
+            {"codes": list(codes) or ["other"]},
+        ).all()
+        target_by_code = {str(code): str(target or "documents") for code, target in target_rows}
+    except Exception:
+        target_by_code = {}
     for row in rows:
         code = _effective_doc_type_code(row.classification_type)
+        row.classification_type = code
         row.classification_label_de = label_by_code.get(code) or code
+        row.classification_target_table = target_by_code.get(code) or (
+            "documents_invoices" if code in INVOICE_CLASSIFICATIONS else "documents"
+        )
         status, label = _storage_concept_status(code)
         row.storage_concept_status = status
         row.storage_concept_label = label
+        row.existing_document_id_for_type = None
+        row.existing_document_valid_until = None
+        owner_id_raw = (row.prematch_entity_id or "").strip()
+        owner_id = UUID(owner_id_raw) if re.fullmatch(r"[0-9a-fA-F-]{36}", owner_id_raw) else None
+        owner_kind = (
+            OwnerKind.supplier.value
+            if row.entity_kind == "lieferant"
+            else (OwnerKind.customer.value if row.entity_kind in {"kunde", "mandant"} else OwnerKind.contractor.value)
+        )
+        doc_type_id = doc_type_id_by_code.get(code)
+        if owner_id and doc_type_id:
+            existing_entity_doc = db.execute(
+                select(Document)
+                .where(
+                    Document.deleted_at.is_(None),
+                    Document.owner_kind == owner_kind,
+                    Document.owner_id == owner_id,
+                    Document.document_type_id == doc_type_id,
+                )
+                .order_by(Document.valid_until.desc().nullslast(), Document.created_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+            if existing_entity_doc is not None:
+                row.existing_document_id_for_type = str(existing_entity_doc.id)
+                row.existing_document_valid_until = (
+                    existing_entity_doc.valid_until.isoformat() if existing_entity_doc.valid_until else None
+                )
         att_statuses = attachment_status_by_item.get(row.id, [])
         attachments_total = len(att_statuses)
         attachments_done = sum(1 for s in att_statuses if s == "done")
@@ -1271,9 +3224,25 @@ def list_stage_items(
             maybe_reasons = row.matching_reasons.get("reasons")
             if isinstance(maybe_reasons, list):
                 reasons_list = [str(x or "") for x in maybe_reasons]
+        row.identity_source = (
+            str(row.matching_reasons.get("identity_source"))
+            if isinstance(row.matching_reasons, dict) and row.matching_reasons.get("identity_source") is not None
+            else None
+        )
+        row.identity_conflict = bool(
+            row.matching_reasons.get("identity_conflict")
+            if isinstance(row.matching_reasons, dict)
+            else False
+        )
+        row.classification_source = (
+            str(row.matching_reasons.get("classification_source"))
+            if isinstance(row.matching_reasons, dict) and row.matching_reasons.get("classification_source") is not None
+            else None
+        )
         for check_key in MATCHING_CHECK_KEYS:
             if any(reason.startswith(check_key) for reason in reasons_list):
                 check_hits += 1
+        row.ocr_ready = attachments_total > 0 and attachments_done == attachments_total and attachments_failed == 0
         row.stage_timeline = [
             {
                 "stage": "RunWorker",
@@ -1332,13 +3301,12 @@ def update_stage_item(db: Session, *, item_id: UUID, patch: dict[str, Any]) -> M
     if not item or item.deleted_at is not None:
         raise ValueError("Stage item not found")
 
-    if patch.get("classification_type") is not None:
+    if "classification_type" in patch and patch.get("classification_type") is not None:
         v = str(patch["classification_type"]).strip()
         exists = db.execute(
             select(DocumentType.id)
             .where(
                 DocumentType.code == v,
-                DocumentType.deleted_at.is_(None),
             )
             .order_by(DocumentType.created_at.desc())
             .limit(1)
@@ -1346,32 +3314,90 @@ def update_stage_item(db: Session, *, item_id: UUID, patch: dict[str, Any]) -> M
         if not exists:
             raise ValueError("Unsupported classification_type (must be document_types.code)")
         item.classification_type = v
-    if patch.get("entity_kind") is not None:
+    if "entity_kind" in patch and patch.get("entity_kind") is not None:
         v = str(patch["entity_kind"]).strip()
         if v not in ENTITY_KINDS:
             raise ValueError("Unsupported entity_kind")
         item.entity_kind = v
-    if patch.get("prematch_entity_id") is not None:
+    if "prematch_entity_id" in patch:
         item.prematch_entity_id = str(patch["prematch_entity_id"]).strip() or None
-    if patch.get("prematch_label") is not None:
+    if "prematch_label" in patch:
         item.prematch_label = str(patch["prematch_label"]).strip() or None
-    if patch.get("prematch_confidence") is not None:
+    if "prematch_confidence" in patch and patch.get("prematch_confidence") is not None:
         item.prematch_confidence = float(patch["prematch_confidence"])
-    if patch.get("prematch_reason") is not None:
+    if "prematch_reason" in patch and patch.get("prematch_reason") is not None:
         item.prematch_reason = str(patch["prematch_reason"]).strip() or None
-    if patch.get("matching_status") is not None:
+    if "matching_status" in patch and patch.get("matching_status") is not None:
         v = str(patch["matching_status"]).strip()
         if v not in MATCHING_STATUSES:
             raise ValueError("Unsupported matching_status")
         item.matching_status = v
+
+    if "prematch_entity_id" in patch and "matching_status" not in patch:
+        # Manual select in the entity dropdown must immediately become commit-ready.
+        if item.prematch_entity_id:
+            score = (
+                float(item.prematch_confidence)
+                if item.prematch_confidence is not None
+                else 1.0
+            )
+            item.prematch_confidence = score
+            item.matching_status = "matched"
+            item.matching_score = score
+            item.matching_quality = _quality_from_score(score)
+            item.prematch_reason = "manual_entity_selected"
+        else:
+            item.matching_status = "unmatched"
+            item.matching_score = None
+            item.matching_quality = None
+            item.prematch_reason = "manual_entity_cleared"
+
+    if any(
+        key in patch
+        for key in ("classification_type", "entity_kind", "prematch_entity_id", "prematch_label", "matching_status")
+    ):
+        _set_manual_override(item)
 
     db.commit()
     db.refresh(item)
     return item
 
 
+def _resolve_document_ids_by_hash(db: Session, hashes: list[str]) -> dict[str, UUID]:
+    normalized = [str(h or "").strip() for h in hashes if str(h or "").strip()]
+    if not normalized:
+        return {}
+    rows = db.execute(
+        select(Document.content_hash, Document.id)
+        .where(
+            Document.content_hash.in_(normalized),
+            Document.deleted_at.is_(None),
+        )
+        .order_by(Document.created_at.desc())
+    ).all()
+    by_hash: dict[str, UUID] = {}
+    for content_hash, doc_id in rows:
+        key = str(content_hash or "").strip()
+        if not key or key in by_hash:
+            continue
+        by_hash[key] = doc_id
+    return by_hash
+
+
+def _hydrate_attachment_document_links(db: Session, attachments: list[MailStageAttachment]) -> None:
+    hash_to_doc_id = _resolve_document_ids_by_hash(db, [str(att.file_hash or "") for att in attachments])
+    for att in attachments:
+        key = str(att.file_hash or "").strip()
+        doc_id = hash_to_doc_id.get(key)
+        doc_id_str = str(doc_id) if doc_id else None
+        if att.existing_document_id != doc_id_str:
+            att.existing_document_id = doc_id_str
+        if doc_id and not att.is_duplicate:
+            att.is_duplicate = True
+
+
 def list_stage_attachments(db: Session, item_id: UUID) -> list[MailStageAttachment]:
-    return db.execute(
+    rows = db.execute(
         select(MailStageAttachment)
         .where(
             MailStageAttachment.mail_stage_item_id == item_id,
@@ -1379,21 +3405,35 @@ def list_stage_attachments(db: Session, item_id: UUID) -> list[MailStageAttachme
         )
         .order_by(MailStageAttachment.created_at.desc())
     ).scalars().all()
+    _hydrate_attachment_document_links(db, rows)
+    return rows
 
 
-def _extract_attachment_features(*, attachment_name: str | None, ocr_text: str | None) -> dict[str, Any]:
+def _extract_attachment_features(
+    *,
+    attachment_name: str | None,
+    ocr_text: str | None,
+    sender_email: str | None = None,
+    sender_name: str | None = None,
+    subject_hint: str | None = None,
+    body_hint: str | None = None,
+) -> dict[str, Any]:
     text = (ocr_text or "").strip()
     name = (attachment_name or "").strip()
     text_low = text.lower()
     name_low = name.lower()
     invoice_no = None
-    invoice_match = re.search(r"(?:invoice|rechnung|faktura)[^\w]?[\s#:.-]*([a-z0-9\/-]{4,})", text_low, flags=re.I)
+    invoice_match = (
+        re.search(r"\brechnung(?:\s*(?:nr\.?|nummer))?\s*[:#-]\s*([A-Z0-9][A-Z0-9\/.-]{2,})", text, flags=re.I)
+        or re.search(r"\brechnungsnummer\s*[:#-]\s*([A-Z0-9][A-Z0-9\/.-]{2,})", text, flags=re.I)
+        or re.search(r"\binvoice(?:\s*(?:no\.?|number|nr\.?))?\s*[:#-]\s*([A-Z0-9][A-Z0-9\/.-]{2,})", text, flags=re.I)
+        or re.search(r"\bfaktura(?:\s*(?:nr\.?|numer))?\s*[:#-]\s*([A-Z0-9][A-Z0-9\/.-]{2,})", text, flags=re.I)
+    )
     if invoice_match:
-        invoice_no = invoice_match.group(1)
-    amount = None
-    amount_match = re.search(r"(\d{1,3}(?:[.,]\d{3})*[.,]\d{2})\s?(?:eur|€)", text_low)
-    if amount_match:
-        amount = amount_match.group(1)
+        candidate = str(invoice_match.group(1) or "").strip()
+        if candidate.lower() not in {"nummer", "nr", "no"} and ("nummer" not in candidate.lower()) and any(ch.isdigit() for ch in candidate):
+            invoice_no = candidate
+    amounts = _extract_invoice_amount_breakdown(text)
     supplier_hint = any(token in f"{name_low} {text_low}" for token in ("microsoft", "hosting", "lizenz", "license"))
     sub_hint = any(token in f"{name_low} {text_low}" for token in ("subunternehmer", "stundenzettel", "a1", "godziny"))
     if any(token in f"{name_low} {text_low}" for token in ("vertrag", "contract", "rahmenvertrag")):
@@ -1406,18 +3446,57 @@ def _extract_attachment_features(*, attachment_name: str | None, ocr_text: str |
         cls = "subcontractor_timesheet"
     else:
         cls = "other"
-    return {
+    out = {
         "invoice_no": invoice_no,
-        "amount_hint": amount,
+        "amount_hint": amounts.get("gross"),
+        "amount_gross_hint": amounts.get("gross"),
+        "amount_net_hint": amounts.get("net"),
+        "amount_vat_hint": amounts.get("vat"),
+        "tax_exchange_hint": bool(amounts.get("tax_exchange")),
         "supplier_hint": supplier_hint,
         "subunternehmer_hint": sub_hint,
         "text_length": len(text),
         "classification_hint": cls,
     }
+    allowed_codes = sorted(set(CLASSIFICATION_TO_DOC_TYPE.values()) | set(CLASSIFICATION_TO_DOC_TYPE.keys()))
+    type_detect = detect_document_type_with_llm(
+        text=text,
+        filename=attachment_name,
+        sender_email=sender_email,
+        sender_name=sender_name,
+        subject_hint=subject_hint,
+        body_hint=body_hint,
+        allowed_codes=allowed_codes,
+    )
+    llm_doc_type = str(type_detect.get("document_type_code") or "").strip()
+    if llm_doc_type:
+        out["classification_hint"] = llm_doc_type
+    out["language_detected"] = type_detect.get("language_detected")
+    out["language_label"] = type_detect.get("language_label")
+    out["doc_type_confidence"] = float(type_detect.get("confidence") or 0.0)
+    out["doc_type_alternatives"] = list(type_detect.get("alternatives") or [])
+    out["doc_type_reasoning_short"] = type_detect.get("reasoning_short")
+    out["type_detection_raw"] = type_detect.get("raw")
+    typed_extract = _llm_extract_by_doc_type(
+        text=text,
+        attachment_name=attachment_name,
+        doc_type_code=out.get("classification_hint"),
+        context={
+            "sender_email": sender_email,
+            "sender_name": sender_name,
+            "subject_hint": subject_hint,
+            "body_hint": (body_hint or "")[:600],
+        },
+    )
+    out["typed_extraction"] = typed_extract
+    out["required_missing"] = list(typed_extract.get("missing_required") or [])
+    out["validation_flags"] = list(typed_extract.get("validation_flags") or [])
+    return out
 
 
 def _attachment_analysis_payload(att: MailStageAttachment) -> dict[str, Any]:
     features = att.extracted_features or {}
+    typed_extract = features.get("typed_extraction") if isinstance(features.get("typed_extraction"), dict) else {}
     reasons = []
     if att.existing_document_id:
         reasons.append("existing_document_hash_match")
@@ -1434,6 +3513,8 @@ def _attachment_analysis_payload(att: MailStageAttachment) -> dict[str, Any]:
         "confidence": float(features.get("classification_confidence") or (0.99 if att.existing_document_id else 0.35)),
         "reasons": reasons,
         "flags": list(features.get("analysis_flags") or []),
+        "required_missing": list(typed_extract.get("missing_required") or []),
+        "validation_flags": list(typed_extract.get("validation_flags") or []),
     }
 
 
@@ -1510,8 +3591,17 @@ def _analyze_attachment(db: Session, *, item: MailStageItem, att: MailStageAttac
         if extracted_text and extracted_text.strip():
             translation_text_de = translate_to_german(extracted_text)
         text_is_empty = len((extracted_text or "").strip()) < 20
-        features = _extract_attachment_features(attachment_name=att.attachment_name, ocr_text=extracted_text)
+        features = _extract_attachment_features(
+            attachment_name=att.attachment_name,
+            ocr_text=extracted_text,
+            sender_email=item.sender_email,
+            sender_name=item.sender_name,
+            subject_hint=item.subject,
+            body_hint=item.body_preview,
+        )
         features["translation_text_de"] = translation_text_de
+        # Always run a second-pass LLM extraction for invoice field control/completeness.
+        features["llm_second_pass"] = _llm_invoice_second_pass(translation_text_de or extracted_text or "", att.attachment_name)
         features["classification_confidence"] = 0.99 if att.existing_document_id else (0.72 if features.get("classification_hint") else 0.35)
         features["analysis_flags"] = flags + (["text_empty"] if text_is_empty else [])
 
@@ -1779,26 +3869,80 @@ def _build_takeover_suggestion(item: MailStageItem, attachments: list[MailStageA
     contact = _extract_contact_fields_from_text(message_text, fallback_email=item.sender_email)
     sender_name = (item.sender_name or "").strip() or (item.prematch_label or "").strip() or None
     last_name, first_name = _split_person_name(sender_name)
+    best_invoice_preview: dict[str, Any] = {}
     amount_hint = None
+    amount_net_hint = None
+    amount_vat_hint = None
+    amount_gross_hint = None
+    tax_exchange_hint = None
     invoice_no_hint = None
     for att in attachments:
+        preview = build_attachment_invoice_preview(item, att)
+        prefill = preview.get("prefill") or {}
+        if not best_invoice_preview or int(preview.get("fillable_count") or 0) > int(best_invoice_preview.get("fillable_count") or 0):
+            best_invoice_preview = preview
         features = att.extracted_features or {}
         if not amount_hint and features.get("amount_hint"):
             amount_hint = features.get("amount_hint")
-        if not invoice_no_hint and features.get("invoice_no"):
-            invoice_no_hint = features.get("invoice_no")
+        if not amount_net_hint and features.get("amount_net_hint"):
+            amount_net_hint = features.get("amount_net_hint")
+        if not amount_vat_hint and features.get("amount_vat_hint"):
+            amount_vat_hint = features.get("amount_vat_hint")
+        if not amount_gross_hint and features.get("amount_gross_hint"):
+            amount_gross_hint = features.get("amount_gross_hint")
+        if tax_exchange_hint is None and features.get("tax_exchange_hint") is not None:
+            tax_exchange_hint = bool(features.get("tax_exchange_hint"))
+        feature_invoice = str(features.get("invoice_no") or "").strip()
+        if (
+            not invoice_no_hint
+            and feature_invoice
+            and ("nummer" not in feature_invoice.lower())
+            and any(ch.isdigit() for ch in feature_invoice)
+        ):
+            invoice_no_hint = feature_invoice
+        if not amount_hint and prefill.get("value_euro"):
+            amount_hint = prefill.get("value_euro")
+        if not amount_gross_hint and prefill.get("value_gross_euro"):
+            amount_gross_hint = prefill.get("value_gross_euro")
+        if not amount_net_hint and prefill.get("value_net_euro"):
+            amount_net_hint = prefill.get("value_net_euro")
+        if not amount_vat_hint and prefill.get("value_vat_euro"):
+            amount_vat_hint = prefill.get("value_vat_euro")
+        if tax_exchange_hint is None and prefill.get("tax_exchange") is not None:
+            tax_exchange_hint = bool(prefill.get("tax_exchange"))
+        if not invoice_no_hint and prefill.get("invoice_nr"):
+            invoice_no_hint = prefill.get("invoice_nr")
+    best_prefill = best_invoice_preview.get("prefill") or {}
     return {
         "sender_name": sender_name,
         "sender_firstname": first_name,
-        "sender_company": contact.get("sender_company"),
-        "sender_street": contact.get("sender_street"),
-        "sender_hausnr": contact.get("sender_hausnr"),
-        "sender_plz": contact.get("sender_plz"),
-        "sender_city": contact.get("sender_city"),
-        "sender_country": "Deutschland",
+        "sender_company": best_prefill.get("sender_company") or contact.get("sender_company"),
+        "sender_street": best_prefill.get("sender_street") or contact.get("sender_street"),
+        "sender_hausnr": best_prefill.get("sender_hausnr") or contact.get("sender_hausnr"),
+        "sender_plz": best_prefill.get("sender_plz") or contact.get("sender_plz"),
+        "sender_city": best_prefill.get("sender_city") or contact.get("sender_city"),
+        "sender_country": best_prefill.get("sender_country") or "Deutschland",
         "sender_email": contact.get("sender_email"),
+        "recipient_name": best_prefill.get("recipient_name"),
+        "recipient_firstname": best_prefill.get("recipient_firstname"),
+        "recipient_company": best_prefill.get("recipient_company"),
+        "recipient_street": best_prefill.get("recipient_street"),
+        "recipient_hausnr": best_prefill.get("recipient_hausnr"),
+        "recipient_city": best_prefill.get("recipient_city"),
+        "recipient_plz": best_prefill.get("recipient_plz"),
+        "recipient_country": best_prefill.get("recipient_country"),
         "invoice_nr": invoice_no_hint,
-        "value_euro": amount_hint,
+        "value_euro": amount_hint or amount_gross_hint,
+        "value_net_euro": amount_net_hint or best_prefill.get("value_net_euro"),
+        "value_vat_euro": amount_vat_hint or best_prefill.get("value_vat_euro"),
+        "value_gross_euro": amount_gross_hint or amount_hint or best_prefill.get("value_gross_euro"),
+        "tax_exchange": (
+            tax_exchange_hint
+            if tax_exchange_hint is not None
+            else bool(best_prefill.get("tax_exchange"))
+            if best_prefill.get("tax_exchange") is not None
+            else not bool(amount_vat_hint or best_prefill.get("value_vat_euro"))
+        ),
     }
 
 
@@ -2104,13 +4248,14 @@ def _persist_stage_item_to_storage(db: Session, *, item: MailStageItem) -> MailS
     db.flush()
     _upsert_documents_email_projection(db, item=item, storage=storage, attachments=attachments)
     _sync_invoice_documents_from_stage_item(db, item=item, attachments=attachments)
+    _sync_non_invoice_documents_from_stage_item(db, item=item, attachments=attachments)
     return storage
 
 
 def _resolve_document_type_id(db: Session, code: str) -> UUID | None:
     row = db.execute(
         select(DocumentType.id)
-        .where(DocumentType.code == code, DocumentType.deleted_at.is_(None))
+        .where(DocumentType.code == code)
         .order_by(DocumentType.created_at.desc())
         .limit(1)
     ).scalar_one_or_none()
@@ -2133,7 +4278,129 @@ def _sync_invoice_documents_from_stage_item(
     if not doc_type_id:
         return
     suggestion = _build_takeover_suggestion(item, attachments)
+    sender_type = (
+        "lieferant"
+        if item.entity_kind == "lieferant"
+        else ("kunde" if item.entity_kind in {"kunde", "mandant"} else "subunternehmer")
+    )
+    sender_reference_id = (
+        item.prematch_entity_id
+        if item.prematch_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id)
+        else None
+    )
     for att in attachments:
+        existing_doc = db.execute(
+            select(Document)
+            .where(
+                Document.content_hash == att.file_hash,
+                Document.deleted_at.is_(None),
+            )
+            .order_by(Document.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if existing_doc is None:
+            file_path = Path(att.storage_path)
+            if not file_path.exists():
+                continue
+            target_path = _incoming_invoice_document_path(item, att)
+            shutil.copy2(file_path, target_path)
+            existing_doc = Document(
+                document_type_id=doc_type_id,
+                file_path=str(target_path),
+                original_filename=att.attachment_name,
+                mime_type=att.mime_type or "application/octet-stream",
+                size_bytes=att.size_bytes,
+                source=DocumentSource.email.value,
+                owner_kind=OwnerKind.supplier.value if item.entity_kind == "lieferant" else OwnerKind.contractor.value,
+                owner_id=UUID(item.prematch_entity_id) if item.prematch_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id) else None,
+                reference_no=suggestion.get("invoice_nr"),
+                content_hash=att.file_hash,
+                ocr_text=att.ocr_text,
+                review_status=ReviewStatus.classified.value,
+                status=DocumentStatus.assigned.value,
+                notes=f"mail_stage_item={item.id}",
+            )
+            db.add(existing_doc)
+            db.flush()
+        else:
+            source_path = Path(att.storage_path)
+            incoming_root = str((Path(settings.documents_storage_root).parent / "rechnungseingang").resolve())
+            current_path = Path(existing_doc.file_path)
+            current_incoming = str(current_path.resolve()).startswith(incoming_root) if current_path.exists() else False
+            if source_path.exists() and not current_incoming:
+                target_path = _incoming_invoice_document_path(item, att)
+                shutil.copy2(source_path, target_path)
+                existing_doc.file_path = str(target_path)
+        default_payload = {
+            "_fill_only_missing": True,
+            "sender_type": sender_type,
+            "sender_reference_id": sender_reference_id,
+            "invoice_type": "incoming",
+            "paid_status": "open",
+            "classification_status": "not_finalized",
+            "invoice_nr": suggestion.get("invoice_nr"),
+            "value_euro": suggestion.get("value_euro"),
+            "value_net_euro": suggestion.get("value_net_euro"),
+            "value_vat_euro": suggestion.get("value_vat_euro"),
+            "value_gross_euro": suggestion.get("value_gross_euro"),
+            "tax_exchange": suggestion.get("tax_exchange"),
+            "sender_name": suggestion.get("sender_name"),
+            "sender_firstname": suggestion.get("sender_firstname"),
+            "sender_company": suggestion.get("sender_company"),
+            "sender_street": suggestion.get("sender_street"),
+            "sender_hausnr": suggestion.get("sender_hausnr"),
+            "sender_plz": suggestion.get("sender_plz"),
+            "sender_city": suggestion.get("sender_city"),
+            "sender_country": suggestion.get("sender_country"),
+            "sender_email": suggestion.get("sender_email"),
+            "recipient_name": suggestion.get("recipient_name"),
+            "recipient_firstname": suggestion.get("recipient_firstname"),
+            "recipient_company": suggestion.get("recipient_company"),
+            "recipient_street": suggestion.get("recipient_street"),
+            "recipient_hausnr": suggestion.get("recipient_hausnr"),
+            "recipient_city": suggestion.get("recipient_city"),
+            "recipient_plz": suggestion.get("recipient_plz"),
+            "recipient_country": suggestion.get("recipient_country"),
+        }
+        document_invoices.upsert_invoice_by_document_id(
+            db,
+            document_id=existing_doc.id,
+            payload=default_payload,
+            source_stage_item_id=item.id,
+        )
+
+
+def _sync_non_invoice_documents_from_stage_item(
+    db: Session,
+    *,
+    item: MailStageItem,
+    attachments: list[MailStageAttachment],
+) -> None:
+    effective_code = _effective_doc_type_code(item.classification_type)
+    if effective_code in INVOICE_CLASSIFICATIONS:
+        return
+    doc_type_code = CLASSIFICATION_TO_DOC_TYPE.get(item.classification_type) or effective_code
+    if not doc_type_code:
+        return
+    doc_type_id = _resolve_document_type_id(db, doc_type_code)
+    if not doc_type_id:
+        return
+
+    owner_kind = (
+        OwnerKind.supplier.value
+        if item.entity_kind == "lieferant"
+        else (OwnerKind.customer.value if item.entity_kind in {"kunde", "mandant"} else OwnerKind.contractor.value)
+    )
+    owner_id = UUID(item.prematch_entity_id) if item.prematch_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id) else None
+
+    for att in attachments:
+        features = dict(att.extracted_features or {})
+        meta = _normalize_document_meta(features.get("document_meta_manual") or {})
+        valid_from = _coerce_date(meta.get("valid_from") or meta.get("issue_date"))
+        valid_until = _coerce_date(meta.get("valid_until"))
+        reference_no = str(meta.get("document_number") or "").strip() or None
+        notes = str(meta.get("notes") or "").strip() or None
+
         existing_doc = db.execute(
             select(Document)
             .where(
@@ -2154,44 +4421,39 @@ def _sync_invoice_documents_from_stage_item(
                 mime_type=att.mime_type or "application/octet-stream",
                 size_bytes=att.size_bytes,
                 source=DocumentSource.email.value,
-                owner_kind=OwnerKind.supplier.value if item.entity_kind == "lieferant" else OwnerKind.contractor.value,
-                owner_id=UUID(item.prematch_entity_id) if item.prematch_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id) else None,
-                reference_no=suggestion.get("invoice_nr"),
+                owner_kind=owner_kind,
+                owner_id=owner_id,
+                valid_from=valid_from,
+                valid_until=valid_until,
+                reference_no=reference_no,
                 content_hash=att.file_hash,
                 ocr_text=att.ocr_text,
                 review_status=ReviewStatus.classified.value,
                 status=DocumentStatus.assigned.value,
-                notes=f"mail_stage_item={item.id}",
+                notes=f"mail_stage_item={item.id}; {notes}" if notes else f"mail_stage_item={item.id}",
             )
             db.add(existing_doc)
             db.flush()
-        default_payload = {
-            "sender_type": "lieferant" if item.entity_kind == "lieferant" else "subunternehmer",
-            "invoice_type": "incoming",
-            "paid_status": "open",
-            "invoice_nr": suggestion.get("invoice_nr"),
-            "value_euro": suggestion.get("value_euro"),
-            "sender_name": suggestion.get("sender_name"),
-            "sender_firstname": suggestion.get("sender_firstname"),
-            "sender_company": suggestion.get("sender_company"),
-            "sender_street": suggestion.get("sender_street"),
-            "sender_hausnr": suggestion.get("sender_hausnr"),
-            "sender_plz": suggestion.get("sender_plz"),
-            "sender_city": suggestion.get("sender_city"),
-            "sender_country": suggestion.get("sender_country"),
-            "sender_email": suggestion.get("sender_email"),
-        }
-        document_invoices.upsert_invoice_by_document_id(
-            db,
-            document_id=existing_doc.id,
-            payload=default_payload,
-            source_stage_item_id=item.id,
-        )
+        else:
+            existing_doc.document_type_id = doc_type_id
+            existing_doc.owner_kind = owner_kind
+            existing_doc.owner_id = owner_id
+            if valid_from:
+                existing_doc.valid_from = valid_from
+            if valid_until:
+                existing_doc.valid_until = valid_until
+            if reference_no:
+                existing_doc.reference_no = reference_no
+            if notes:
+                existing_doc.notes = notes
 
 
 def _recompute_item_matching(db: Session, item: MailStageItem) -> None:
+    if _has_manual_override(item):
+        # Respect explicit user selection from Stage table edits.
+        return
     attachments = list_stage_attachments(db, item.id)
-    confidence = item.prematch_confidence or 0.0
+    confidence = 0.0
     reasons: list[str] = []
     priority_hits: list[str] = []
 
@@ -2208,115 +4470,57 @@ def _recompute_item_matching(db: Session, item: MailStageItem) -> None:
         best_class = max(set(feature_classes), key=feature_classes.count)
         normalized_best_class = _effective_doc_type_code(best_class)
         current_code = _effective_doc_type_code(item.classification_type)
-        if current_code in {"other", "subcontractor_invoice", "supplier_invoice"}:
+        if current_code in {"other", "other_proof", "subcontractor_invoice", "supplier_invoice"}:
             item.classification_type = normalized_best_class
         confidence = max(confidence, 0.9)
         reasons.append(f"p2_ocr_doc_classification:{normalized_best_class}")
         priority_hits.append("ocr_doc_classification")
 
-    # Priority 3: entity/name/email matching.
-    attachment_ocr_blob = " ".join(
-        (str(a.ocr_text or "")[:2000]).lower() for a in attachments if a.ocr_text
+    # Priority 3: deterministic identity-first matching.
+    identity_result = _apply_identity_first_resolution(
+        db,
+        item=item,
+        sender_email=item.sender_email,
+        sender_name=item.sender_name,
+        subject=item.subject,
+        body_preview=item.body_preview,
+        signature_text=item.signature_text,
+        attachment_names=[str(a.attachment_name or "") for a in attachments],
+        recipient_hints=_extract_recipient_hints(item.body_preview),
     )
-    token_blob = _normalize(
-        " ".join(
-            [
-                str(item.sender_email or ""),
-                str(item.sender_name or ""),
-                str(item.subject or ""),
-                str(item.body_preview or ""),
-                str(item.signature_text or ""),
-                attachment_ocr_blob,
-            ]
-        )
-    )
-
-    if item.sender_email:
-        sender_low = item.sender_email.strip().lower()
-        contractor_hit = db.execute(
-            select(Contractor.id)
-            .where(Contractor.contractor_email.ilike(sender_low), Contractor.deleted_at.is_(None))
-            .order_by(Contractor.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-        supplier_hit = db.execute(
-            select(Supplier.id)
-            .where(Supplier.email.ilike(sender_low), Supplier.deleted_at.is_(None))
-            .order_by(Supplier.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
-        if contractor_hit:
-            confidence = max(confidence, 0.82)
-            item.entity_kind = "subunternehmer"
-            item.prematch_entity_id = str(contractor_hit)
-            reasons.append("p3_sender_email_matches_subunternehmer")
-            priority_hits.append("entity_signal")
-        if supplier_hit:
-            confidence = max(confidence, 0.82)
-            item.entity_kind = "lieferant"
-            item.prematch_entity_id = str(supplier_hit)
-            reasons.append("p3_sender_email_matches_lieferant")
-            priority_hits.append("entity_signal")
-
-    if token_blob:
-        supplier_rows = db.execute(select(Supplier).where(Supplier.deleted_at.is_(None))).scalars().all()
-        contractor_rows = db.execute(select(Contractor).where(Contractor.deleted_at.is_(None))).scalars().all()
-        customer_rows = db.execute(select(Customer).where(Customer.deleted_at.is_(None))).scalars().all()
-        customer_contact_rows = db.execute(
-            select(CustomerContact).where(CustomerContact.deleted_at.is_(None))
-        ).scalars().all()
-        for s in supplier_rows:
-            for key in (_normalize(s.name), _normalize(s.name_normalized), _normalize(s.email)):
-                if key and key in token_blob:
-                    confidence = max(confidence, 0.82)
-                    item.entity_kind = "lieferant"
-                    item.prematch_entity_id = str(s.id)
-                    item.prematch_label = s.name
-                    reasons.append("p3_token_match_supplier")
-                    priority_hits.append("entity_signal")
-                    break
-        for c in contractor_rows:
-            for key in (_normalize(c.contractor_name), _normalize(c.contractor_first_name), _normalize(c.contractor_email)):
-                if key and key in token_blob:
-                    confidence = max(confidence, 0.8)
-                    item.entity_kind = "subunternehmer"
-                    item.prematch_entity_id = str(c.id)
-                    item.prematch_label = f"{c.contractor_name} {c.contractor_first_name or ''}".strip()
-                    reasons.append("p3_token_match_subunternehmer")
-                    priority_hits.append("entity_signal")
-                    break
-        for c in customer_rows:
-            for key in (_normalize(c.company_name), _normalize(c.company_name_normalized)):
-                if key and key in token_blob:
-                    confidence = max(confidence, 0.78)
-                    item.entity_kind = "kunde"
-                    item.prematch_entity_id = str(c.id)
-                    item.prematch_label = c.company_name
-                    reasons.append("p3_token_match_kunde")
-                    priority_hits.append("entity_signal")
-                    break
-        for cc in customer_contact_rows:
-            for key in (_normalize(cc.email), _normalize(cc.last_name), _normalize(cc.first_name)):
-                if key and key in token_blob and cc.customer_id:
-                    confidence = max(confidence, 0.79)
-                    item.entity_kind = "kunde"
-                    item.prematch_entity_id = str(cc.customer_id)
-                    item.prematch_label = f"{cc.last_name}, {cc.first_name or ''}".strip(", ")
-                    reasons.append("p3_token_match_kundenkontakt")
-                    priority_hits.append("entity_signal")
-                    break
+    if identity_result.get("state") == "resolved":
+        confidence = max(confidence, float(identity_result.get("confidence") or 0.0))
+        reasons.append(str(identity_result.get("reason") or "identity_resolved"))
+        priority_hits.append("entity_signal")
+    elif identity_result.get("state") == "conflict":
+        confidence = max(confidence, 0.45)
+        reasons.append("identity_conflict_multiple_hits")
+        priority_hits.append("entity_conflict")
+    else:
+        reasons.append("identity_not_found")
 
     item.matching_score = round(min(max(confidence, 0.0), 0.99), 3)
     item.matching_quality = _quality_from_score(item.matching_score)
-    item.matching_reasons = {
+    merged_reasons = dict(item.matching_reasons or {})
+    merged_reasons.update(
+        {
         "priority_order": ["document_hash", "ocr_doc_classification", "entity_signal"],
         "priority_hits": priority_hits,
         "hash_match_count": hash_matches,
         "reasons": reasons,
-    }
+        }
+    )
+    merged_reasons["classification_source"] = (
+        "ocr_attachment"
+        if feature_classes
+        else ("heuristic_or_llm" if item.classification_type else "unknown")
+    )
+    item.matching_reasons = merged_reasons
 
-    if item.matching_score >= 0.85:
+    if item.prematch_entity_id and item.matching_score >= 0.85:
         item.matching_status = "matched"
+    elif identity_result.get("state") == "conflict":
+        item.matching_status = "needs_review"
     elif item.matching_score >= 0.55:
         item.matching_status = "needs_review"
     else:
@@ -2501,22 +4705,23 @@ def build_stage_item_research(db: Session, *, item_id: UUID) -> dict[str, Any]:
     ]
 
     hash_hits: list[dict[str, Any]] = []
+    hash_to_doc_id = _resolve_document_ids_by_hash(
+        db,
+        [str(att.file_hash or "") for att in attachments],
+    )
     for att in attachments:
-        doc_id = db.execute(
-            select(Document.id)
-            .where(
-                Document.content_hash == att.file_hash,
-                Document.deleted_at.is_(None),
-            )
-            .order_by(Document.created_at.desc())
-            .limit(1)
-        ).scalar_one_or_none()
+        doc_id = hash_to_doc_id.get(str(att.file_hash or "").strip())
+        doc_id_str = str(doc_id) if doc_id else None
+        if att.existing_document_id != doc_id_str:
+            att.existing_document_id = doc_id_str
+        if doc_id and not att.is_duplicate:
+            att.is_duplicate = True
         hash_hits.append(
             {
                 "attachment_id": str(att.id),
                 "attachment_name": att.attachment_name,
                 "file_hash": att.file_hash,
-                "existing_document_id": str(doc_id) if doc_id else att.existing_document_id,
+                "existing_document_id": doc_id_str or att.existing_document_id,
                 "confidence": 0.99 if doc_id else 0.0,
                 "reason": "exact_file_hash_match" if doc_id else "no_hash_match",
             }
@@ -2526,6 +4731,10 @@ def build_stage_item_research(db: Session, *, item_id: UUID) -> dict[str, Any]:
     invoice_candidate = {
         "invoice_nr": takeover_suggestion.get("invoice_nr"),
         "value_euro": takeover_suggestion.get("value_euro"),
+        "value_net_euro": takeover_suggestion.get("value_net_euro"),
+        "value_vat_euro": takeover_suggestion.get("value_vat_euro"),
+        "value_gross_euro": takeover_suggestion.get("value_gross_euro"),
+        "tax_exchange": takeover_suggestion.get("tax_exchange"),
         "sender_email": takeover_suggestion.get("sender_email"),
         "sender_company": takeover_suggestion.get("sender_company"),
     }
@@ -2689,7 +4898,6 @@ def apply_stage_item_action(
             name=supplier_name[:255],
             name_normalized=_normalize_company_name(supplier_name)[:255],
             email=str(data.get("email") or item.sender_email or "").strip() or None,
-            phone=str(data.get("phone") or "").strip() or None,
             status="active",
             notes=str(data.get("notes") or "").strip() or None,
         )
@@ -2706,6 +4914,9 @@ def apply_stage_item_action(
         last_name = str(data.get("last_name") or "").strip()
         if not customer_id or not last_name:
             raise ValueError("customer_id and last_name required")
+        customer = db.get(Customer, UUID(customer_id))
+        if not customer or customer.deleted_at is not None:
+            raise ValueError("customer_id invalid")
         contact = CustomerContact(
             customer_id=UUID(customer_id),
             first_name=str(data.get("first_name") or "").strip() or None,
@@ -2717,7 +4928,12 @@ def apply_stage_item_action(
             active=True,
         )
         db.add(contact)
-        message = "kundenkontakt created"
+        db.flush()
+        item.entity_kind = "kunde"
+        item.prematch_entity_id = str(customer.id)
+        item.prematch_label = customer.company_name
+        item.matching_status = "matched"
+        message = "kundenkontakt created and customer linked"
 
     elif action_type == "create_eingangsrechnung":
         contractor_id = data.get("contractor_id") or item.prematch_entity_id
@@ -2734,7 +4950,7 @@ def apply_stage_item_action(
         message = "eingangsrechnung entry created"
 
     elif action_type == "mark_mahnung":
-        item.classification_type = "other_proof"
+        item.classification_type = "mahnung"
         item.matching_status = "needs_review"
         message = "mahnung workflow status marked"
 
@@ -2742,6 +4958,20 @@ def apply_stage_item_action(
         item.classification_type = "other_proof"
         item.matching_status = "matched" if item.prematch_entity_id else "needs_review"
         message = "schein processed marker updated"
+
+    elif action_type == "upsert_document_metadata":
+        attachment_id_raw = str(data.get("attachment_id") or "").strip()
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", attachment_id_raw):
+            raise ValueError("attachment_id required")
+        attachment = db.get(MailStageAttachment, UUID(attachment_id_raw))
+        if not attachment or attachment.deleted_at is not None or attachment.mail_stage_item_id != item.id:
+            raise ValueError("attachment not found for item")
+        features = dict(attachment.extracted_features or {})
+        features["document_meta_manual"] = _normalize_document_meta(data)
+        attachment.extracted_features = features
+        attachment.extracted_classification = item.classification_type
+        item.matching_status = "matched" if item.prematch_entity_id else item.matching_status
+        message = "document metadata updated"
 
     event = _create_action_event(
         db,
@@ -2788,21 +5018,80 @@ def _validate_confirmable(
             raise ValueError("ocr_not_ready")
     if not item.prematch_entity_id:
         raise ValueError("prematch_entity_missing")
-    if min_matching_score is not None and (item.matching_score or 0.0) < float(min_matching_score):
-        raise ValueError("matching_score_below_threshold")
+    if min_matching_score is not None:
+        required = float(min_matching_score)
+        actual = float(item.matching_score or 0.0)
+        if actual < required:
+            raise ValueError(f"matching_score_below_threshold:actual={actual:.4f},required={required:.4f}")
+    attachments = db.execute(
+        select(MailStageAttachment).where(
+            MailStageAttachment.mail_stage_item_id == item.id,
+            MailStageAttachment.deleted_at.is_(None),
+        )
+    ).scalars().all()
+    for att in attachments:
+        features = dict(att.extracted_features or {})
+        missing = [str(x) for x in list(features.get("required_missing") or [])]
+        # Re-validate missing fields against current prefill to avoid stale
+        # required_missing values blocking confirms after manual/form updates.
+        if effective_code in INVOICE_CLASSIFICATIONS and missing:
+            preview = build_attachment_invoice_preview(item, att)
+            prefill = dict(preview.get("prefill") or {})
+            filtered_missing: list[str] = []
+            for field in missing:
+                if field == "sender_company":
+                    # Not a hard blocker for invoice classification confirm.
+                    continue
+                value = prefill.get(field)
+                if value is not None and str(value).strip():
+                    continue
+                filtered_missing.append(field)
+            missing = filtered_missing
+        flags = [str(x) for x in list(features.get("validation_flags") or [])]
+        if only_ready and missing:
+            raise ValueError(f"classification_required_fields_missing:{','.join(missing[:8])}")
+        if only_ready and any("suspicious" in flag for flag in flags):
+            raise ValueError(f"classification_validation_flags:{','.join(flags[:8])}")
 
 
-def confirm_stage_item(
+def _is_already_archived_mailbox_message(db: Session, *, mailbox: str, message_id: str) -> bool:
+    in_documents_email = db.execute(
+        select(DocumentsEmail.id).where(
+            DocumentsEmail.mailbox == mailbox,
+            DocumentsEmail.message_id_o365 == message_id,
+            DocumentsEmail.deleted_at.is_(None),
+            DocumentsEmail.processing_state.in_(["matched_confirmed", "committed"]),
+        )
+    ).scalar_one_or_none()
+    if in_documents_email is not None:
+        return True
+    in_storage = db.execute(
+        select(MailStorage.id).where(
+            MailStorage.message_mailbox == mailbox,
+            MailStorage.message_id_o365 == message_id,
+            MailStorage.deleted_at.is_(None),
+            MailStorage.processing_state.in_(["matched_confirmed", "committed"]),
+        )
+    ).scalar_one_or_none()
+    return in_storage is not None
+
+
+def _is_already_archived_message(db: Session, *, item: MailStageItem) -> bool:
+    return _is_already_archived_mailbox_message(
+        db,
+        mailbox=item.mailbox,
+        message_id=item.message_id,
+    )
+
+
+def _commit_stage_item_strict(
     db: Session,
     *,
-    item_id: UUID,
-    only_ready: bool = True,
-    min_matching_score: float | None = None,
-    allow_manual_without_ocr: bool = False,
-) -> tuple[MailStageItem, MailStageActionEvent]:
-    item = db.get(MailStageItem, item_id)
-    if not item or item.deleted_at is not None:
-        raise ValueError("Stage item not found")
+    item: MailStageItem,
+    only_ready: bool,
+    min_matching_score: float | None,
+    allow_manual_without_ocr: bool,
+) -> tuple[MailStageItem, MailStageActionEvent, bool]:
     _validate_confirmable(
         db,
         item,
@@ -2821,9 +5110,46 @@ def confirm_stage_item(
         },
         auto_commit=False,
     )
-    item.processing_state = "matched_confirmed"
+    item.processing_state = "committed"
     item.committed_at = datetime.now(UTC)
-    _persist_stage_item_to_storage(db, item=item)
+
+    skipped_archived = _is_already_archived_message(db, item=item)
+    if skipped_archived:
+        event = _create_action_event(
+            db,
+            item_id=item.id,
+            action_type="archive_guard_skip",
+            status="skipped",
+            message="stage item already exists in archive projection",
+            payload={
+                "mailbox": item.mailbox,
+                "message_id": item.message_id,
+                "reason": "already_archived",
+            },
+        )
+    else:
+        _persist_stage_item_to_storage(db, item=item)
+    return item, event, skipped_archived
+
+
+def confirm_stage_item(
+    db: Session,
+    *,
+    item_id: UUID,
+    only_ready: bool = True,
+    min_matching_score: float | None = None,
+    allow_manual_without_ocr: bool = False,
+) -> tuple[MailStageItem, MailStageActionEvent]:
+    item = db.get(MailStageItem, item_id)
+    if not item or item.deleted_at is not None:
+        raise ValueError("Stage item not found")
+    item, event, _ = _commit_stage_item_strict(
+        db,
+        item=item,
+        only_ready=only_ready,
+        min_matching_score=min_matching_score,
+        allow_manual_without_ocr=allow_manual_without_ocr,
+    )
     db.commit()
     db.refresh(item)
     db.refresh(event)
@@ -2868,43 +5194,38 @@ def batch_confirm_stage_items(
         skipped = 0
         failed_item_ids: list[str] = []
         skipped_item_ids: list[str] = []
+        failed_reasons: dict[str, str] = {}
 
         for sub_id in sub_ids:
             row = rows_by_id.get(sub_id)
             if row is None:
                 failed += 1
-                failed_item_ids.append(str(sub_id))
+                sub_id_str = str(sub_id)
+                failed_item_ids.append(sub_id_str)
+                failed_reasons[sub_id_str] = "stage_item_not_found"
                 continue
             try:
-                _validate_confirmable(
+                _, _, skipped_archived = _commit_stage_item_strict(
                     db,
-                    row,
+                    item=row,
                     only_ready=only_ready,
                     min_matching_score=min_matching_score,
                     allow_manual_without_ocr=allow_manual_without_ocr,
                 )
-                apply_stage_item_action(
-                    db,
-                    item_id=row.id,
-                    action_type="link_entity",
-                    payload={
-                        "entity_id": row.prematch_entity_id,
-                        "entity_kind": row.entity_kind,
-                        "label": row.prematch_label,
-                    },
-                    auto_commit=False,
-                )
-                row.processing_state = "matched_confirmed"
-                row.committed_at = datetime.now(UTC)
-                _persist_stage_item_to_storage(db, item=row)
-                processed += 1
+                if skipped_archived:
+                    skipped += 1
+                    skipped_item_ids.append(str(row.id))
+                else:
+                    processed += 1
             except ValueError as exc:
                 if str(exc) == "item_not_staged":
                     skipped += 1
                     skipped_item_ids.append(str(row.id))
                     continue
                 failed += 1
-                failed_item_ids.append(str(row.id))
+                row_id_str = str(row.id)
+                failed_item_ids.append(row_id_str)
+                failed_reasons[row_id_str] = str(exc)
         db.commit()
         chunks.append(
             {
@@ -2913,6 +5234,7 @@ def batch_confirm_stage_items(
                 "processed": processed,
                 "failed": failed,
                 "failed_item_ids": failed_item_ids,
+                "failed_reasons": failed_reasons,
                 "skipped_item_ids": skipped_item_ids,
             }
         )
@@ -2936,60 +5258,25 @@ def batch_commit_stage_items(
     batch_size: int = 50,
     only_ready: bool = True,
 ) -> dict[str, Any]:
-    ids = [UUID(str(i)) for i in item_ids]
-    chunks: list[dict[str, Any]] = []
-    total_processed = 0
-    total_failed = 0
-    if not ids:
-        return {"total_requested": 0, "total_processed": 0, "total_failed": 0, "remaining": 0, "chunks": []}
-
-    step = max(1, min(batch_size, 100))
-    for batch_index, start in enumerate(range(0, len(ids), step), start=1):
-        sub_ids = ids[start : start + step]
-        rows = db.execute(
-            select(MailStageItem).where(
-                MailStageItem.id.in_(sub_ids),
-                MailStageItem.deleted_at.is_(None),
-            )
-        ).scalars().all()
-        processed = 0
-        failed = 0
-        failed_item_ids: list[str] = []
-        for row in rows:
-            try:
-                with db.begin_nested():
-                    if row.processing_state == "committed":
-                        continue
-                    if only_ready and _effective_doc_type_code(row.classification_type) not in READY_CLASSIFICATIONS:
-                        raise ValueError("classification_not_ready")
-                    row.processing_state = "committed"
-                    row.committed_at = datetime.now(UTC)
-                    _persist_stage_item_to_storage(db, item=row)
-                    _create_action_event(
-                        db,
-                        item_id=row.id,
-                        action_type="batch_commit",
-                        status="ok",
-                        message="stage item committed and persisted to mail_storage",
-                        payload={"classification_type": row.classification_type},
-                    )
-                processed += 1
-            except Exception:
-                failed += 1
-                failed_item_ids.append(str(row.id))
-        db.commit()
-        chunks.append(
-            {
-                "batch_index": batch_index,
-                "requested": len(sub_ids),
-                "processed": processed,
-                "failed": failed,
-                "failed_item_ids": failed_item_ids,
-            }
-        )
-        total_processed += processed
-        total_failed += failed
-
+    out = batch_confirm_stage_items(
+        db,
+        item_ids=item_ids,
+        batch_size=batch_size,
+        only_ready=only_ready,
+        min_matching_score=None,
+        allow_manual_without_ocr=False,
+    )
+    chunks = [
+        {
+            "batch_index": chunk.get("batch_index", 0),
+            "requested": chunk.get("requested", 0),
+            "processed": chunk.get("processed", 0),
+            "failed": chunk.get("failed", 0),
+            "failed_item_ids": chunk.get("failed_item_ids", []),
+            "failed_reasons": chunk.get("failed_reasons", {}),
+        }
+        for chunk in out.get("chunks", [])
+    ]
     remaining = (
         db.execute(
             select(func.count(MailStageItem.id)).where(
@@ -3000,9 +5287,9 @@ def batch_commit_stage_items(
         or 0
     )
     return {
-        "total_requested": len(ids),
-        "total_processed": int(total_processed),
-        "total_failed": int(total_failed),
+        "total_requested": int(out.get("total_requested", 0)),
+        "total_processed": int(out.get("total_processed", 0)),
+        "total_failed": int(out.get("total_failed", 0)),
         "remaining": int(remaining),
         "chunks": chunks,
     }
@@ -3015,9 +5302,21 @@ def list_mail_archive(
     classification_type: str | None = None,
     entity_kind: str | None = None,
     processing_state: str | None = None,
+    run_id: UUID | None = None,
     limit: int = 200,
 ) -> list[MailStorage]:
     stmt = select(MailStorage).where(MailStorage.deleted_at.is_(None))
+    if run_id:
+        stage_item_ids = db.execute(
+            select(MailStageItem.id).where(
+                MailStageItem.deleted_at.is_(None),
+                MailStageItem.run_id == run_id,
+                MailStageItem.processing_state.in_(["matched_confirmed", "committed"]),
+            )
+        ).scalars().all()
+        if not stage_item_ids:
+            return []
+        stmt = stmt.where(MailStorage.source_stage_item_id.in_(stage_item_ids))
     if classification_type:
         normalized = _effective_doc_type_code(classification_type)
         aliases = _classification_aliases(normalized)

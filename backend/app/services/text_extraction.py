@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import date
 from io import BytesIO
-from typing import Any
+from typing import Any, Iterable
 
 import requests
 
@@ -30,7 +30,21 @@ TYPE_HINTS: list[tuple[str, tuple[str, ...]]] = [
     ("forklift_license", ("stapler", "forklift", "wozek widlowy")),
     ("lift_platform_license", ("hebebuehne", "hebebühne", "podest ruchomy")),
     ("welder_pass", ("schweisser", "schweißer", "spawacz")),
-    ("tax_certificate", ("steuerbescheinigung", "bescheinigung in steuersachen", "urzad skarbowy", "nip")),
+    (
+        "tax_certificate",
+        (
+            "steuerbescheinigung",
+            "steuerbescheid",
+            "bescheinigung in steuersachen",
+            "umsatzsteuer-identifikationsnummer",
+            "ust-id",
+            "steuer-id",
+            "identifikationsnummer aktiviert",
+            "finanzamt",
+            "urzad skarbowy",
+            "nip",
+        ),
+    ),
 ]
 
 ALLOWED_DOC_TYPE_CODES = (
@@ -44,6 +58,128 @@ ALLOWED_DOC_TYPE_CODES = (
     "other_proof",
     "other",
 )
+
+
+def _normalize_allowed_codes(codes: Iterable[str] | None) -> list[str]:
+    if not codes:
+        return list(ALLOWED_DOC_TYPE_CODES)
+    out: list[str] = []
+    for code in codes:
+        value = str(code or "").strip()
+        if value and value not in out:
+            out.append(value)
+    return out or list(ALLOWED_DOC_TYPE_CODES)
+
+
+def detect_document_type_with_llm(
+    *,
+    text: str,
+    filename: str | None = None,
+    sender_email: str | None = None,
+    sender_name: str | None = None,
+    subject_hint: str | None = None,
+    body_hint: str | None = None,
+    allowed_codes: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Classify document type and language with explicit JSON contract."""
+    blob = str(text or "").strip()
+    if not blob or not settings.openai_api_key:
+        return {
+            "document_type_code": None,
+            "language_detected": None,
+            "language_label": None,
+            "is_invoice": False,
+            "confidence": 0.0,
+            "alternatives": [],
+            "reasoning_short": "no_text_or_api_key",
+            "raw": None,
+        }
+    codes = _normalize_allowed_codes(allowed_codes)
+    prompt = (
+        "Du bist ein strenger Dokumententyp-Klassifizierer fuer eingehende E-Mail-Anhaenge. "
+        "Liefere nur ein JSON Objekt mit diesen Keys: "
+        "document_type_code, language_detected, language_label, is_invoice, confidence, alternatives, reasoning_short. "
+        "document_type_code muss exakt einer aus allowed_codes sein. "
+        "language_detected ist ISO-639-1, language_label der Klartext (z.B. Polish, German, English). "
+        "is_invoice true nur wenn es wirklich eine Rechnung/Faktura ist. "
+        "confidence als Zahl 0..1. alternatives als max 3 Codes aus allowed_codes. "
+        "reasoning_short max 1 kurzer Satz. "
+        "Wenn unklar, nimm den wahrscheinlichsten Code mit niedriger confidence."
+    )
+    payload_text = (
+        f"allowed_codes: {codes}\n"
+        f"filename: {filename or 'unknown'}\n"
+        f"sender_email: {sender_email or ''}\n"
+        f"sender_name: {sender_name or ''}\n"
+        f"subject_hint: {subject_hint or ''}\n"
+        f"body_hint: {body_hint or ''}\n"
+        f"text:\n{blob[:14000]}"
+    )
+    try:
+        resp = requests.post(
+            "https://api.openai.com/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {settings.openai_api_key}",
+                "Content-Type": "application/json",
+            },
+            json={
+                "model": settings.openai_model,
+                "temperature": 0,
+                "response_format": {"type": "json_object"},
+                "messages": [
+                    {"role": "system", "content": "Du klassifizierst Dokumenttypen praezise und knapp."},
+                    {"role": "user", "content": f"{prompt}\n\n{payload_text}"},
+                ],
+            },
+            timeout=90,
+        )
+        if resp.status_code >= 400:
+            return {
+                "document_type_code": None,
+                "language_detected": None,
+                "language_label": None,
+                "is_invoice": False,
+                "confidence": 0.0,
+                "alternatives": [],
+                "reasoning_short": f"openai_{resp.status_code}",
+                "raw": {"error": f"openai_{resp.status_code}"},
+            }
+        ai = json.loads(resp.json()["choices"][0]["message"]["content"])
+    except Exception as exc:
+        return {
+            "document_type_code": None,
+            "language_detected": None,
+            "language_label": None,
+            "is_invoice": False,
+            "confidence": 0.0,
+            "alternatives": [],
+            "reasoning_short": "llm_failed",
+            "raw": {"error": str(exc)[:200]},
+        }
+
+    doc_code = str(ai.get("document_type_code") or "").strip()
+    if doc_code not in codes:
+        doc_code = None
+    alternatives = [str(x).strip() for x in list(ai.get("alternatives") or []) if str(x).strip() in codes][:3]
+    lang_iso = str(ai.get("language_detected") or "").strip().lower() or None
+    lang_label = str(ai.get("language_label") or "").strip() or None
+    try:
+        confidence = max(0.0, min(1.0, float(ai.get("confidence") or 0.0)))
+    except Exception:
+        confidence = 0.0
+    is_invoice = bool(ai.get("is_invoice"))
+    if doc_code and "invoice" in doc_code:
+        is_invoice = True
+    return {
+        "document_type_code": doc_code,
+        "language_detected": lang_iso,
+        "language_label": lang_label,
+        "is_invoice": is_invoice,
+        "confidence": confidence,
+        "alternatives": alternatives,
+        "reasoning_short": str(ai.get("reasoning_short") or "").strip()[:240] or None,
+        "raw": ai,
+    }
 
 
 @dataclass

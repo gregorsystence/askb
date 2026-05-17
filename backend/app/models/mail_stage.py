@@ -89,7 +89,6 @@ class MailStageItem(Base, TimestampMixin, SoftDeleteMixin):
         Index("ix_mail_stage_items_processing_state", "processing_state"),
     )
 
-
 class MailStageAttachment(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "mail_stage_attachments"
 
