@@ -252,6 +252,26 @@ def _proper_case_words(value: str | None) -> str | None:
     return "".join(out)
 
 
+def _sanitize_company_candidate(value: str | None) -> str | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    text = text.replace("**", " ")
+    text = re.sub(r"[\r\n\t]+", " ", text)
+    text = re.sub(r"\s{2,}", " ", text).strip(" -:;,.")
+    if not text:
+        return None
+    low = text.lower()
+    if any(token in low for token in ("rechnungsnummer", "invoice no", "kwota", "warto", "summe", "razem", "seite ")):
+        return None
+    if re.search(r"(€|eur|pln|zł|zl)\b", low):
+        return None
+    digit_count = sum(ch.isdigit() for ch in text)
+    if digit_count > 0 and (digit_count / max(1, len(text))) > 0.25:
+        return None
+    return text[:255]
+
+
 def _normalize_invoice_prefill_strings(prefill: dict[str, Any]) -> dict[str, Any]:
     title_case_fields = {
         "sender_name",
@@ -270,6 +290,8 @@ def _normalize_invoice_prefill_strings(prefill: dict[str, Any]) -> dict[str, Any
     out = dict(prefill or {})
     for key in title_case_fields:
         out[key] = _proper_case_words(out.get(key))
+    out["sender_company"] = _sanitize_company_candidate(out.get("sender_company"))
+    out["recipient_company"] = _sanitize_company_candidate(out.get("recipient_company"))
     if out.get("sender_email"):
         out["sender_email"] = str(out["sender_email"]).strip().lower()
     return out
@@ -282,14 +304,28 @@ def _extract_contact_fields_from_text(text: str | None, fallback_email: str | No
     email_match = re.search(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", blob, flags=re.I)
     plz_city_match = re.search(r"\b(\d{4,5})\s+([A-Za-zÄÖÜäöüß\-\s]{2,})", blob)
     street_match = re.search(r"([A-Za-zÄÖÜäöüß\-\s]{3,})\s+(\d+[a-zA-Z]?)", blob)
-    company_match = re.search(r"(gmbh|ug|ag|kg|ohg|e\.k\.|service|fotografie|bau|technik)", blob, flags=re.I)
+    company_line = None
+    company_line_pattern = re.compile(
+        r"(sp\.?\s*z\.?\s*o\.?\s*o\.?|gmbh|ug|ag|kg|ohg|e\.k\.|s\.?a\.?|s\.?r\.?l\.?|services?|technik|fotografie|budownictwo|firma)",
+        flags=re.I,
+    )
+    for line in [ln.strip() for ln in re.split(r"[\r\n]+", blob) if ln.strip()]:
+        if len(line) > 140:
+            continue
+        if re.search(r"(€|eur|pln|zł|zl)\b", line, flags=re.I):
+            continue
+        if re.search(r"(rechnungsnummer|invoice|faktura|kwota|wartość|wartosc|summe|razem)", line, flags=re.I):
+            continue
+        if company_line_pattern.search(line):
+            company_line = line
+            break
     return {
         "sender_email": (email_match.group(0).strip() if email_match else fallback_email),
         "sender_street": (street_match.group(1).strip() if street_match else None),
         "sender_hausnr": (street_match.group(2).strip() if street_match else None),
         "sender_plz": (plz_city_match.group(1).strip() if plz_city_match else None),
         "sender_city": (plz_city_match.group(2).strip() if plz_city_match else None),
-        "sender_company": (blob[:255] if company_match else None),
+        "sender_company": _sanitize_company_candidate(company_line),
     }
 
 
@@ -335,7 +371,9 @@ DOC_TYPE_EXTRACTION_PROMPTS: dict[str, str] = {
         "recipient_name,recipient_firstname,recipient_company,recipient_street,recipient_hausnr,recipient_city,recipient_plz,recipient_country,"
         "invoice_nr,value_euro,value_net_euro,value_vat_euro,value_gross_euro,tax_exchange,tax_id,confidence_map,missing_required,validation_flags. "
         "Pflicht: Sprache erkennen, Rechnungsnummer und Steuernummer (NIP/USt-IdNr) priorisiert extrahieren. "
-        "WICHTIG Betraege: value_gross_euro/value_euro = finaler Rechnungs-Gesamtbetrag (Brutto/Total/Amount Due/Kwota do zaplaty), "
+        "WICHTIG Betraege: value_euro/value_gross_euro ist IMMER der EUR-Gesamtbetrag (Brutto/Total/Amount Due). "
+        "PLN-Betraege duerfen NICHT als value_euro/value_gross_euro ausgegeben werden. "
+        "Wenn EUR und PLN gleichzeitig vorhanden sind, den EUR-Betrag fuer value_euro/value_gross_euro nehmen und PLN ignorieren. "
         "value_net_euro = Netto, value_vat_euro = USt/MwSt/VAT-Betrag. "
         "Wenn brutto/netto/ust nicht eindeutig, dann die unsicheren Felder auf null setzen. "
         "tax_exchange auf true setzen, wenn keine USt ausgewiesen ist oder Reverse-Charge/Steuerschuldnerschaft beim Empfaenger gilt, sonst false. "
@@ -587,6 +625,34 @@ def _has_prefill_value(value: Any) -> bool:
     return str(value).strip() != ""
 
 
+def _currency_hint_from_context(ctx: str) -> str | None:
+    low = str(ctx or "").lower()
+    if re.search(r"(€|\beur\b)", low):
+        return "eur"
+    if re.search(r"(\bpln\b|zł|\bzl\b)", low):
+        return "pln"
+    return None
+
+
+def _currency_hint_around_amount(blob: str, start: int, end: int) -> str | None:
+    window_start = max(0, start - 12)
+    window_end = min(len(blob), end + 12)
+    window = blob[window_start:window_end].lower()
+    hits: list[tuple[int, str]] = []
+    for match in re.finditer(r"(€|\beur\b|\bpln\b|zł|\bzl\b)", window):
+        token = match.group(0)
+        absolute_start = window_start + match.start()
+        distance = min(abs(absolute_start - start), abs(absolute_start - end))
+        if token in {"€", "eur"}:
+            hits.append((distance, "eur"))
+        else:
+            hits.append((distance, "pln"))
+    if not hits:
+        return None
+    hits.sort(key=lambda row: row[0])
+    return hits[0][1]
+
+
 def _extract_best_invoice_amount(text: str | None) -> str | None:
     blob = _clean_invoice_text(text)
     if not blob:
@@ -610,26 +676,31 @@ def _extract_best_invoice_amount(text: str | None) -> str | None:
     )
     keyword_non_total = ("netto", "vat", "mwst", "tax", "podatek")
 
-    candidates: list[tuple[int, Decimal, str]] = []
+    candidates: list[tuple[int, Decimal, str, str | None]] = []
     for m in amount_pattern.finditer(blob):
         raw = m.group(1)
         dec = _parse_euro_decimal(raw)
         if dec is None:
             continue
         ctx = blob[max(0, m.start() - 40) : min(len(blob), m.end() + 40)].lower()
+        currency_hint = _currency_hint_around_amount(blob, m.start(), m.end()) or _currency_hint_from_context(ctx)
         score = 0
         if any(k in ctx for k in keyword_total):
             score += 50
         if any(k in ctx for k in keyword_non_total):
             score -= 15
+        if currency_hint == "eur":
+            score += 40
+        elif currency_hint == "pln":
+            score -= 50
         # Prefer larger amounts when context is ambiguous.
         score += int(min(dec, Decimal("1000000")) / Decimal("1000"))
-        candidates.append((score, dec, raw))
+        candidates.append((score, dec, raw, currency_hint))
 
     if not candidates:
         return None
 
-    candidates.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    candidates.sort(key=lambda row: (row[0], row[1], 1 if row[3] == "eur" else 0), reverse=True)
     best = candidates[0][1]
     return f"{best.quantize(Decimal('0.01'))}"
 
@@ -645,18 +716,21 @@ def _extract_invoice_amount_breakdown(text: str | None) -> dict[str, Any]:
         }
 
     amount_pattern = re.compile(r"(?<!\d)(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})(?!\d)")
-    rows: list[tuple[Decimal, str]] = []
+    rows: list[tuple[Decimal, str, str | None]] = []
     for m in amount_pattern.finditer(blob):
         val = _parse_euro_decimal(m.group(1))
         if val is None:
             continue
         ctx = blob[max(0, m.start() - 45) : min(len(blob), m.end() + 45)].lower()
-        rows.append((val, ctx))
+        hint = _currency_hint_around_amount(blob, m.start(), m.end()) or _currency_hint_from_context(ctx)
+        rows.append((val, ctx, hint))
 
     gross: Decimal | None = None
     net: Decimal | None = None
     vat: Decimal | None = None
-    for val, ctx in rows:
+    for val, ctx, currency_hint in rows:
+        if currency_hint == "pln":
+            continue
         if gross is None and any(k in ctx for k in ("brutto", "gesamt", "summe", "zu zahlen", "amount due", "kwota do zaplaty")):
             gross = val
         if net is None and "netto" in ctx:
@@ -680,6 +754,36 @@ def _extract_invoice_amount_breakdown(text: str | None) -> dict[str, Any]:
         "vat": f"{vat.quantize(Decimal('0.01'))}" if vat is not None else None,
         "tax_exchange": bool(tax_exchange),
     }
+
+
+def _extract_total_for_currency(text: str | None, currency: str) -> str | None:
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return None
+    cur = str(currency or "").strip().lower()
+    amount_pattern = re.compile(r"(?<!\d)(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})(?!\d)")
+    best: tuple[int, Decimal] | None = None
+    for m in amount_pattern.finditer(blob):
+        dec = _parse_euro_decimal(m.group(1))
+        if dec is None:
+            continue
+        ctx = blob[max(0, m.start() - 45) : min(len(blob), m.end() + 45)].lower()
+        hint = _currency_hint_around_amount(blob, m.start(), m.end()) or _currency_hint_from_context(ctx)
+        if cur == "eur" and hint != "eur":
+            continue
+        if cur == "pln" and hint != "pln":
+            continue
+        score = 0
+        if any(k in ctx for k in ("brutto", "gesamt", "summe", "zu zahlen", "amount due", "total due")):
+            score += 40
+        if any(k in ctx for k in ("netto", "vat", "mwst", "podatek")):
+            score -= 10
+        score += int(min(dec, Decimal("1000000")) / Decimal("1000"))
+        if best is None or (score, dec) > best:
+            best = (score, dec)
+    if best is None:
+        return None
+    return f"{best[1].quantize(Decimal('0.01'))}"
 
 
 def _field_validation_state(field: str, value: Any, source: str, confidence: float) -> str:
@@ -844,6 +948,10 @@ def build_attachment_invoice_preview(item: MailStageItem, attachment: MailStageA
         "value_gross_euro": features.get("amount_gross_hint") or features.get("amount_hint"),
         "tax_exchange": features.get("tax_exchange_hint"),
     }
+    eur_total = _extract_total_for_currency(text_for_parsing, "eur")
+    if eur_total:
+        prefill["value_euro"] = eur_total
+        prefill["value_gross_euro"] = eur_total
     prefill = _normalize_invoice_prefill_strings(prefill)
     llm_pass = features.get("llm_second_pass")
     if not isinstance(llm_pass, dict):
@@ -887,6 +995,11 @@ def build_attachment_invoice_preview(item: MailStageItem, attachment: MailStageA
             "validation_state": _field_validation_state("tax_id", tax_id_value, "llm", 0.8),
         }
     prefill = _normalize_invoice_prefill_strings(merged_prefill)
+    eur_total_after_merge = _extract_total_for_currency(text_for_parsing, "eur")
+    if eur_total_after_merge:
+        prefill["value_euro"] = eur_total_after_merge
+        if not _has_prefill_value(prefill.get("value_gross_euro")):
+            prefill["value_gross_euro"] = eur_total_after_merge
     if prefill.get("value_gross_euro") and not prefill.get("value_euro"):
         prefill["value_euro"] = prefill.get("value_gross_euro")
     vat_dec = _parse_euro_decimal(prefill.get("value_vat_euro"))
