@@ -82,6 +82,7 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "label_de": "Subunternehmerrechnung",
         "has_expiry": False,
         "is_mandatory_default": False,
+        "storage_data_table": "documents_invoices",
     },
     {
         "code": DocumentTypeCode.customer_timesheet.value,
@@ -100,6 +101,7 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "label_de": "Lieferantenrechnung",
         "has_expiry": False,
         "is_mandatory_default": False,
+        "storage_data_table": "documents_invoices",
     },
     {
         "code": DocumentTypeCode.bank_statement.value,
@@ -112,6 +114,35 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "label_de": "Mahnung",
         "has_expiry": True,
         "is_mandatory_default": False,
+        "storage_data_table": "documents_invoices",
+    },
+    {
+        "code": DocumentTypeCode.emailnewsletter.value,
+        "label_de": "Emailnewsletter",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+        "storage_data_table": "documents_email",
+    },
+    {
+        "code": DocumentTypeCode.emailcustomers.value,
+        "label_de": "Email Kunden",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+        "storage_data_table": "documents_email",
+    },
+    {
+        "code": DocumentTypeCode.emailsuppliers.value,
+        "label_de": "Email Lieferanten",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+        "storage_data_table": "documents_email",
+    },
+    {
+        "code": DocumentTypeCode.emailcontractors.value,
+        "label_de": "Email Subunternehmer",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+        "storage_data_table": "documents_email",
     },
     {
         "code": DocumentTypeCode.other_proof.value,
@@ -151,6 +182,8 @@ def seed_document_types() -> tuple[int, int]:
             entry = {
                 **seed_entry,
                 "file_format": str(seed_entry.get("file_format") or "PDF").upper(),
+                "storage_data_table": str(seed_entry.get("storage_data_table") or "documents"),
+                "storage_target_table": str(seed_entry.get("storage_data_table") or "documents"),
             }
             existing = db.execute(
                 select(DocumentType).where(DocumentType.code == entry["code"])

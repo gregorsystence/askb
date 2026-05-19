@@ -13,6 +13,33 @@ from app.models.invoice_learning_memory import InvoiceLearningMemory
 from app.schemas.invoice_policy import FinalizeContract, InvoiceInputContext, InvoiceProposalSet
 
 POLICY_VERSION = "invoice-policy-v1"
+POLICY_FIELD_STATUS_VALUES = {"provided", "derived", "allowed_empty", "missing_invalid"}
+POLICY_TRACKED_FIELDS = [
+    "sender_name",
+    "sender_firstname",
+    "sender_company",
+    "sender_street",
+    "sender_hausnr",
+    "sender_plz",
+    "sender_city",
+    "sender_country",
+    "sender_email",
+    "recipient_name",
+    "recipient_firstname",
+    "recipient_company",
+    "recipient_street",
+    "recipient_hausnr",
+    "recipient_city",
+    "recipient_plz",
+    "recipient_country",
+    "invoice_nr",
+    "invoice_date",
+    "value_euro",
+    "value_net_euro",
+    "value_vat_euro",
+    "value_gross_euro",
+    "tax_exchange",
+]
 
 _COMPANY_NOISE_TOKENS = (
     "zahlungsart",
@@ -81,6 +108,7 @@ def load_learning_proposal(
     text_original: str | None,
 ) -> dict[str, Any]:
     text_fp = _fingerprint(text_original)
+    structure_fp = _fingerprint((text_original or "")[:1200])
     stmt = (
         select(InvoiceLearningMemory)
         .where(
@@ -102,9 +130,41 @@ def load_learning_proposal(
     elif sender_email:
         stmt = stmt.where(InvoiceLearningMemory.sender_email == str(sender_email).strip().lower())
     row = db.execute(stmt).scalar_one_or_none()
-    if row is None:
+    if row is not None:
+        proposal = dict(row.accepted_fields or {})
+        proposal["_learning_memory_id"] = str(row.id)
+        proposal["_learning_source_kind"] = str(row.source_kind or "auto_finalized")
+        proposal["_learning_match_mode"] = "text_fingerprint_exact"
+        return proposal
+
+    # Drift-aware fallback: same sender + structure fingerprint, but changed text fingerprint.
+    drift_stmt = (
+        select(InvoiceLearningMemory)
+        .where(
+            InvoiceLearningMemory.deleted_at.is_(None),
+            InvoiceLearningMemory.structure_fingerprint == structure_fp,
+        )
+        .order_by(InvoiceLearningMemory.confidence_score.desc(), InvoiceLearningMemory.updated_at.desc())
+        .limit(1)
+    )
+    if sender_ref and sender_kind:
+        drift_stmt = drift_stmt.where(
+            and_(
+                InvoiceLearningMemory.sender_reference_id == sender_ref,
+                InvoiceLearningMemory.sender_type == sender_kind,
+            )
+        )
+    elif sender_email:
+        drift_stmt = drift_stmt.where(InvoiceLearningMemory.sender_email == str(sender_email).strip().lower())
+    drift_row = db.execute(drift_stmt).scalar_one_or_none()
+    if drift_row is None:
         return {}
-    return dict(row.accepted_fields or {})
+    proposal = dict(drift_row.accepted_fields or {})
+    proposal["_learning_memory_id"] = str(drift_row.id)
+    proposal["_learning_source_kind"] = str(drift_row.source_kind or "auto_finalized")
+    proposal["_learning_match_mode"] = "structure_fingerprint_drift"
+    proposal["_learning_drift_detected"] = True
+    return proposal
 
 
 def remember_policy_feedback(
@@ -147,11 +207,33 @@ def remember_policy_feedback(
         return
     row.sender_email = email
     row.source_kind = source_kind
-    row.confidence_score = int(row.confidence_score or 0) + 1
+    row.confidence_score = int(row.confidence_score or 0) + (2 if source_kind == "manual_corrected" else 1)
+    row.structure_fingerprint = _fingerprint((text_original or "")[:1200])
     if accepted_fields:
         row.accepted_fields = dict(accepted_fields)
     if corrected_fields:
         row.corrected_fields = dict(corrected_fields)
+
+
+PARTY_FIELD_NAMES = {
+    "sender_name",
+    "sender_firstname",
+    "sender_company",
+    "sender_street",
+    "sender_hausnr",
+    "sender_plz",
+    "sender_city",
+    "sender_country",
+    "sender_email",
+    "recipient_name",
+    "recipient_firstname",
+    "recipient_company",
+    "recipient_street",
+    "recipient_hausnr",
+    "recipient_plz",
+    "recipient_city",
+    "recipient_country",
+}
 
 
 def evaluate_policy(
@@ -166,8 +248,18 @@ def evaluate_policy(
     blocking_reasons: list[str] = []
     validation_flags: list[str] = []
     required_missing: list[str] = []
+    derived_fields: set[str] = set()
+    field_status: dict[str, str] = {}
+
+    db_party_fields: set[str] = set()
+    for db_source in (proposals.db_master or {}, proposals.db_history or {}):
+        for field, value in db_source.items():
+            if field in PARTY_FIELD_NAMES and str(value or "").strip() not in {"", "None"}:
+                db_party_fields.add(field)
 
     ordered_sources = [
+        ("db_master", proposals.db_master),
+        ("db_history", proposals.db_history),
         ("deterministic", proposals.deterministic),
         ("learned", proposals.learned),
         ("typed_llm", proposals.typed_llm),
@@ -175,6 +267,10 @@ def evaluate_policy(
     ]
     for source_name, fields in ordered_sources:
         for field, value in (fields or {}).items():
+            if str(field or "").startswith("_"):
+                continue
+            if field in PARTY_FIELD_NAMES and field in db_party_fields and source_name not in {"db_master", "db_history"}:
+                continue
             if field in final_fields and final_fields[field] not in (None, ""):
                 continue
             final_fields[field] = value
@@ -201,16 +297,20 @@ def evaluate_policy(
     vat = _as_decimal(final_fields.get("value_vat_euro"))
     if total is None and gross is not None:
         final_fields["value_euro"] = str(gross)
+        derived_fields.add("value_euro")
         total = gross
     if gross is None and total is not None:
         final_fields["value_gross_euro"] = str(total)
+        derived_fields.add("value_gross_euro")
 
     if _reverse_charge_hint(context.text_german or context.text_original):
         final_fields["tax_exchange"] = True
         final_fields["value_vat_euro"] = "0.00"
         final_fields["value_vat_percent"] = "0.00"
+        derived_fields.update({"tax_exchange", "value_vat_euro"})
         if _as_decimal(final_fields.get("value_net_euro")) is None and _as_decimal(final_fields.get("value_euro")) is not None:
             final_fields["value_net_euro"] = final_fields.get("value_euro")
+            derived_fields.add("value_net_euro")
         validation_flags.append("rule_reverse_charge_forced")
 
     vat = _as_decimal(final_fields.get("value_vat_euro"))
@@ -219,13 +319,65 @@ def evaluate_policy(
         final_fields["value_vat_euro"] = "0.00"
         final_fields["value_vat_percent"] = "0.00"
         final_fields["tax_exchange"] = True
+        derived_fields.update({"tax_exchange", "value_vat_euro"})
         validation_flags.append("vat_equals_total_corrected")
 
-    for required in ("invoice_nr", "value_euro", "recipient_company", "sender_company"):
-        if str(final_fields.get(required) or "").strip() == "":
-            required_missing.append(required)
+    if str(final_fields.get("invoice_nr") or "").strip() == "":
+        required_missing.append("invoice_nr")
+    if str(final_fields.get("invoice_date") or "").strip() == "":
+        required_missing.append("invoice_date")
+    if _as_decimal(final_fields.get("value_euro")) is None:
+        required_missing.append("value_euro")
+    if str(final_fields.get("recipient_company") or "").strip() == "" and str(final_fields.get("recipient_name") or "").strip() == "":
+        required_missing.append("recipient_company_or_recipient_name")
+    if str(final_fields.get("sender_company") or "").strip() == "" and str(final_fields.get("sender_name") or "").strip() == "":
+        required_missing.append("sender_company_or_sender_name")
+
+    for field in POLICY_TRACKED_FIELDS:
+        raw = final_fields.get(field)
+        has_value = False
+        if field in {"tax_exchange"}:
+            has_value = raw is not None
+        elif field.startswith("value_"):
+            has_value = _as_decimal(raw) is not None
+        else:
+            has_value = str(raw or "").strip() != ""
+        if has_value:
+            field_status[field] = "derived" if field in derived_fields else "provided"
+            continue
+        if field in {"sender_firstname", "recipient_firstname"}:
+            field_status[field] = "allowed_empty"
+            continue
+        if field == "sender_company" and str(final_fields.get("sender_name") or "").strip():
+            field_status[field] = "allowed_empty"
+            continue
+        if field == "recipient_company" and str(final_fields.get("recipient_name") or "").strip():
+            field_status[field] = "allowed_empty"
+            continue
+        if field == "recipient_name" and str(final_fields.get("recipient_company") or "").strip():
+            field_status[field] = "allowed_empty"
+            continue
+        if field == "value_vat_euro" and bool(final_fields.get("tax_exchange")):
+            final_fields["value_vat_euro"] = "0.00"
+            field_status[field] = "derived"
+            derived_fields.add(field)
+            continue
+        if field == "value_net_euro" and _as_decimal(final_fields.get("value_euro")) is not None and bool(final_fields.get("tax_exchange")):
+            final_fields["value_net_euro"] = final_fields.get("value_euro")
+            field_status[field] = "derived"
+            derived_fields.add(field)
+            continue
+        field_status[field] = "missing_invalid"
+
     if required_missing:
         blocking_reasons.append("required_fields_missing")
+    logical_complete_count = sum(1 for status in field_status.values() if status in {"provided", "derived", "allowed_empty"})
+    logical_complete_total = len(POLICY_TRACKED_FIELDS)
+    finalize_contract_complete = logical_complete_count >= logical_complete_total and not required_missing
+
+    for field, status in field_status.items():
+        if status not in POLICY_FIELD_STATUS_VALUES:
+            field_status[field] = "missing_invalid"
 
     return FinalizeContract(
         policy_version=POLICY_VERSION,
@@ -236,5 +388,9 @@ def evaluate_policy(
         blocking_reasons=blocking_reasons,
         validation_flags=sorted(set(validation_flags)),
         required_missing=sorted(set(required_missing)),
+        field_status=field_status,
+        logical_complete_count=int(logical_complete_count),
+        logical_complete_total=int(logical_complete_total),
+        finalize_contract_complete=bool(finalize_contract_complete),
     )
 

@@ -1,0 +1,156 @@
+{
+  "generated_at": "2026-05-18T10:16:23.477474+00:00",
+  "batch5_sample": {
+    "sample_size": 5,
+    "ok_all": true,
+    "items": [
+      {
+        "document_id": "5dfd5d5d-3eaa-41ff-bc0b-86dfc89dbbdb",
+        "invoice_id": "027b9886-5a23-4d44-b0a0-9cd6e318f9d4",
+        "invoice_date": "2026-05-11",
+        "file_exists": true,
+        "under_target_root": true,
+        "original_filename_set": true,
+        "new_filename_set": true,
+        "sharepoint_copy_status": "pending",
+        "sharepoint_copy_attempts": 0
+      },
+      {
+        "document_id": "8375051e-8970-477b-8e2e-311fc20e2f56",
+        "invoice_id": "bd6bb75b-7424-44df-a1fe-3db227b70dbe",
+        "invoice_date": "2026-05-11",
+        "file_exists": true,
+        "under_target_root": true,
+        "original_filename_set": true,
+        "new_filename_set": true,
+        "sharepoint_copy_status": "pending",
+        "sharepoint_copy_attempts": 0
+      },
+      {
+        "document_id": "1b2b2b0b-1a00-4712-8921-6c1b71239e00",
+        "invoice_id": "1082e17f-3356-4fc9-baa2-d1912112311a",
+        "invoice_date": "2026-04-17",
+        "file_exists": true,
+        "under_target_root": true,
+        "original_filename_set": true,
+        "new_filename_set": true,
+        "sharepoint_copy_status": "pending",
+        "sharepoint_copy_attempts": 0
+      },
+      {
+        "document_id": "2e772c45-7575-41c4-a0ec-f7c6fb1521e6",
+        "invoice_id": "db40f358-dabf-4c73-af81-21ef419da0b1",
+        "invoice_date": "2026-04-30",
+        "file_exists": true,
+        "under_target_root": true,
+        "original_filename_set": true,
+        "new_filename_set": true,
+        "sharepoint_copy_status": "pending",
+        "sharepoint_copy_attempts": 0
+      },
+      {
+        "document_id": "27691d8a-7866-4582-85f1-b7622818d5fa",
+        "invoice_id": "580c34cf-d97f-4699-9718-27eeb7073e08",
+        "invoice_date": "2026-05-08",
+        "file_exists": true,
+        "under_target_root": true,
+        "original_filename_set": true,
+        "new_filename_set": true,
+        "sharepoint_copy_status": "pending",
+        "sharepoint_copy_attempts": 0
+      }
+    ]
+  },
+  "batch5_run": {
+    "generated_at": "2026-05-18T10:16:22.686182+00:00",
+    "selected_count": 5,
+    "selected_ids": [
+      "60072b3a-c17c-48b4-9897-227ebd083ddd",
+      "034da250-37bd-485c-af5e-a60999103a35",
+      "6194dc91-4d12-4d9a-9126-81520efdabc6",
+      "e535ceca-ba2a-4dab-98dd-fbd157bb90e9",
+      "951482da-e0a0-44b6-b97a-34a4d103c2e7"
+    ],
+    "batch_result": {
+      "total_requested": 5,
+      "total_processed": 0,
+      "total_failed": 5,
+      "remaining": 14,
+      "chunks": [
+        {
+          "batch_index": 1,
+          "requested": 5,
+          "processed": 0,
+          "failed": 5,
+          "failed_item_ids": [
+            "60072b3a-c17c-48b4-9897-227ebd083ddd",
+            "034da250-37bd-485c-af5e-a60999103a35",
+            "6194dc91-4d12-4d9a-9126-81520efdabc6",
+            "e535ceca-ba2a-4dab-98dd-fbd157bb90e9",
+            "951482da-e0a0-44b6-b97a-34a4d103c2e7"
+          ],
+          "failed_reasons": {
+            "60072b3a-c17c-48b4-9897-227ebd083ddd": "Can't operate on closed transaction inside context manager.  Please complete the context manager before emitting further commands.",
+            "034da250-37bd-485c-af5e-a60999103a35": "Can't operate on closed transaction inside context manager.  Please complete the context manager before emitting further commands.",
+            "6194dc91-4d12-4d9a-9126-81520efdabc6": "Can't operate on closed transaction inside context manager.  Please complete the context manager before emitting further commands.",
+            "e535ceca-ba2a-4dab-98dd-fbd157bb90e9": "Can't operate on closed transaction inside context manager.  Please complete the context manager before emitting further commands.",
+            "951482da-e0a0-44b6-b97a-34a4d103c2e7": "Can't operate on closed transaction inside context manager.  Please complete the context manager before emitting further commands."
+          }
+        }
+      ]
+    },
+    "batch_error": null,
+    "selected_items": [
+      {
+        "item_id": "60072b3a-c17c-48b4-9897-227ebd083ddd",
+        "subject": "FV/2026/06",
+        "matching_status": "matched",
+        "processing_state": "committed"
+      },
+      {
+        "item_id": "034da250-37bd-485c-af5e-a60999103a35",
+        "subject": "Słobodzian",
+        "matching_status": "matched",
+        "processing_state": "committed"
+      },
+      {
+        "item_id": "6194dc91-4d12-4d9a-9126-81520efdabc6",
+        "subject": "Zahlungserinnerung !!!           Industrie u. Revisions-Service  Ronny Peitzsch - Ihre Rechnung RE20264-01 vom 17.04.2026",
+        "matching_status": "matched",
+        "processing_state": "committed"
+      },
+      {
+        "item_id": "e535ceca-ba2a-4dab-98dd-fbd157bb90e9",
+        "subject": "Rechnung 14 und 15",
+        "matching_status": "matched",
+        "processing_state": "committed"
+      },
+      {
+        "item_id": "951482da-e0a0-44b6-b97a-34a4d103c2e7",
+        "subject": "Re: Rechnung 14 und 15",
+        "matching_status": "matched",
+        "processing_state": "committed"
+      }
+    ],
+    "failed_reasons": {
+      "60072b3a-c17c-48b4-9897-227ebd083ddd": "Can't operate on closed transaction inside context manager.  Please complete the context manager before emitting further commands.",
+      "034da250-37bd-485c-af5e-a60999103a35": "Can't operate on closed transaction inside context manager.  Please complete the context manager before emitting further commands.",
+      "6194dc91-4d12-4d9a-9126-81520efdabc6": "Can't operate on closed transaction inside context manager.  Please complete the context manager before emitting further commands.",
+      "e535ceca-ba2a-4dab-98dd-fbd157bb90e9": "Can't operate on closed transaction inside context manager.  Please complete the context manager before emitting further commands.",
+      "951482da-e0a0-44b6-b97a-34a4d103c2e7": "Can't operate on closed transaction inside context manager.  Please complete the context manager before emitting further commands."
+    },
+    "ok": false
+  },
+  "sharepoint_observability": {
+    "counts": {
+      "pending": 6,
+      "failed": 0,
+      "done": 0
+    },
+    "retry_due": 6
+  },
+  "stage_exclusion": {
+    "committed_rows_in_stage_table": 14
+  },
+  "acceptance_gate": false
+}

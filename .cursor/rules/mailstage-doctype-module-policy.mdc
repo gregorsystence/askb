@@ -1,0 +1,50 @@
+---
+description: Doc-type modular Bool/Heuristik policy for Mail-Stage
+alwaysApply: true
+---
+
+# Doc-Type Module Policy (mailstage-master-konsolidiert)
+
+This project enforces a strict modular architecture for document-type
+classification and field extraction.
+
+## SHALL
+
+- SHALL: Every document type has its own deterministic Boolean/heuristic
+  module under `backend/app/services/matchers/`. Current modules:
+  - `email_bool.py`              (mail-level classification + entity matching)
+  - `invoice_bool.py`            (invoices, supplier_invoice, subcontractor_invoice)
+  - `subscheine_bool.py`         (passes, certificates: A1, Stapler, Hebebuehne, Schweisserpass, Versicherung, Steuerbescheinigung)
+  - `timesheet_bool.py`          (timesheets / Stundenzettel)
+  - `generic_doc_bool.py`        (default fallback)
+- SHALL: Modules expose `evaluate(input_context: InputContext) -> Decision`
+  from `app.services.matchers.types`.
+- SHALL: Routing for attachment field extraction happens through
+  `app.services.matchers.route.evaluate_for_doctype`.
+- SHALL: Mail-level classification/identity runs through
+  `app.services.matchers.email_bool.evaluate_mail` (or its exported helpers).
+- SHALL: LLM is invoked only as a fallback inside a module when a Boolean
+  knot falls below the confidence threshold; the LLM proposal MUST be
+  revalidated by the same Bool chain before becoming final.
+- SHALL: Each `Decision` carries `nodes`, `accepted_fields`, `rejected_fields`,
+  `rejection_reasons`, `blocking_reasons`, `required_missing`, plus
+  `llm_used` / `llm_revalidated` flags.
+- SHALL: OCR/Vision fallback is owned by `app.services.ocr_fallback` and is
+  invoked only when both `text_original` and `text_german` are empty.
+
+## SHALL NOT
+
+- SHALL NOT: Implement document-type-specific heuristics inside
+  `backend/app/services/email_stage.py`. Use a matcher module.
+- SHALL NOT: Persist LLM output directly to attachment/invoice records
+  without going through the matcher Decision contract.
+- SHALL NOT: Re-introduce ad-hoc OCR/Vision invocations outside
+  `app.services.ocr_fallback` and `app.services.text_extraction`.
+
+## Implementation guardrails
+
+- Tests/smoke for each matcher live under `backend/scripts/` or
+  `backend/tests/` and verify both negative and positive cases per node.
+- Adding a new doc-type code REQUIRES adding a matcher module (or
+  routing it to `generic_doc_bool.py` explicitly) plus a
+  `document_types.storage_data_table` mapping.

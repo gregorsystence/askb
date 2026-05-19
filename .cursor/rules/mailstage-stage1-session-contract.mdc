@@ -1,0 +1,76 @@
+---
+description: Enforce Stage-1 invariants for Mail-Stage (mailstage-master-konsolidiert)
+alwaysApply: true
+---
+
+# Mail-Stage Stage-1 Contract (Do Not Break)
+
+This project enforces a strict Source-of-Truth contract for Stage-1.
+Violating any SHALL / SHALL NOT below is treated as a regression.
+
+## Persistence SoT (SHALL)
+
+- SHALL: Stage runtime persistence equals `mail_stage_items` / `mail_stage_attachments`
+  for in-flight work until user commit.
+- SHALL: After successful user commit, stage runtime rows are hard deleted
+  (`mail_stage_items`, `mail_stage_attachments`, stage-linked `mail_storage*`).
+- SHALL: Mails without attachments still run classification/matching and remain
+  committable from the active run session.
+- SHALL: Stage attachment file reads are local-first; on local miss the
+  recovery fallback runs without ever blocking file routes.
+- SHALL: Storage routing is decided only via `document_types.storage_data_table`
+  (legacy fallback `storage_target_table` allowed during migration only).
+- SHALL: Invoice persistence routes through `documents_invoices` and does not
+  require a `documents` row.
+
+## Stage-1 UI list (SHALL)
+
+- SHALL: The Stage-1 classification table is fed **only** from the active run
+  live-log (`GET /mail-stage/runs/{run_id}/live-log`) during a scan session.
+- SHALL: Page reload starts with an **empty** Stage-1 table until the user
+  starts a new run (no staging-DB bootstrap on mount).
+- SHALL: Rows appear mail-by-mail as the scan progresses (live-log polling).
+- SHALL: Commit/patch/expand use `stage_item_id` from the live row; optional
+  single-item hydration is allowed (`GET /mail-stage/items/{id}/...`).
+- SHALL: Optional reconnect fallback: `GET /mail-stage/items?run_id={run_id}`
+  only when live-log is empty but the run is still active/paused/done in-session.
+
+## Forbidden UI list behavior (SHALL NOT)
+
+- SHALL NOT: call `GET /mail-stage/items` without `run_id` to bootstrap the
+  Stage-1 table on page mount or on a background polling interval.
+- SHALL NOT: persist `runId` in the frontend (no `localStorage` keys such as
+  `mailstage.lastRunId`) for list membership.
+- SHALL NOT: treat all unstaged `mail_stage_items` rows as the default visible
+  Stage-1 table on reload.
+
+## Backend list endpoint (SHALL NOT for global membership)
+
+- SHALL NOT: filter global Stage-1 membership by `processing_state`,
+  `matching_status`, `include_processed`, or `ready_only`.
+- SHALL NOT: hard-delete stage items inside the ingest path. Ingest is purely
+  additive; visibility is removed only through commit hard-delete.
+- SHALL NOT: write shadow legacy states (`skipped_already_processed`).
+- SHALL NOT: serve `404` on list routes due to attachment file errors; file-level
+  404 stays scoped to the attachment file route.
+
+## UI rules
+
+- "All" and "Ready" toggles are presentation-only on the **run-live row set**.
+- `matching_status` and similar controls are client-side filters only.
+- `runId` is session-only for the active scan progress + live list.
+
+## Implementation guardrails
+
+- Normalize legacy states at read time; never write them in ingestion/commit flows.
+- Starting a full run SHALL default to non-destructive behavior
+  (`reset_stage = false`) unless explicitly requested.
+- Text-first/OCR-only-when-no-text invariant must be preserved on rescan.
+
+## PR / change checklist for Mail-Stage work
+
+- Verify: reload → empty Stage-1 table (no unscoped `GET /mail-stage/items`).
+- Verify: scan → list grows mail-by-mail from live-log.
+- Verify: commit removes stage runtime rows for committed items.
+- Verify: no `RUN_ID_STORAGE_KEY` (or equivalent) is reintroduced in the frontend.
+- Reject changes that reintroduce staging-DB list bootstrap on mount.

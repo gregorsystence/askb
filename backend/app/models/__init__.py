@@ -8,6 +8,7 @@ from app.models.customer_contact import CustomerContact
 from app.models.customer_timesheet_entry import CustomerTimesheetEntry
 from app.models.document import Document, DocumentType
 from app.models.document_invoice import DocumentInvoice
+from app.models.document_value_buzzword import DocumentValueBuzzword
 from app.models.documents_email import (
     DocumentsEmail,
     DocumentsEmailAttachment,
@@ -42,6 +43,7 @@ __all__ = [
     "CustomerTimesheetEntry",
     "Document",
     "DocumentInvoice",
+    "DocumentValueBuzzword",
     "DocumentType",
     "DocumentsEmail",
     "DocumentsEmailAttachment",

@@ -71,6 +71,10 @@ class DocumentTypeCode(str, enum.Enum):
     supplier_invoice = "supplier_invoice"
     bank_statement = "bank_statement"
     mahnung = "mahnung"
+    emailnewsletter = "emailnewsletter"
+    emailcustomers = "emailcustomers"
+    emailsuppliers = "emailsuppliers"
+    emailcontractors = "emailcontractors"
     other_proof = "other_proof"
     other = "other"
 

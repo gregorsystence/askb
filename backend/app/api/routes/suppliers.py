@@ -6,7 +6,7 @@ import unicodedata
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -43,7 +43,12 @@ def list_suppliers(
     stmt = select(Supplier).where(Supplier.deleted_at.is_(None))
     if q and q.strip():
         needle = f"%{q.strip()}%"
-        stmt = stmt.where(Supplier.name.ilike(needle))
+        stmt = stmt.where(
+            or_(
+                Supplier.name.ilike(needle),
+                Supplier.company.ilike(needle),
+            )
+        )
     if sort == "name_desc":
         stmt = stmt.order_by(Supplier.name_normalized.desc())
     elif sort == "created_desc":
@@ -69,10 +74,13 @@ def create_supplier(
     row = Supplier(
         name=name[:255],
         name_normalized=normalized[:255],
+        company=_trim_or_none(payload.company),
         first_name=_trim_or_none(payload.first_name),
         category=_trim_or_none(payload.category),
         email=_trim_or_none(payload.email),
         phone=_trim_or_none(payload.phone),
+        mobile_phone=_trim_or_none(payload.mobile_phone),
+        fax_number=_trim_or_none(payload.fax_number),
         street=_trim_or_none(payload.street),
         house_number=_trim_or_none(payload.house_number),
         postal_code=_trim_or_none(payload.postal_code),
@@ -108,12 +116,18 @@ def update_supplier(
         row.name_normalized = _normalize_name(name)[:255]
     if "category" in data:
         row.category = _trim_or_none(data["category"])
+    if "company" in data:
+        row.company = _trim_or_none(data["company"])
     if "first_name" in data:
         row.first_name = _trim_or_none(data["first_name"])
     if "email" in data:
         row.email = _trim_or_none(data["email"])
     if "phone" in data:
         row.phone = _trim_or_none(data["phone"])
+    if "mobile_phone" in data:
+        row.mobile_phone = _trim_or_none(data["mobile_phone"])
+    if "fax_number" in data:
+        row.fax_number = _trim_or_none(data["fax_number"])
     if "street" in data:
         row.street = _trim_or_none(data["street"])
     if "house_number" in data:

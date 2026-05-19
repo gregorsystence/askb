@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useNavigate } from 'react-router-dom'
 import { z } from 'zod'
 import { Button } from '../components/ui/Button'
 import { HexagonBackground } from '../components/ui/HexagonBackground'
@@ -16,10 +16,9 @@ const loginSchema = z.object({
 export function LoginPage() {
   const { login } = useAuth()
   const navigate = useNavigate()
-  const location = useLocation()
-  const redirectTo = location.state?.from && location.state.from !== '/login'
-    ? location.state.from
-    : '/dashboard'
+  // Mailstage master contract: login success always routes to /dashboard,
+  // ignoring any prior location.state.from to avoid landing in a stale view.
+  const redirectTo = '/dashboard'
 
   const [submitError, setSubmitError] = useState(null)
 

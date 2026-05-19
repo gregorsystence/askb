@@ -23,3 +23,7 @@ alwaysApply: true
 7. Before finishing, verify all changed files are inside the approved scope.
 8. For ASKB specifically: never modify `Subunternehmer` and `Dokumente` pages unless the user explicitly requested those pages.
 9. Keep cross-linking minimal: prefer area-local implementations over shared cross-area dependencies.
+10. Runtime safety on shared server:
+   - ASKB frontend dev port is fixed to `5195`.
+   - Do not run broad process kill commands (`pkill -f vite`, `pkill -f uvicorn`) that can impact other repositories.
+   - Restart only explicitly targeted ASKB services/processes and verify Mentioscale reachability is unchanged.

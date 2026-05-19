@@ -18,11 +18,12 @@ from app.api.deps import get_current_user
 from app.core.config import get_settings
 from app.core.db import SessionLocal, get_db
 from app.models.document import Document
-from app.models.mail_stage import MailStageAttachment, MailStageItem
+from app.models.mail_stage import MailStageAttachment, MailStageItem, MailStageRun
 from app.models.user import User
 from app.schemas.email_stage import (
     EmailStageAttachmentAnalyzeRequest,
     EmailStageAttachmentAnalyzeResponse,
+    EmailStageAttachmentPatchRequest,
     EmailStageBatchConfirmRequest,
     EmailStageBatchConfirmResponse,
     EmailStageBatchCommitRequest,
@@ -66,6 +67,8 @@ from app.schemas.email_stage import (
     MailArchiveListResponse,
     MailArchiveItemRead,
     EmailStageLiveReadTestResponse,
+    EmailStageManualMergeRequest,
+    EmailStageManualMergeResponse,
 )
 from app.services.email_stage import (
     analyze_stage_attachment,
@@ -94,6 +97,8 @@ from app.services.email_stage import (
     list_stage_action_events,
     list_stage_attachments,
     list_stage_items,
+    ensure_mail_stage_attachments_schema,
+    ensure_stage_attachment_file_available,
     list_mail_archive,
     list_mailbox_folders,
     list_mailbox_messages,
@@ -108,6 +113,8 @@ from app.services.email_stage import (
     upsert_invoice_for_stage_attachment,
     update_run_status,
     update_stage_item,
+    update_stage_attachment,
+    merge_invoice_documents_manual,
     get_timesheet_domain_concept,
 )
 from app.services.graph_mail import GraphMailError
@@ -136,6 +143,7 @@ INVOICE_PREFILL_FIELDS = [
     "recipient_plz",
     "recipient_country",
     "invoice_nr",
+    "invoice_date",
     "value_euro",
     "value_net_euro",
     "value_vat_euro",
@@ -180,6 +188,27 @@ def _resolve_local_file_by_hash(db: Session, *, file_hash: str | None) -> tuple[
     return None, fallback_doc_id
 
 
+def _derive_analysis_status(
+    *,
+    ocr_status: str | None,
+    features: dict,
+    flags: list[str],
+) -> str:
+    contract = features.get("pipeline_state", {}).get("contract") if isinstance(features.get("pipeline_state"), dict) else {}
+    if isinstance(contract, dict):
+        status = str(contract.get("analysis_status") or "").strip()
+        if status in {"ready", "pending", "processing", "error"}:
+            return status
+    if any(str(f).startswith("analyze_failed:") for f in flags):
+        return "error"
+    normalized = str(ocr_status or "queued")
+    if normalized == "done":
+        return "ready"
+    if normalized == "processing":
+        return "processing"
+    return "pending"
+
+
 def _run_stage_background(run_id: UUID, top: int) -> None:
     db = SessionLocal()
     try:
@@ -202,15 +231,31 @@ def _enrich_stage_background(mailbox: str) -> None:
     db = SessionLocal()
     try:
         idle_rounds = 0
+        stale_rounds = 0
+        last_remaining: int | None = None
+        started_monotonic = time.monotonic()
         while True:
             stats = process_pending_attachment_enrichment(db, mailbox=mailbox, limit=100)
             remaining = int(stats.get("remaining") or 0)
+            processed_now = int(stats.get("processed") or 0)
+            failed_now = int(stats.get("failed") or 0)
             running = bool(list_running_runs(db, mailbox=mailbox))
             if remaining == 0 and not running:
                 idle_rounds += 1
             else:
                 idle_rounds = 0
+            # Guard against endless background loops when no active run exists
+            # and pending rows are not making progress.
+            if not running and remaining > 0 and processed_now == 0 and failed_now == 0 and last_remaining == remaining:
+                stale_rounds += 1
+            else:
+                stale_rounds = 0
+            last_remaining = remaining
             if idle_rounds >= 2:
+                break
+            # Keep enrichment independent from UI interactions; only stop stale loops
+            # after a generous timeout window to avoid early unfinished runs.
+            if stale_rounds >= 8 and (time.monotonic() - started_monotonic) > 120:
                 break
             time.sleep(1.5)
     finally:
@@ -430,10 +475,8 @@ def list_items(
     q: str | None = None,
     classification_type: str | None = None,
     entity_kind: str | None = None,
-    matching_status: str | None = None,
     source_folder_id: str | None = None,
     run_id: UUID | None = None,
-    include_processed: bool = False,
     limit: int = 200,
     offset: int = 0,
     db: Session = Depends(get_db),
@@ -444,10 +487,8 @@ def list_items(
         q=q,
         classification_type=classification_type,
         entity_kind=entity_kind,
-        matching_status=matching_status,
         source_folder_id=source_folder_id,
         run_id=run_id,
-        include_processed=include_processed,
         limit=limit,
         offset=offset,
     )
@@ -574,6 +615,53 @@ def patch_item(
     return EmailStageItemRead.model_validate(row)
 
 
+@router.patch("/attachments/{attachment_id}", response_model=EmailStageAttachmentRead, summary="Patch staged attachment flags")
+def patch_attachment(
+    attachment_id: UUID,
+    payload: EmailStageAttachmentPatchRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageAttachmentRead:
+    try:
+        row = update_stage_attachment(
+            db,
+            attachment_id=attachment_id,
+            patch=payload.model_dump(exclude_unset=True),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return EmailStageAttachmentRead.model_validate(row)
+
+
+@router.get(
+    "/items/{item_id}/classification-bundle",
+    summary="Classification DTO bundle (email + documents + invoices + certificates)",
+)
+def classification_bundle(
+    item_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    """Returns the split DTO bundle for a single MailStageItem.
+
+    See ``mailstage-master-konsolidiert`` Sprint 3 (DTO split). The endpoint
+    is additive; existing routes remain unchanged.
+    """
+    from app.services.email_stage_dto_adapter import build_classification_bundle
+
+    item = db.execute(
+        select(MailStageItem).where(
+            MailStageItem.id == item_id,
+            MailStageItem.deleted_at.is_(None),
+        )
+    ).scalar_one_or_none()
+    if not item:
+        raise HTTPException(status_code=404, detail="Stage item not found")
+    attachments = list_stage_attachments(db, item_id=item_id)
+    bundle = build_classification_bundle(db, item=item, attachments=attachments)
+    return bundle.model_dump(mode="json")
+
+
 @router.get("/items/{item_id}/attachments", response_model=list[EmailStageAttachmentRead], summary="List staged attachments")
 def list_attachments(
     item_id: UUID,
@@ -604,8 +692,10 @@ def list_attachments(
         payload["resolved_document_id"] = payload.get("existing_document_id") or hash_doc_id
         payload["existing_document_file_available"] = False
         payload["analysis_flags"] = flags
-        payload["analysis_status"] = "error" if any(str(f).startswith("analyze_failed:") for f in flags) else (
-            "ready" if r.ocr_status == "done" else ("processing" if r.ocr_status == "processing" else "pending")
+        payload["analysis_status"] = _derive_analysis_status(
+            ocr_status=r.ocr_status,
+            features=features,
+            flags=flags,
         )
         payload["analysis_error"] = next(
             (str(f).split(":", 1)[1] for f in flags if str(f).startswith("analyze_failed:")),
@@ -613,7 +703,15 @@ def list_attachments(
         )
         payload["dedupe_scope"] = (features.get("dedupe_scope") if isinstance(features.get("dedupe_scope"), str) else None)
         payload["hash_seen_before_count"] = int(features.get("hash_seen_before_count") or 0)
-        invoice_preview = build_attachment_invoice_preview(item, r, allow_llm_fallback=False)
+        cached_invoice = dict(features.get("invoice_preview_cached") or {})
+        cached_document = dict(features.get("document_preview_cached") or {})
+        invoice_preview = cached_invoice
+        document_preview = cached_document
+        # Avoid expensive full preview recomputation for pending rows on every polling cycle.
+        if r.ocr_status == "done" and not invoice_preview:
+            invoice_preview = build_attachment_invoice_preview(item, r, allow_llm_fallback=False)
+        if r.ocr_status == "done" and not document_preview:
+            document_preview = build_attachment_document_preview(item, r)
         payload["invoice_prefill"] = invoice_preview.get("prefill")
         payload["invoice_field_meta"] = invoice_preview.get("field_meta") or {}
         payload["invoice_fillable_fields"] = invoice_preview.get("fillable_fields") or []
@@ -627,7 +725,11 @@ def list_attachments(
         )
         payload["required_missing"] = list(invoice_preview.get("required_missing") or [])
         payload["validation_flags"] = list(invoice_preview.get("validation_flags") or [])
-        document_preview = build_attachment_document_preview(item, r)
+        finalize_contract = dict(invoice_preview.get("finalize_contract") or {})
+        payload["finalize_contract"] = finalize_contract
+        payload["finalize_contract_complete"] = bool(finalize_contract.get("finalize_contract_complete"))
+        payload["logical_complete_count"] = int(finalize_contract.get("logical_complete_count") or 0)
+        payload["logical_complete_total"] = int(finalize_contract.get("logical_complete_total") or 0)
         payload["document_prefill"] = document_preview.get("prefill")
         payload["document_fillable_fields"] = document_preview.get("fillable_fields") or []
         payload["document_fillable_count"] = int(document_preview.get("fillable_count") or 0)
@@ -662,6 +764,7 @@ def list_attachments(
                         "recipient_plz": inv.recipient_plz,
                         "recipient_country": inv.recipient_country,
                         "invoice_nr": inv.invoice_nr,
+                        "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
                         "value_euro": float(inv.value_euro) if inv.value_euro is not None else None,
                         "value_net_euro": float(inv.value_net_euro) if inv.value_net_euro is not None else None,
                         "value_vat_euro": float(inv.value_vat_euro) if inv.value_vat_euro is not None else None,
@@ -757,6 +860,9 @@ def confirm_item(
     except ValueError as exc:
         code = str(exc)
         detail: dict[str, str | list[str]] = {"code": code}
+        if code == "confirm_path_disabled_use_commit_batch":
+            detail["message"] = "Bestätigen ist deaktiviert. Nutze den expliziten Batch-Commit."
+            raise HTTPException(status_code=409, detail=detail) from exc
         if code.startswith("classification_required_fields_missing:"):
             missing = [x for x in code.split(":", 1)[1].split(",") if x]
             detail["message"] = "Pflichtfelder fehlen fuer die Klassifizierung."
@@ -806,14 +912,23 @@ def confirm_batch(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> EmailStageBatchConfirmResponse:
-    out = batch_confirm_stage_items(
-        db,
-        item_ids=payload.item_ids,
-        batch_size=payload.batch_size,
-        only_ready=payload.only_ready,
-        min_matching_score=payload.min_matching_score,
-        allow_manual_without_ocr=payload.allow_manual_without_ocr,
-    )
+    try:
+        out = batch_confirm_stage_items(
+            db,
+            item_ids=payload.item_ids,
+            batch_size=payload.batch_size,
+            only_ready=payload.only_ready,
+            min_matching_score=payload.min_matching_score,
+            allow_manual_without_ocr=payload.allow_manual_without_ocr,
+        )
+    except ValueError as exc:
+        code = str(exc)
+        if code == "confirm_path_disabled_use_commit_batch":
+            raise HTTPException(
+                status_code=409,
+                detail={"code": code, "message": "Bestätigen ist deaktiviert. Nutze den expliziten Batch-Commit."},
+            ) from exc
+        raise HTTPException(status_code=400, detail=code) from exc
     return EmailStageBatchConfirmResponse(ok=True, **out)
 
 
@@ -827,9 +942,22 @@ def commit_batch(
         db,
         item_ids=payload.item_ids,
         batch_size=payload.batch_size,
-        only_ready=payload.only_ready,
     )
     return EmailStageBatchCommitResponse(ok=True, **out)
+
+
+@router.post("/invoices/merge", response_model=EmailStageManualMergeResponse, summary="Manually merge committed invoice PDFs")
+def manual_merge_invoices(
+    payload: EmailStageManualMergeRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageManualMergeResponse:
+    out = merge_invoice_documents_manual(
+        db,
+        document_ids=payload.document_ids,
+        primary_document_id=payload.primary_document_id,
+    )
+    return EmailStageManualMergeResponse(ok=True, **out)
 
 
 @router.post("/attachments/enrich", summary="Run pending OCR/feature enrichment")
@@ -855,6 +983,8 @@ def analyze_attachment(
             force=payload.force,
         )
     except ValueError as exc:
+        if str(exc) == "analysis_lock_busy":
+            raise HTTPException(status_code=409, detail="analysis_lock_busy") from exc
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return EmailStageAttachmentAnalyzeResponse(**out)
 
@@ -865,12 +995,17 @@ def run_reclassification(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> EmailStageBulkReclassificationResponse:
-    out = run_bulk_reclassification(
-        db,
-        limit=payload.limit,
-        only_staged=payload.only_staged,
-        full_scan=payload.full_scan,
-    )
+    try:
+        out = run_bulk_reclassification(
+            db,
+            limit=payload.limit,
+            only_staged=payload.only_staged,
+            full_scan=payload.full_scan,
+        )
+    except ValueError as exc:
+        if str(exc) == "analysis_lock_busy":
+            raise HTTPException(status_code=409, detail="analysis_lock_busy") from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     return EmailStageBulkReclassificationResponse(**out)
 
 
@@ -969,38 +1104,28 @@ def attachment_file(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> FileResponse:
-    row = db.execute(
-        select(MailStageAttachment).where(
-            MailStageAttachment.id == attachment_id,
-            MailStageAttachment.deleted_at.is_(None),
-        )
-    ).scalar_one_or_none()
+    ensure_mail_stage_attachments_schema(db)
+    row = ensure_stage_attachment_file_available(db, attachment_id=attachment_id)
     if not row:
         raise HTTPException(status_code=404, detail="Attachment not found")
     file_path = Path(row.storage_path)
     if not file_path.exists():
         hash_file_path, hash_doc_id = _resolve_local_file_by_hash(db, file_hash=row.file_hash)
-        if hash_file_path is not None:
+        if hash_file_path is not None and hash_file_path.exists():
             file_path = hash_file_path
-            if hash_doc_id and row.existing_document_id != hash_doc_id:
+            row.storage_path = str(hash_file_path)
+            if hash_doc_id:
                 row.existing_document_id = hash_doc_id
                 row.is_duplicate = True
-                db.commit()
+            db.commit()
         else:
-            existing_doc_id = str(row.existing_document_id or "").strip()
-            if existing_doc_id:
-                try:
-                    doc = db.get(Document, UUID(existing_doc_id))
-                    if doc and doc.deleted_at is None and doc.file_path and Path(doc.file_path).exists():
-                        file_path = Path(doc.file_path)
-                    else:
-                        raise HTTPException(status_code=404, detail="Attachment file missing on storage")
-                except HTTPException:
-                    raise
-                except Exception:
-                    raise HTTPException(status_code=404, detail="Attachment file missing on storage")
-            else:
-                raise HTTPException(status_code=404, detail="Attachment file missing on storage")
+            raise HTTPException(
+                status_code=404,
+                detail={
+                    "code": "stage_attachment_file_missing",
+                    "message": "Attachment file not available locally and could not be restored.",
+                },
+            )
     media_type = row.mime_type or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
     return FileResponse(path=file_path, media_type=media_type, filename=row.attachment_name)
 

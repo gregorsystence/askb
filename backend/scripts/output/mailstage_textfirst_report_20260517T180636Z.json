@@ -1,0 +1,165 @@
+{
+  "generated_at": "2026-05-17T18:06:36.116243+00:00",
+  "mailbox": "kai@askb.eu",
+  "top": 50,
+  "source_folder_id": null,
+  "items": 10,
+  "attachments": 13,
+  "pdf_attachments": 12,
+  "pdf_with_textlayer": 10,
+  "pdf_with_textlayer_percent": 83.33,
+  "ocr_needed_count": 2,
+  "ocr_needed_percent": 15.38,
+  "vision_candidate_count": 0,
+  "vision_candidate_percent": 0.0,
+  "hash_cache_hits_count": 0,
+  "hash_cache_hits_percent": 0.0,
+  "kpis": {
+    "ready_rate_percent": 10.0,
+    "logical_23_23_count": 0,
+    "logical_23_23_rate_percent": 0.0,
+    "match_precision_percent": 50.0,
+    "rework_rate_percent": 50.0,
+    "race_incidents": 0
+  },
+  "cache_source_breakdown": {
+    "attachment_done": 11,
+    "none": 2
+  },
+  "top_blockers": {
+    "missing_storage_files": 0,
+    "pdf_without_textlayer": 2
+  },
+  "sample_rows": [
+    {
+      "attachment_id": "34b23ecd-032b-42de-9165-bcf947c58048",
+      "item_id": "ddf7d78e-0569-411d-b6a6-c3c85dae8761",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LQAAA=",
+      "name": "faktura-15-2026.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 1797,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "2dea6f28-79d8-48f2-9534-a8ce95be6dfe",
+      "item_id": "a4e6585e-2fb7-46e3-a49a-37b55d74da52",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LRAAA=",
+      "name": "Faktura 1-05-2026.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 1443,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "53ce2c2c-57f0-461d-834d-263c8b1ef28e",
+      "item_id": "6de8f9de-75bd-4186-a477-2d600ca3b155",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFMW1vEAAA=",
+      "name": "SKMBT_C22426050809560.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 0,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "86c7f4a4-e221-4f47-a4bc-7c9dc5979914",
+      "item_id": "6de8f9de-75bd-4186-a477-2d600ca3b155",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFMW1vEAAA=",
+      "name": "2026_04_07.pdf",
+      "cache_source": "none",
+      "pypdf_text_len": 0,
+      "ocr_needed": true,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "213bd49d-ce1d-4c66-9663-50cf2c911f88",
+      "item_id": "dba5b0f1-bff3-489d-9f0f-48739fcba4c2",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LSAAA=",
+      "name": "Faktura 2-05-2026.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 1456,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "bfd9ff3d-0e34-4869-b79f-7b166bfd8ff5",
+      "item_id": "88147345-4150-4c43-8ed9-3873bd33c8c3",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LNAAA=",
+      "name": "FS 1_05_2026 (8).pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 1833,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "604de99e-4b1a-4260-af39-79fde71186a8",
+      "item_id": "86c89ea5-53ec-43e0-93ec-610d0f41a59c",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgPAAA=",
+      "name": "faktura-rechnung-fv-2026-07.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 1922,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "2313946f-691f-4eb9-a10d-596a98b289fc",
+      "item_id": "86c89ea5-53ec-43e0-93ec-610d0f41a59c",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgPAAA=",
+      "name": "6131123999-20260514-5466CC000004-ED.xml",
+      "cache_source": "none",
+      "pypdf_text_len": 0,
+      "ocr_needed": true,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "fc435c96-5fdc-48e0-b62d-f77983dd3e36",
+      "item_id": "f754316b-6e9f-464a-85b8-d31e3534027b",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgDAAA=",
+      "name": "Faktura 01.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 2259,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "1fe1b270-50d4-40f5-91cd-d5a05f83601b",
+      "item_id": "f754316b-6e9f-464a-85b8-d31e3534027b",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgDAAA=",
+      "name": "Faktura 02.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 2285,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "014ebb9a-ad68-4257-9a92-6d3afc47e275",
+      "item_id": "eafab323-88c9-4402-82ed-addc9f5b9c84",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgMAAA=",
+      "name": "Beleg_2025-10-11_170718 Ronny.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 1113,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "6d10625f-7a26-496e-a84c-5a9df952699e",
+      "item_id": "5fcb01dc-fbc2-453c-8039-9d26e8d0d529",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgWAAA=",
+      "name": "Faktura 71-2026-ATA - ASKB.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 1359,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "9a42f931-0870-429c-9f5b-004e51febb93",
+      "item_id": "2ec46ce4-008c-46b9-9048-073d0d2ef929",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgNAAA=",
+      "name": "Beleg_2025-10-11_170718 Ronny.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 1107,
+      "ocr_needed": false,
+      "vision_candidate": false
+    }
+  ]
+}

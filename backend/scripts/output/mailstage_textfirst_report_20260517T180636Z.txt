@@ -1,0 +1,11 @@
+Mail-Stage Text-First Report
+generated_at: 2026-05-17T18:06:36.116243+00:00
+mailbox: kai@askb.eu | top: 50 | source_folder_id: None
+items: 10 | attachments: 13
+pdf_with_textlayer: 10 / 12 (83.33%)
+ocr_needed: 2 (15.38%)
+vision_candidates: 0 (0.0%)
+hash_cache_hits: 0 (0.0%)
+kpis: {"ready_rate_percent": 10.0, "logical_23_23_count": 0, "logical_23_23_rate_percent": 0.0, "match_precision_percent": 50.0, "rework_rate_percent": 50.0, "race_incidents": 0}
+cache_source_breakdown: {"attachment_done": 11, "none": 2}
+top_blockers: {"missing_storage_files": 0, "pdf_without_textlayer": 2}

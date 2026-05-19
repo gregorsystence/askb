@@ -1,6 +1,8 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { authApi, contractorsApi, customersApi, documentsApi, emailStageApi, mandantsApi, suppliersApi } from '../lib/api'
+import { useBatchStatus } from '../app/BatchStatusContext'
+import { ClassificationWorkspace } from './email_import/ClassificationWorkspace'
 
 const ENTITY_OPTIONS = [
   { value: 'unknown', label: 'Unbekannt' },
@@ -66,6 +68,22 @@ function isInvoiceClassification(classification, targetTable) {
   if (target === 'documents_invoices') return true
   const key = String(classification || '').trim().toLowerCase()
   return key.includes('invoice') || key.includes('eingangsrechnung')
+}
+
+function attachmentClassificationType(attachment, row) {
+  return (
+    attachment?.extracted_classification
+    || attachment?.classification_hint
+    || row?.classification_type
+    || ''
+  )
+}
+
+function isInvoiceAttachmentContext(row, attachment) {
+  return isInvoiceClassification(
+    attachmentClassificationType(attachment, row),
+    row?.classification_target_table,
+  )
 }
 
 function subcontractorCompleteness(contractor) {
@@ -165,12 +183,56 @@ function phaseProgressPercent(phase) {
   return Math.max(0, Math.min(100, Math.round((processed / total) * 100)))
 }
 
-function liveCheckStatusClass(status) {
-  if (status === 'done') return 'text-success'
-  if (status === 'running') return 'text-warning'
-  if (status === 'failed') return 'text-danger'
-  if (status === 'skipped') return 'text-text-muted'
-  return 'text-text-muted'
+// User-edit fields that must always win over poll snapshots. If the user
+// changed any of these via a select, the local value is the source of truth
+// until the backend live-log explicitly confirms the same value.
+const USER_EDIT_FIELDS = [
+  'classification_type',
+  'entity_kind',
+  'prematch_entity_id',
+  'prematch_label',
+  'matching_status',
+]
+
+function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
+  const stageItemId = String(liveItem?.stage_item_id || '').trim()
+  if (!stageItemId) return null
+  const sender = String(liveItem?.sender || '').trim()
+  const senderEmail = String(liveItem?.sender_email || hydrated?.sender_email || '').trim()
+  const senderName = String(liveItem?.sender_name || hydrated?.sender_name || sender || '').trim()
+  const row = {
+    id: stageItemId,
+    message_id: liveItem.message_id,
+    subject: liveItem.subject || hydrated.subject || '',
+    sender_email: senderEmail || sender,
+    sender_name: senderName,
+    body_preview: liveItem.body_preview || hydrated.body_preview || '',
+    received_at: liveItem.received_at || hydrated.received_at,
+    classification_type: liveItem.classification_type || hydrated.classification_type || 'other',
+    classification_label_de: liveItem.classification_label_de || hydrated.classification_label_de,
+    classification_target_table: liveItem.classification_target_table || hydrated.classification_target_table,
+    entity_kind: liveItem.entity_kind || hydrated.entity_kind || 'unknown',
+    prematch_label: liveItem.prematch_label || hydrated.prematch_label,
+    prematch_entity_id: liveItem.prematch_entity_id || hydrated.prematch_entity_id,
+    matching_status: liveItem.matching_status || hydrated.matching_status || 'needs_review',
+    matching_quality: liveItem.matching_quality || hydrated.matching_quality,
+    processing_state: liveItem.processing_state || hydrated.processing_state || 'staged',
+    attachment_count: Number(liveItem.attachment_count ?? hydrated.attachment_count ?? 0),
+    has_attachments: Boolean(liveItem.has_attachments ?? hydrated.has_attachments),
+    ocr_ready: Boolean(liveItem.ocr_ready ?? hydrated.ocr_ready),
+    is_ready_for_stage_list: Boolean(liveItem.is_ready_for_stage_list ?? hydrated.is_ready_for_stage_list),
+    source_folder_id: liveItem.source_folder_id || hydrated.source_folder_id,
+    source_folder_name: liveItem.source_folder_name || hydrated.source_folder_name,
+    source_folder_path: liveItem.source_folder_path || hydrated.source_folder_path,
+  }
+  if (userEdit && userEdit.fields) {
+    for (const key of USER_EDIT_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(userEdit.fields, key)) {
+        row[key] = userEdit.fields[key]
+      }
+    }
+  }
+  return row
 }
 
 function invoiceFieldStatusClass(state) {
@@ -195,11 +257,85 @@ const STRICT_FINALIZE_FIELDS = [
   'recipient_city',
   'recipient_country',
   'invoice_nr',
+  'invoice_date',
+  'tax_id',
   'value_euro',
   'value_net_euro',
   'value_gross_euro',
   'tax_exchange',
 ]
+
+const INVOICE_FIELD_LABELS = {
+  sender_type: 'Absender-Typ',
+  sender_reference_id: 'Absender-Referenz',
+  invoice_type: 'Rechnungstyp',
+  paid_status: 'Zahlstatus',
+  classification_status: 'Klassifizierungsstatus',
+  invoice_nr: 'Rechnungsnummer',
+  invoice_date: 'Rechnungsdatum',
+  tax_id: 'Steuernummer',
+  value_euro: 'Betrag EUR',
+  value_net_euro: 'Netto EUR',
+  value_vat_euro: 'USt EUR',
+  value_gross_euro: 'Brutto EUR',
+  tax_exchange: 'Steuerschuldnerschaft',
+  sender_name: 'Absender Nachname',
+  sender_firstname: 'Absender Vorname',
+  sender_company: 'Absender Firma',
+  sender_street: 'Absender Strasse',
+  sender_hausnr: 'Absender Hausnr.',
+  sender_plz: 'Absender PLZ',
+  sender_city: 'Absender Ort',
+  sender_country: 'Absender Land',
+  sender_email: 'Absender E-Mail',
+  recipient_name: 'Empfänger Nachname',
+  recipient_firstname: 'Empfänger Vorname',
+  recipient_company: 'Empfänger Firma',
+  recipient_street: 'Empfänger Strasse',
+  recipient_hausnr: 'Empfänger Hausnr.',
+  recipient_plz: 'Empfänger PLZ',
+  recipient_city: 'Empfänger Ort',
+  recipient_country: 'Empfänger Land',
+}
+
+const CREATE_ENTITY_FIELD_LABELS = {
+  contractor_first_name: 'Vorname',
+  contractor_name: 'Nachname',
+  sendercompany: 'Firma',
+  senderstreet: 'Strasse',
+  senderhausnr: 'Hausnummer',
+  senderplz: 'PLZ',
+  sendercity: 'Ort',
+  sendercountry: 'Land',
+  senderemail: 'E-Mail',
+  customer_id: 'Kunde-ID',
+  first_name: 'Kontakt Vorname',
+  last_name: 'Kontakt Nachname',
+}
+// Stage-1 UI list contract (Run-Live only):
+//   The classification table is fed exclusively from the active run live-log
+//   (mail-by-mail during scan). Reload starts with an empty list until a new
+//   run is started. Staging DB rows are never bootstrapped into the table on
+//   mount. Optional run_id reconnect is allowed only when live-log is empty.
+
+function orderedCreateEntityFields(action, values) {
+  const order = action === 'create_kundenkontakt'
+    ? ['customer_id', 'first_name', 'last_name', 'senderemail']
+    : [
+      'contractor_first_name',
+      'contractor_name',
+      'sendercompany',
+      'senderstreet',
+      'senderhausnr',
+      'senderplz',
+      'sendercity',
+      'sendercountry',
+      'senderemail',
+    ]
+  return order
+    .filter((key) => Object.prototype.hasOwnProperty.call(values || {}, key))
+    .map((key) => ({ key, label: CREATE_ENTITY_FIELD_LABELS[key] || key }))
+}
 
 export function EmailImportWizardPage() {
   const qc = useQueryClient()
@@ -208,9 +344,8 @@ export function EmailImportWizardPage() {
   const [entityKind, setEntityKind] = useState('')
   const [matchingStatus, setMatchingStatus] = useState('')
   const [sourceFolderId, setSourceFolderId] = useState('')
-  const [runFilter, setRunFilter] = useState('')
-  const [includeProcessed, setIncludeProcessed] = useState(false)
-  const [runSessionActive, setRunSessionActive] = useState(false)
+  const [stageViewMode, setStageViewMode] = useState('all')
+  const { open: batchStatusOpen, setSummary: setBatchStatusSummary } = useBatchStatus()
   const [notice, setNoticeState] = useState('')
   const setNotice = useCallback((message) => {
     const line = String(message || '').trim()
@@ -225,19 +360,34 @@ export function EmailImportWizardPage() {
   const [commitResult, setCommitResult] = useState(null)
   const [expandedId, setExpandedId] = useState(null)
   const [selectedIds, setSelectedIds] = useState(() => new Set())
-  const [confirmOnlyReady, setConfirmOnlyReady] = useState(true)
-  const [confirmMinScore, setConfirmMinScore] = useState('0.85')
-  const [allowManualWithoutOcr, setAllowManualWithoutOcr] = useState(false)
   const [selectedAttachment, setSelectedAttachment] = useState(null)
   const [activeAnalyzeAttachmentId, setActiveAnalyzeAttachmentId] = useState(null)
   const [createEntityForm, setCreateEntityForm] = useState(null)
   const [invoiceForm, setInvoiceForm] = useState(null)
   const [documentForm, setDocumentForm] = useState(null)
   const [confirmErrorById, setConfirmErrorById] = useState({})
+  const [hydratedById, setHydratedById] = useState({})
+  // Local user edits per stage item — these always win over Live-Log polls so
+  // the table never snaps a manual select back to a stale poll snapshot.
+  // Shape: { [stageItemId]: { fields: { classification_type?, entity_kind?, ... } } }
+  const [userEditsById, setUserEditsById] = useState({})
+  const [dismissedStageIds, setDismissedStageIds] = useState(() => new Set())
+  // runId is session-only for the active scan progress + live list.
   const [runId, setRunId] = useState(null)
-  const autoAnalyzedIdsRef = useRef(new Set())
-  const effectiveRunFilter = runId || runFilter
-  const stageRunId = runId
+  useEffect(() => {
+    // One-time legacy cleanup of stale runId persistence from older builds.
+    try {
+      window.localStorage.removeItem('mailstage.lastRunId')
+    } catch {
+      // ignore storage access issues
+    }
+  }, [])
+
+  const invalidateRunLiveQueries = useCallback(() => {
+    if (!runId) return
+    qc.invalidateQueries({ queryKey: ['email-stage-run-live-log', runId] })
+    qc.invalidateQueries({ queryKey: ['email-stage-run-reconnect', runId] })
+  }, [qc, runId])
 
   const contractorsQuery = useQuery({
     queryKey: ['contractors-for-email-prematch'],
@@ -275,10 +425,20 @@ export function EmailImportWizardPage() {
   })
 
   const startRunMutation = useMutation({
-    mutationFn: () => emailStageApi.startRun({ mode: 'full', top: 50, reset_stage: true }),
+    // Outage hardening: do not wipe staged rows by default when starting runs.
+    mutationFn: () => emailStageApi.startRun({ mode: 'full', top: 50, reset_stage: false }),
+    onMutate: () => {
+      setSelectedIds(new Set())
+      setExpandedId(null)
+      setSelectedAttachment(null)
+      setConfirmErrorById({})
+      setDismissedStageIds(new Set())
+      setHydratedById({})
+      setUserEditsById({})
+      setStageViewMode('all')
+    },
     onSuccess: (data) => {
       setRunId(data.id)
-      setRunSessionActive(true)
       setNotice(`Full-Scan gestartet: Run ${data.id}`)
     },
     onError: async (err) => {
@@ -289,7 +449,6 @@ export function EmailImportWizardPage() {
           const active = await emailStageApi.activeRun()
           if (active?.id) {
             setRunId(active.id)
-            setRunSessionActive(true)
             setNotice(`Aktiver Run übernommen: ${active.id}`)
           }
         } catch {
@@ -308,28 +467,16 @@ export function EmailImportWizardPage() {
       return status === 'running' ? 2500 : false
     },
   })
-  useEffect(() => {
-    let cancelled = false
-    ;(async () => {
-      if (runId) return
-      try {
-        const active = await emailStageApi.activeRun()
-        if (cancelled) return
-        if (active?.id && active?.status === 'running') {
-          setRunId(active.id)
-          setRunSessionActive(true)
-        }
-      } catch {}
-    })()
-    return () => {
-      cancelled = true
-    }
-  }, [runId])
+  // Keep polling bounded to active run processing only.
   const runProgressQuery = useQuery({
     queryKey: ['email-stage-run-progress', runId],
     queryFn: () => emailStageApi.getRunProgress(runId),
     enabled: Boolean(runId),
-    refetchInterval: runQuery.data?.status === 'running' ? 2500 : false,
+    refetchInterval: () => {
+      const status = String(runQuery.data?.status || '')
+      if (status === 'running') return 2500
+      return false
+    },
   })
   const runLiveLogQuery = useQuery({
     queryKey: ['email-stage-run-live-log', runId],
@@ -337,6 +484,28 @@ export function EmailImportWizardPage() {
     enabled: Boolean(runId),
     refetchInterval: runQuery.data?.status === 'running' ? 1500 : 4000,
   })
+
+  const reconnectListQuery = useQuery({
+    queryKey: ['email-stage-run-reconnect', runId],
+    queryFn: () => emailStageApi.listItems({ run_id: runId, limit: 300, offset: 0 }),
+    enabled: Boolean(runId)
+      && (runLiveLogQuery.data?.items?.length || 0) === 0
+      && ['running', 'paused', 'done'].includes(String(runQuery.data?.status || '')),
+  })
+
+  const hydrationQuery = useQuery({
+    queryKey: ['email-stage-item-hydration', expandedId],
+    queryFn: async () => {
+      const bundle = await emailStageApi.getClassificationBundle(expandedId)
+      return bundle?.email || bundle?.stage_item || bundle
+    },
+    enabled: Boolean(expandedId),
+  })
+
+  useEffect(() => {
+    if (!expandedId || !hydrationQuery.data) return
+    setHydratedById((prev) => ({ ...prev, [expandedId]: hydrationQuery.data }))
+  }, [expandedId, hydrationQuery.data])
 
   const pauseRunMutation = useMutation({
     mutationFn: () => emailStageApi.pauseRun(runId),
@@ -402,27 +571,7 @@ export function EmailImportWizardPage() {
     queryFn: emailStageApi.timesheetDomainConcept,
   })
 
-  const listQuery = useQuery({
-    queryKey: ['email-stage-items', runSessionActive, q, classificationType, entityKind, matchingStatus, sourceFolderId, stageRunId, includeProcessed],
-    queryFn: () => {
-      if (!runSessionActive || !stageRunId) {
-        return Promise.resolve({ total: 0, items: [] })
-      }
-      return emailStageApi.listItems({
-        q: q || undefined,
-        classification_type: classificationType || undefined,
-        entity_kind: entityKind || undefined,
-        matching_status: matchingStatus || undefined,
-        source_folder_id: sourceFolderId || undefined,
-        run_id: stageRunId || undefined,
-        include_processed: includeProcessed || undefined,
-        limit: 300,
-        offset: 0,
-      })
-    },
-    refetchInterval: runQuery.data?.status === 'running' ? 4000 : false,
-  })
-
+  // Stage-1 table: run-live only (never bootstrap staging DB on mount).
   const attachmentsQuery = useQuery({
     queryKey: ['email-stage-attachments', expandedId],
     queryFn: () => emailStageApi.listAttachments(expandedId),
@@ -432,23 +581,60 @@ export function EmailImportWizardPage() {
     refetchInterval: runQuery.data?.status === 'running' ? 3500 : false,
     onSuccess: (rows) => {
       if (!expandedId || !rows?.length) return
-      setSelectedAttachment((prev) => (prev?.id === rows[0].id ? prev : rows[0]))
+      setSelectedAttachment((prev) => {
+        if (prev?.id && rows.some((entry) => entry.id === prev.id)) return prev
+        return rows[0]
+      })
     },
   })
 
   const archiveQuery = useQuery({
-    queryKey: ['email-stage-archive', effectiveRunFilter],
-    queryFn: () =>
-      emailStageApi.listArchive({
-        run_id: effectiveRunFilter || undefined,
-        limit: 100,
-      }),
+    queryKey: ['email-stage-archive'],
+    queryFn: () => emailStageApi.listArchive({ limit: 100 }),
   })
 
   const patchMutation = useMutation({
     mutationFn: ({ id, payload }) => emailStageApi.patchItem(id, payload),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['email-stage-items'] })
+    onMutate: ({ id, payload }) => {
+      // Optimistic: lock the user-chosen values into local state so the next
+      // Live-Log poll cannot snap them back to a stale snapshot.
+      const idKey = String(id)
+      const patchFields = {}
+      for (const key of USER_EDIT_FIELDS) {
+        if (Object.prototype.hasOwnProperty.call(payload || {}, key)) {
+          patchFields[key] = payload[key]
+        }
+      }
+      if (Object.keys(patchFields).length === 0) return
+      setUserEditsById((prev) => {
+        const previousFields = prev[idKey]?.fields || {}
+        return {
+          ...prev,
+          [idKey]: { fields: { ...previousFields, ...patchFields } },
+        }
+      })
+    },
+    onSuccess: (data, variables) => {
+      // Reconcile local edits with the server response so future polls do not
+      // overwrite the confirmed user selection. We do NOT blindly invalidate
+      // the run-live query — that would refetch a stale in-memory snapshot
+      // and undo the user's edit on screen until the server worker syncs.
+      const idKey = String(variables?.id || data?.id || '')
+      if (idKey) {
+        setUserEditsById((prev) => {
+          const previousFields = prev[idKey]?.fields || {}
+          const merged = { ...previousFields }
+          for (const key of USER_EDIT_FIELDS) {
+            if (data && Object.prototype.hasOwnProperty.call(data, key)) {
+              merged[key] = data[key]
+            }
+          }
+          return { ...prev, [idKey]: { fields: merged } }
+        })
+      }
+      if (expandedId) {
+        qc.invalidateQueries({ queryKey: ['email-stage-item-hydration', expandedId] })
+      }
     },
     onError: (err) =>
       setNotice(`Update Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
@@ -469,7 +655,7 @@ export function EmailImportWizardPage() {
   const applyActionMutation = useMutation({
     mutationFn: ({ id, action_type, payload }) => emailStageApi.applyAction(id, { action_type, payload }),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['email-stage-items'] })
+      invalidateRunLiveQueries()
       qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
       qc.invalidateQueries({ queryKey: ['email-stage-research', expandedId] })
       qc.invalidateQueries({ queryKey: ['email-stage-action-events', expandedId] })
@@ -478,70 +664,12 @@ export function EmailImportWizardPage() {
     onError: (err) => setNotice(`Übernahme Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
 
-  const confirmMutation = useMutation({
-    mutationFn: ({ id, payload }) => emailStageApi.confirmItem(id, payload),
-    onSuccess: (_, vars) => {
-      if (vars?.id) {
-        setConfirmErrorById((prev) => {
-          const next = { ...prev }
-          delete next[vars.id]
-          return next
-        })
-      }
-      qc.invalidateQueries({ queryKey: ['email-stage-items'] })
-      qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
-      qc.invalidateQueries({ queryKey: ['email-stage-action-events', expandedId] })
-      setNotice('Eintrag bestätigt.')
-    },
-    onError: (err, vars) => {
-      const detail = formatApiDetail(err?.response?.data?.detail || err?.message || 'unbekannt')
-      if (vars?.id) {
-        setConfirmErrorById((prev) => ({ ...prev, [vars.id]: detail }))
-      }
-      setNotice(`Bestätigung blockiert: ${detail}`)
-    },
-  })
-
-  const batchConfirmMutation = useMutation({
-    mutationFn: (payload) => emailStageApi.confirmBatch(payload),
-    onSuccess: (data) => {
-      const failedMap = {}
-      ;(data?.chunks || []).forEach((chunk) => {
-        Object.entries(chunk?.failed_reasons || {}).forEach(([itemId, reason]) => {
-          failedMap[itemId] = formatApiDetail(reason)
-        })
-      })
-      setConfirmErrorById((prev) => {
-        const next = { ...prev }
-        selectedIds.forEach((id) => {
-          const key = String(id)
-          if (!failedMap[key]) delete next[key]
-        })
-        Object.entries(failedMap).forEach(([itemId, reason]) => {
-          next[itemId] = reason
-        })
-        return next
-      })
-      const reasonLines = (data?.chunks || [])
-        .flatMap((chunk) => Object.entries(chunk?.failed_reasons || {}))
-        .slice(0, 3)
-        .map(([itemId, reason]) => `${itemId}: ${reason}`)
-      setNotice(
-        `Batch-Bestätigung: ${data.total_processed}/${data.total_requested} bestätigt, ${data.total_failed} Fehler, ${data.total_skipped} übersprungen${reasonLines.length ? ` | ${reasonLines.join(' ; ')}` : ''}`,
-      )
-      qc.invalidateQueries({ queryKey: ['email-stage-items'] })
-      qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
-      qc.invalidateQueries({ queryKey: ['email-stage-kpis'] })
-      setSelectedIds(new Set())
-    },
-    onError: (err) => setNotice(`Batch-Bestätigung Fehler: ${formatApiDetail(err?.response?.data?.detail || err?.message || 'unbekannt')}`),
-  })
 
   const enrichMutation = useMutation({
     mutationFn: () => emailStageApi.enrichAttachments({ limit: 500 }),
     onSuccess: (data) => {
       setNotice(`Enrichment fertig: ${data.processed} verarbeitet, ${data.failed} Fehler, ${data.remaining} offen`)
-      qc.invalidateQueries({ queryKey: ['email-stage-items'] })
+      invalidateRunLiveQueries()
       qc.invalidateQueries({ queryKey: ['email-stage-kpis'] })
     },
     onError: (err) => setNotice(`Enrichment Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
@@ -566,7 +694,7 @@ export function EmailImportWizardPage() {
         .join(' | ')
       setNotice(`Analyse aktualisiert: ${detail}`)
       qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
-      qc.invalidateQueries({ queryKey: ['email-stage-items'] })
+      invalidateRunLiveQueries()
       qc.invalidateQueries({ queryKey: ['email-stage-research', expandedId] })
     },
     onError: (err) => {
@@ -581,7 +709,7 @@ export function EmailImportWizardPage() {
     mutationFn: () => emailStageApi.runReclassification({ limit: 300, only_staged: true }),
     onSuccess: (data) => {
       setNotice(`Bulk-Reklassifizierung: ${data.processed} verarbeitet, ${data.failed} Fehler, ${data.remaining} offen`)
-      qc.invalidateQueries({ queryKey: ['email-stage-items'] })
+      invalidateRunLiveQueries()
       qc.invalidateQueries({ queryKey: ['email-stage-attachments'] })
       qc.invalidateQueries({ queryKey: ['email-stage-kpis'] })
     },
@@ -594,7 +722,7 @@ export function EmailImportWizardPage() {
       setNotice(
         `Soft-Reset: ${data.reset_items} Items zurückgesetzt, ${data.requeued_attachments} OCR requeued, ${data.broken_attachments} broken`,
       )
-      qc.invalidateQueries({ queryKey: ['email-stage-items'] })
+      invalidateRunLiveQueries()
       qc.invalidateQueries({ queryKey: ['email-stage-attachments'] })
       qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
       qc.invalidateQueries({ queryKey: ['email-stage-tracking'] })
@@ -608,7 +736,7 @@ export function EmailImportWizardPage() {
       setNotice(
         `Repair: ${data.repaired}/${data.checked} Einträge repariert, ${data.failed_items} Item-Fehler, ${data.failed_attachment_downloads} Attachment-Download-Fehler`,
       )
-      qc.invalidateQueries({ queryKey: ['email-stage-items'] })
+      invalidateRunLiveQueries()
       qc.invalidateQueries({ queryKey: ['email-stage-attachments'] })
       qc.invalidateQueries({ queryKey: ['email-stage-reconciliation'] })
     },
@@ -617,14 +745,44 @@ export function EmailImportWizardPage() {
 
   const batchCommitMutation = useMutation({
     mutationFn: (payload) => emailStageApi.commitBatch(payload),
-    onSuccess: (data) => {
+    onSuccess: (data, variables) => {
       setCommitResult(data)
       setNotice(`Batch-Commit (strikt): ${data.total_processed}/${data.total_requested} verarbeitet, ${data.total_failed} Fehler`)
-      qc.invalidateQueries({ queryKey: ['email-stage-items'] })
+      const requested = (variables?.item_ids || []).map(String)
+      const failed = new Set(
+        (data?.chunks || []).flatMap((chunk) => chunk?.failed_item_ids || []).map(String),
+      )
+      const succeededIds = requested.filter((id) => !failed.has(id))
+      if (succeededIds.length) {
+        setDismissedStageIds((prev) => {
+          const next = new Set(prev)
+          for (const id of succeededIds) next.add(id)
+          return next
+        })
+        setSelectedIds((prev) => {
+          const next = new Set(prev)
+          for (const id of succeededIds) next.delete(id)
+          return next
+        })
+        setUserEditsById((prev) => {
+          if (!Object.keys(prev).length) return prev
+          const next = { ...prev }
+          for (const id of succeededIds) delete next[id]
+          return next
+        })
+      }
+      invalidateRunLiveQueries()
       qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
       qc.invalidateQueries({ queryKey: ['email-stage-kpis'] })
     },
-    onError: (err) => setNotice(`Batch-Commit Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
+    onError: (err) => {
+      const detail = err?.response?.data?.detail || err?.message || 'unbekannt'
+      setNotice(`Batch-Commit Fehler: ${detail} | Liste wird neu geladen (Server kann bereits verarbeitet haben).`)
+      invalidateRunLiveQueries()
+      qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
+      qc.invalidateQueries({ queryKey: ['email-stage-kpis'] })
+      qc.invalidateQueries({ queryKey: ['email-stage-tracking'] })
+    },
   })
 
   const upsertAttachmentInvoiceMutation = useMutation({
@@ -646,25 +804,41 @@ export function EmailImportWizardPage() {
       setNotice(`Rechnungsformular Fehler: ${detail || err?.message || 'unbekannt'}`)
     },
   })
+  const patchAttachmentMutation = useMutation({
+    mutationFn: ({ attachmentId, payload }) => emailStageApi.patchAttachment(attachmentId, payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
+      invalidateRunLiveQueries()
+      if (expandedId) {
+        qc.invalidateQueries({ queryKey: ['email-stage-item-hydration', expandedId] })
+      }
+    },
+    onError: (err) => {
+      setNotice(`Attachment-Update Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
+    },
+  })
 
   const blobQuery = useQuery({
     queryKey: ['mail-stage-attachment-blob', selectedAttachment?.id],
     enabled: Boolean(selectedAttachment?.id),
-    queryFn: async () => {
+    queryFn: async ({ queryKey }) => {
+      const attachmentId = queryKey?.[1]
+      if (!attachmentId) return null
       try {
-        const { blob } = await emailStageApi.attachmentFileBlob(selectedAttachment.id)
+        const { blob } = await emailStageApi.attachmentFileBlob(attachmentId)
         return URL.createObjectURL(blob)
       } catch (err) {
         if (err?.response?.status === 401) {
           await authApi.refresh()
-          const { blob } = await emailStageApi.attachmentFileBlob(selectedAttachment.id)
+          const { blob } = await emailStageApi.attachmentFileBlob(attachmentId)
           return URL.createObjectURL(blob)
         }
         throw err
       }
     },
-    staleTime: 10 * 60 * 1000,
-    gcTime: 20 * 60 * 1000,
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: 'always',
     retry: (failureCount, err) => {
       if (err?.response?.status === 401) return false
       return failureCount < 2
@@ -705,7 +879,78 @@ export function EmailImportWizardPage() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [selectedAttachment])
 
-  const items = runSessionActive && stageRunId ? listQuery.data?.items || [] : []
+  const runLiveLogData = runLiveLogQuery.data
+  const items = useMemo(() => {
+    if (!runId) return []
+    const liveMapped = (runLiveLogData?.items || [])
+      .map((live) => {
+        const idKey = String(live.stage_item_id || '').trim()
+        return mapLiveItemToStageRow(
+          live,
+          hydratedById[idKey] || {},
+          idKey ? userEditsById[idKey] : null,
+        )
+      })
+      .filter(Boolean)
+    const reconnectRows = (reconnectListQuery.data?.items || []).map((row) => {
+      const idKey = String(row.id || '').trim()
+      const userEdit = idKey ? userEditsById[idKey] : null
+      if (!userEdit?.fields) return row
+      const merged = { ...row }
+      for (const key of USER_EDIT_FIELDS) {
+        if (Object.prototype.hasOwnProperty.call(userEdit.fields, key)) {
+          merged[key] = userEdit.fields[key]
+        }
+      }
+      return merged
+    })
+    const sourceRows = liveMapped.length ? liveMapped : reconnectRows
+    return sourceRows.filter((row) => !dismissedStageIds.has(String(row.id)))
+  }, [
+    runId,
+    runLiveLogData,
+    reconnectListQuery.data?.items,
+    hydratedById,
+    userEditsById,
+    dismissedStageIds,
+  ])
+
+  const stageAllRows = useMemo(() => {
+    if (!items.length) return []
+    let rows = items
+    if (q.trim()) {
+      const needle = q.trim().toLowerCase()
+      rows = rows.filter((row) =>
+        [row.subject, row.sender_name, row.sender_email, row.body_preview, row.prematch_label, row.source_folder_name]
+          .some((val) => String(val || '').toLowerCase().includes(needle)),
+      )
+    }
+    if (classificationType) {
+      rows = rows.filter((row) => String(row.classification_type || '') === classificationType)
+    }
+    if (entityKind) {
+      rows = rows.filter((row) => String(row.entity_kind || '') === entityKind)
+    }
+    if (sourceFolderId) {
+      rows = rows.filter((row) => String(row.source_folder_id || '') === sourceFolderId)
+    }
+    return rows
+  }, [items, q, classificationType, entityKind, sourceFolderId])
+  // Client-side optical filters on the run-live list only.
+  const stageRows = useMemo(() => {
+    if (!stageAllRows.length) return []
+    let rows = stageAllRows
+    if (stageViewMode === 'ready') {
+      rows = rows.filter(
+        (row) => Boolean(row.is_ready_for_stage_list) && String(row.processing_state || '') !== 'committed',
+      )
+    }
+    if (matchingStatus) {
+      rows = rows.filter((row) => String(row.matching_status || '') === matchingStatus)
+    }
+    return rows
+  }, [stageAllRows, stageViewMode, matchingStatus])
+  const hasClientSideNarrowing = stageViewMode === 'ready' || Boolean(matchingStatus)
   const documentTypes = documentTypesQuery.data || []
   const classificationOptions = useMemo(() => {
     const byValue = new Map()
@@ -756,7 +1001,10 @@ export function EmailImportWizardPage() {
   const kpis = kpiQuery.data
   const tracking = trackingQuery.data
   const timesheetConcept = timesheetConceptQuery.data
-  const visibleIds = useMemo(() => items.map((row) => row.id), [items])
+  const visibleIds = useMemo(
+    () => stageRows.map((row) => row.id),
+    [stageRows],
+  )
   const selectedCount = useMemo(
     () => visibleIds.filter((id) => selectedIds.has(id)).length,
     [visibleIds, selectedIds],
@@ -767,6 +1015,21 @@ export function EmailImportWizardPage() {
   const matchingPct = phaseProgressPercent(runProgress?.phases?.matching)
   const persistPct = phaseProgressPercent(runProgress?.phases?.persist)
   const liveItems = runLiveLog?.items || []
+  const attachmentCounts = runProgress?.attachment_counts || {}
+  const ocrQueued = Number(attachmentCounts?.queued || 0)
+  const ocrProcessing = Number(attachmentCounts?.processing || 0)
+  const ocrDone = Number(attachmentCounts?.done || 0)
+  const ocrFailed = Number(attachmentCounts?.failed || 0)
+  const ocrTotal = ocrQueued + ocrProcessing + ocrDone + ocrFailed
+  const ocrQueuePct = ocrTotal > 0 ? Math.round(((ocrDone + ocrFailed) / ocrTotal) * 100) : 0
+  const currentProcessingMessageId = String(runLiveLog?.currently_processing_message_id || '')
+  const currentProcessingMessageIdShort = currentProcessingMessageId
+    ? clip(currentProcessingMessageId, 25)
+    : ''
+  const currentProcessingItem = useMemo(() => {
+    if (!currentProcessingMessageId) return null
+    return items.find((row) => String(row.message_id || '') === currentProcessingMessageId) || null
+  }, [items, currentProcessingMessageId])
   const liveMailByMessageId = useMemo(() => {
     const map = new Map()
     for (const mail of liveItems) {
@@ -775,68 +1038,45 @@ export function EmailImportWizardPage() {
     return map
   }, [liveItems])
 
-  const confirmPayload = useMemo(() => {
-    const parsed = Number(confirmMinScore)
-    const minMatchingScore = Number.isFinite(parsed) && parsed >= 0 && parsed <= 1 ? parsed : null
-    return {
-      only_ready: confirmOnlyReady,
-      min_matching_score: minMatchingScore,
-      allow_manual_without_ocr: allowManualWithoutOcr,
-    }
-  }, [confirmMinScore, confirmOnlyReady, allowManualWithoutOcr])
-
   const archiveItems = archiveQuery.data?.items || []
   const currentAttachment = useMemo(() => {
     if (!selectedAttachment) return null
     const match = (attachmentsQuery.data || []).find((a) => a.id === selectedAttachment.id)
     return match || selectedAttachment
   }, [selectedAttachment, attachmentsQuery.data])
+  useEffect(() => {
+    setBatchStatusSummary({
+      runStatus: run?.status || 'idle',
+      runId: run?.id || runId || '—',
+      mailsRead: runLiveLog?.mails_read || 0,
+      withAttachments: runProgress?.counters?.messages_with_attachments || 0,
+      currentMessageId: currentProcessingMessageIdShort || '—',
+    })
+  }, [
+    setBatchStatusSummary,
+    run?.status,
+    run?.id,
+    runId,
+    runLiveLog?.mails_read,
+    runProgress?.counters?.messages_with_attachments,
+    currentProcessingMessageIdShort,
+  ])
 
   useEffect(() => {
-    if (expandedId == null) return
-    if (bulkReclassificationMutation.isPending || enrichMutation.isPending) return
-    const rows = attachmentsQuery.data || []
-    if (!rows.length) return
-
-    // Auto-trigger OCR/analyze only when OCR is not finished or text is empty.
-    // Do not re-run OCR endlessly for low-filled rows that already have text.
-    for (const att of rows) {
-      const lowInvoiceFill = Number(att.invoice_fillable_count || 0) < 8
-      const duplicateResolved = Boolean(
-        att.is_duplicate &&
-        att.existing_document_id &&
-        !lowInvoiceFill &&
-        att.ocr_status === 'done' &&
-        !att.text_is_empty,
-      )
-      if (duplicateResolved) continue
-      const shouldAnalyze = att.ocr_status !== 'done' || att.text_is_empty
-      const shouldWarnLowFillOnly = att.ocr_status === 'done' && !att.text_is_empty && lowInvoiceFill
-      if (shouldWarnLowFillOnly) continue
-      if (!shouldAnalyze || autoAnalyzedIdsRef.current.has(att.id)) continue
-      autoAnalyzedIdsRef.current.add(att.id)
-      analyzeAttachmentMutation.mutate({ attachmentId: att.id, force: true })
-    }
-  }, [expandedId, attachmentsQuery.data, analyzeAttachmentMutation, bulkReclassificationMutation.isPending, enrichMutation.isPending])
-
-  useEffect(() => {
-    if (!selectedAttachment?.id) return
-    if (bulkReclassificationMutation.isPending || enrichMutation.isPending) return
-    if (selectedAttachment.ocr_status === 'done' && !selectedAttachment.text_is_empty) return
-    analyzeAttachmentMutation.mutate({ attachmentId: selectedAttachment.id, force: false })
-  }, [selectedAttachment?.id, analyzeAttachmentMutation, bulkReclassificationMutation.isPending, enrichMutation.isPending])
+    // No UI-click-driven auto-analysis; backend enrichment queue is authoritative.
+  }, [])
 
   function openCreateForm(row, action, suggestion = {}) {
     const fallbackName = row.sender_name || row.prematch_label || ''
     const [first, ...rest] = String(fallbackName).trim().split(/\s+/)
-    const senderfirstname = suggestion.sender_firstname || (rest.length ? first : '')
-    const sendername = suggestion.sender_name || (rest.length ? rest.join(' ') : fallbackName)
+    const firstName = suggestion.sender_firstname || (rest.length ? first : '')
+    const lastName = suggestion.sender_name || (rest.length ? rest.join(' ') : fallbackName)
     setCreateEntityForm({
       rowId: row.id,
       action,
       values: {
-        sendername: sendername || '',
-        senderfirstname: senderfirstname || '',
+        contractor_first_name: firstName || '',
+        contractor_name: lastName || fallbackName || '',
         sendercompany: suggestion.sender_company || '',
         senderstreet: suggestion.sender_street || '',
         senderhausnr: suggestion.sender_hausnr || '',
@@ -845,8 +1085,8 @@ export function EmailImportWizardPage() {
         sendercountry: suggestion.sender_country || 'Deutschland',
         senderemail: suggestion.sender_email || row.sender_email || '',
         customer_id: row.entity_kind === 'kunde' || row.entity_kind === 'mandant' ? row.prematch_entity_id || '' : '',
-        first_name: senderfirstname || '',
-        last_name: sendername || fallbackName || '',
+        first_name: firstName || '',
+        last_name: lastName || fallbackName || '',
       },
     })
   }
@@ -858,7 +1098,7 @@ export function EmailImportWizardPage() {
     const v = createEntityForm.values
     if (createEntityForm.action === 'create_kundenkontakt') {
       const customerId = String(v.customer_id || row.prematch_entity_id || '').trim()
-      const lastName = String(v.last_name || v.sendername || row.sender_name || '').trim()
+      const lastName = String(v.last_name || row.sender_name || '').trim()
       if (!customerId || !lastName) {
         setNotice('Für create_kundenkontakt sind customer_id und last_name erforderlich.')
         return
@@ -868,7 +1108,7 @@ export function EmailImportWizardPage() {
         action_type: createEntityForm.action,
         payload: {
           customer_id: customerId,
-          first_name: String(v.first_name || v.senderfirstname || '').trim() || null,
+          first_name: String(v.first_name || '').trim() || null,
           last_name: lastName,
           email: v.senderemail || row.sender_email || '',
           phone: '',
@@ -884,16 +1124,16 @@ export function EmailImportWizardPage() {
           entity_id: row.prematch_entity_id,
           entity_kind: row.entity_kind,
           label: row.prematch_label,
-          contractor_name: v.sendername || row.sender_name || 'Unbekannt',
-          contractor_first_name: v.senderfirstname || '',
+          contractor_name: v.contractor_name || row.sender_name || 'Unbekannt',
+          contractor_first_name: v.contractor_first_name || '',
           contractor_email: v.senderemail || row.sender_email || '',
           contractor_street: v.senderstreet || '',
           contractor_house_number: v.senderhausnr || '',
           contractor_postal_code: v.senderplz || '',
           contractor_city: v.sendercity || '',
           contractor_country: v.sendercountry || 'Deutschland',
-          company_name: v.sendercompany || v.sendername || row.sender_name || 'Neue Firma',
-          name: v.sendercompany || v.sendername || row.sender_name || 'Neuer Lieferant',
+          company_name: v.sendercompany || row.sender_name || 'Neue Firma',
+          name: v.sendercompany || row.sender_name || 'Neuer Lieferant',
           email: v.senderemail || row.sender_email || '',
           notes: `source=mail_stage row=${row.id}`,
         },
@@ -906,7 +1146,9 @@ export function EmailImportWizardPage() {
     const senderType =
       row?.entity_kind === 'lieferant'
         ? 'lieferant'
-        : row?.entity_kind === 'kunde' || row?.entity_kind === 'mandant'
+        : row?.entity_kind === 'mandant'
+          ? 'mandant'
+          : row?.entity_kind === 'kunde'
           ? 'kunde'
           : 'subunternehmer'
     setInvoiceForm({
@@ -918,6 +1160,8 @@ export function EmailImportWizardPage() {
         paid_status: 'open',
         classification_status: 'not_finalized',
         invoice_nr: suggestion.invoice_nr || '',
+        invoice_date: suggestion.invoice_date || '',
+        tax_id: suggestion.tax_id || '',
         value_euro: suggestion.value_euro || '',
         value_net_euro: suggestion.value_net_euro || '',
         value_vat_euro: suggestion.value_vat_euro || '',
@@ -998,7 +1242,7 @@ export function EmailImportWizardPage() {
   async function openClassificationEditor(row, attachment) {
     let freshAttachment = attachment
     try {
-      const needsForcedAnalyze = isInvoiceClassification(row.classification_type, row.classification_target_table) && (
+      const needsForcedAnalyze = isInvoiceAttachmentContext(row, attachment) && (
         attachment?.ocr_status !== 'done'
         || Number(attachment?.invoice_fillable_count || 0) < 8
       )
@@ -1013,12 +1257,9 @@ export function EmailImportWizardPage() {
     }
 
     setSelectedAttachment(freshAttachment)
-    if (isInvoiceClassification(row.classification_type, row.classification_target_table)) {
+    if (isInvoiceAttachmentContext(row, freshAttachment)) {
       setDocumentForm(null)
-      startInvoiceForm(row, freshAttachment, {
-        ...(researchQuery.data?.takeover_suggestion || {}),
-        ...(freshAttachment?.invoice_prefill || {}),
-      })
+      startInvoiceForm(row, freshAttachment, { ...(freshAttachment?.invoice_prefill || {}) })
     } else {
       setInvoiceForm(null)
       startDocumentForm(row, freshAttachment)
@@ -1037,6 +1278,190 @@ export function EmailImportWizardPage() {
           Vollständige Stage-Erfassung mit Run-Status, Reconciliation und Attachment-Viewer.
         </p>
       </header>
+
+      {batchStatusOpen && (
+        <aside className="fixed right-4 top-24 z-40 h-[calc(100vh-7rem)] w-[28vw] min-w-[320px] max-w-[520px] overflow-y-auto rounded border border-border-glow/50 bg-bg-base/95 p-3 shadow-2xl">
+          {run && (
+            <div className="mt-1 grid gap-2 rounded border border-border-glow/40 bg-bg-base/30 p-3 text-xs text-text-muted md:grid-cols-1">
+              <p>Status: <span className="text-text-primary">{run.status}</span></p>
+              <p>Gesehen: <span className="text-text-primary">{run.total_messages_seen}</span></p>
+              <p>Mit Anhang: <span className="text-text-primary">{run.total_messages_with_attachments}</span></p>
+              <p>Verbleibend (Schätzung): <span className="text-text-primary">{Math.max(0, run.total_messages_with_attachments - run.total_inserted - run.total_already_present)}</span></p>
+              <p>Neu: <span className="text-success">{run.total_inserted}</span></p>
+              <p>Bereits da: <span className="text-text-primary">{run.total_already_present}</span></p>
+              <p>Fehler: <span className="text-warning">{run.total_failed}</span></p>
+              <p>Ordner verarbeitet: <span className="text-text-primary">{run.processed_folders}/{run.total_folders}</span></p>
+              <p>Run ID: <span className="break-all text-text-primary">{run.id}</span></p>
+              {run.last_error && (
+                <p className="text-warning">Letzter Fehler: {run.last_error}</p>
+              )}
+            </div>
+          )}
+          {runProgress && (
+            <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
+              <p>
+                Async-Phase: <span className="text-text-primary">{runProgress.current_phase}</span>
+              </p>
+              <p>
+                Reason: <span className={runProgress.is_stale ? 'text-warning' : 'text-text-primary'}>{runProgress.phase_reason || '—'}</span>
+                {' '}| Last Progress: <span className="text-text-primary">{runProgress.last_progress_at || '—'}</span>
+                {' '}| Stale: <span className={runProgress.is_stale ? 'text-warning' : 'text-text-primary'}>{runProgress.is_stale ? `ja (${runProgress.stale_for_seconds}s)` : 'nein'}</span>
+              </p>
+              <p>
+                Upsert: <span className="text-text-primary">{runProgress.phases?.upsert?.processed || 0}/{runProgress.phases?.upsert?.total || 0}</span> | OCR:{' '}
+                <span className="text-text-primary">{runProgress.phases?.ocr?.processed || 0}/{runProgress.phases?.ocr?.total || 0}</span> | Matching:{' '}
+                <span className="text-text-primary">{runProgress.phases?.matching?.processed || 0}/{runProgress.phases?.matching?.total || 0}</span> | Persisted:{' '}
+                <span className="text-text-primary">{runProgress.phases?.persist?.processed || 0}/{runProgress.phases?.persist?.total || 0}</span>
+              </p>
+              <p>
+                Reconstruction Gate:{' '}
+                <span className={runProgress.reconstruction_gate?.consistency_status === 'ok' ? 'text-success' : 'text-warning'}>
+                  {runProgress.reconstruction_gate?.consistency_status || 'n/a'}
+                </span>
+                {' '}| decision_mode:{' '}
+                <span className="text-text-primary">{runProgress.reconstruction_gate?.decision_mode || 'linear_reclass_cache'}</span>
+                {' '}| missing_features:{' '}
+                <span className="text-text-primary">{runProgress.reconstruction_gate?.missing_features_count || 0}</span>
+                {' '}| unresolved_matching:{' '}
+                <span className="text-text-primary">{runProgress.reconstruction_gate?.unresolved_matching_count || 0}</span>
+              </p>
+              <p>
+                Mails gelesen: <span className="text-text-primary">{runProgress.counters?.messages_seen || 0}</span> | Mit Anhängen:{' '}
+                <span className="text-text-primary">{runProgress.counters?.messages_with_attachments || 0}</span> | Bereits vorhanden:{' '}
+                <span className="text-text-primary">{runProgress.counters?.already_present || 0}</span> | Neu:{' '}
+                <span className="text-text-primary">{runProgress.counters?.inserted || 0}</span>
+              </p>
+              <div className="mt-2 space-y-2">
+                {[
+                  ['Upsert', upsertPct],
+                  ['OCR', ocrPct],
+                  ['Matching', matchingPct],
+                  ['Persist', persistPct],
+                ].map(([label, pct]) => (
+                  <div key={label}>
+                    <p className="text-[10px] text-text-muted">{label}: <span className="text-text-primary">{pct}%</span></p>
+                    <div className="h-2 w-full rounded bg-bg-base/50">
+                      <div className="h-2 rounded bg-accent-soft transition-all duration-500" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3 rounded border border-border-glow/30 bg-bg-base/20 p-2">
+                <p className="text-[11px] uppercase tracking-[0.16em] text-text-primary">OCR-Queue (Batch)</p>
+                <p className="mt-1 text-[11px]">
+                  queued: <span className="text-text-primary">{ocrQueued}</span> | processing:{' '}
+                  <span className="text-warning">{ocrProcessing}</span> | done:{' '}
+                  <span className="text-success">{ocrDone}</span> | failed:{' '}
+                  <span className="text-warning">{ocrFailed}</span> | total:{' '}
+                  <span className="text-text-primary">{ocrTotal}</span>
+                </p>
+                <div className="mt-1 h-2 w-full rounded bg-bg-base/60">
+                  <div className="h-2 rounded bg-accent-soft transition-all duration-500" style={{ width: `${ocrQueuePct}%` }} />
+                </div>
+                <p className="mt-1 text-[11px] text-text-muted">Queue-Fortschritt: <span className="text-text-primary">{ocrQueuePct}%</span></p>
+                <p className="mt-1 text-[11px]">
+                  Aktuelle Message: <span className="text-text-primary">{currentProcessingMessageIdShort || '—'}</span>
+                </p>
+                <p className="text-[11px]">
+                  Zugeordnet zu: <span className="text-text-primary">{currentProcessingItem?.prematch_label || '—'}</span>{' '}
+                  ({currentProcessingItem?.entity_kind || 'unknown'})
+                </p>
+              </div>
+            </div>
+          )}
+          {runLiveLog && (
+            <div className="mt-3 rounded border border-accent-soft/40 bg-accent-soft/10 p-3 text-xs text-text-muted">
+              <p className="text-xs uppercase tracking-[0.18em] text-text-primary">Live-Erfassung / Reader-Log</p>
+              <p className="mt-1">
+                Gelesen: <span className="text-text-primary">{runLiveLog.mails_read || 0}</span> | First-Mail-Latenz:{' '}
+                <span className="text-text-primary">{runLiveLog.first_mail_latency_ms ?? '—'} ms</span> | Read/s:{' '}
+                <span className="text-text-primary">{runLiveLog.mails_per_second ?? 0}</span>
+              </p>
+              <div className="mt-2 max-h-[260px] overflow-y-auto space-y-2 pr-1">
+                {liveItems.length === 0 && <p className="text-text-muted">Noch keine gelesenen Mails im Live-Log.</p>}
+                {liveItems.map((mail) => {
+                  const isActive = mail.message_id === runLiveLog.currently_processing_message_id
+                  return (
+                    <div
+                      key={mail.message_id}
+                      className={`rounded border p-2 ${isActive ? 'border-warning/70 bg-warning/10' : 'border-border-glow/30 bg-bg-base/20'}`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-text-primary">
+                          {mail.subject || '(ohne Betreff)'}{' '}
+                          {isActive && <span className="rounded bg-warning/20 px-1.5 py-0.5 text-[10px] text-warning">Aktuell</span>}
+                        </p>
+                        <p className="text-[10px] text-text-muted">{mail.mail_state}</p>
+                      </div>
+                      <p className="mt-1 text-[11px] text-text-muted">
+                        Absender: <span className="text-text-primary">{mail.sender || '—'}</span> | Stage:{' '}
+                        <span className="text-text-primary">{mail.in_stage == null ? '—' : mail.in_stage ? 'ja' : 'nein'}</span>
+                      </p>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {recon && (
+            <div className="mt-3 rounded border border-accent-soft/40 bg-accent-soft/10 p-3 text-xs">
+              <p className="text-text-primary">No-loss Check</p>
+              <p className="text-text-muted">
+                Graph (mit Anhängen): {recon.graph_messages_with_attachments} | Stage Items: {recon.stage_total_items} | Fehlend: {recon.missing_messages_with_attachments}
+              </p>
+            </div>
+          )}
+
+          {cronState && (
+            <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
+              <p>Cron: <span className="text-text-primary">{cronState.cron_enabled ? 'aktiv' : 'inaktiv'}</span> | Intervall: <span className="text-text-primary">{cronState.cron_interval_minutes} min</span></p>
+              <p>Watermark: <span className="text-text-primary">{cronState.last_seen_received_at || '—'}</span></p>
+              <p>Letzter Lauf: <span className="text-text-primary">{cronState.last_run_status || '—'}</span></p>
+            </div>
+          )}
+
+          {kpis && (
+            <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
+              <p>KPIs: offen {kpis.total_open} | committed {kpis.total_committed} | discarded {kpis.total_discarded}</p>
+              <p>Auto-Match-Rate: {(kpis.auto_match_rate * 100).toFixed(1)}% | Review-Rate: {(kpis.review_rate * 100).toFixed(1)}%</p>
+            </div>
+          )}
+
+          {tracking && (
+            <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
+              <p>Tracking: Stage {tracking.total_stage} | Archiv {tracking.total_archived}</p>
+              <p>OCR failed: {tracking.ocr_failed} | Fehlende Dateien: {tracking.missing_files}</p>
+              <p className={tracking.stale_running_runs > 0 || (tracking.running_runs || 0) > 1 ? 'text-warning' : 'text-text-muted'}>
+                Running Runs: {tracking.running_runs || 0} | Stale Runs: {tracking.stale_running_runs || 0}
+              </p>
+            </div>
+          )}
+
+          {timesheetConcept && (
+            <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
+              <p>Timesheet-Domain Konzept: <span className="text-text-primary">{timesheetConcept.domain_table_proposal}</span></p>
+            </div>
+          )}
+
+          {commitResult && (
+            <div className="mt-3 rounded border border-accent-soft/40 bg-accent-soft/10 p-3 text-xs text-text-muted">
+              <p>Batch-Commit Ergebnis: verarbeitet {commitResult.total_processed}/{commitResult.total_requested}, Fehler {commitResult.total_failed}, verbleibend {commitResult.remaining}</p>
+            </div>
+          )}
+
+          {notice && (
+            <div className="mt-3">
+              <p className="mb-1 text-[11px] uppercase tracking-[0.16em] text-text-muted">Fehler-/Statusprotokoll</p>
+              <textarea
+                className="h-36 w-full resize-y rounded border border-border bg-bg-elevated px-3 py-2 font-mono text-xs text-text-muted"
+                value={notice}
+                readOnly
+              />
+            </div>
+          )}
+        </aside>
+      )}
 
       <section className="askb-card w-full p-5">
         <div className="flex flex-wrap gap-2">
@@ -1130,25 +1555,6 @@ export function EmailImportWizardPage() {
           </button>
           <button
             type="button"
-            className="rounded border border-success/70 bg-success/10 px-4 py-2 text-xs uppercase tracking-[0.18em] text-success"
-            onClick={() => {
-              const selected = visibleIds.filter((id) => selectedIds.has(id))
-              if (selected.length > BATCH_MAX) {
-                setNotice(`Maximal ${BATCH_MAX} Mails pro Batch erlaubt.`)
-                return
-              }
-              batchConfirmMutation.mutate({
-                item_ids: selected,
-                batch_size: BATCH_MAX,
-                ...confirmPayload,
-              })
-            }}
-            disabled={!selectedCount || batchConfirmMutation.isPending}
-          >
-            {batchConfirmMutation.isPending ? 'Bestätigt …' : `Batch-Bestätigen (${selectedCount})`}
-          </button>
-          <button
-            type="button"
             className="rounded border border-accent-soft/80 bg-accent-soft/10 px-4 py-2 text-xs uppercase tracking-[0.18em] text-text-primary"
             onClick={() => {
               const selected = visibleIds.filter((id) => selectedIds.has(id))
@@ -1159,7 +1565,6 @@ export function EmailImportWizardPage() {
               batchCommitMutation.mutate({
                 item_ids: selected,
                 batch_size: BATCH_MAX,
-                only_ready: true,
               })
             }}
             disabled={!selectedCount || batchCommitMutation.isPending}
@@ -1168,220 +1573,12 @@ export function EmailImportWizardPage() {
           </button>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-text-muted">
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={confirmOnlyReady}
-              onChange={(e) => setConfirmOnlyReady(e.target.checked)}
-            />
-            Nur ready-Klassifizierungen
-          </label>
-          <label className="flex items-center gap-2">
-            Min. Match-Score
-            <input
-              className="w-20 rounded border border-border-glow/60 bg-bg-base/70 px-2 py-1 text-[11px] text-text-primary outline-none"
-              value={confirmMinScore}
-              onChange={(e) => setConfirmMinScore(e.target.value)}
-              placeholder="0.85"
-            />
-          </label>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={allowManualWithoutOcr}
-              onChange={(e) => setAllowManualWithoutOcr(e.target.checked)}
-            />
-            OCR-Blocker manuell übersteuern
-          </label>
           <span className="text-warning">Maximal {BATCH_MAX} ausgewählte Einträge pro Batch.</span>
         </div>
 
-        {run && (
-          <div className="mt-4 grid gap-2 rounded border border-border-glow/40 bg-bg-base/30 p-3 text-xs text-text-muted md:grid-cols-3">
-            <p>Status: <span className="text-text-primary">{run.status}</span></p>
-            <p>Gesehen: <span className="text-text-primary">{run.total_messages_seen}</span></p>
-            <p>Mit Anhang: <span className="text-text-primary">{run.total_messages_with_attachments}</span></p>
-            <p>Verbleibend (Schätzung): <span className="text-text-primary">{Math.max(0, run.total_messages_with_attachments - run.total_inserted - run.total_already_present)}</span></p>
-            <p>Neu: <span className="text-success">{run.total_inserted}</span></p>
-            <p>Bereits da: <span className="text-text-primary">{run.total_already_present}</span></p>
-            <p>Fehler: <span className="text-warning">{run.total_failed}</span></p>
-            <p>Ordner verarbeitet: <span className="text-text-primary">{run.processed_folders}/{run.total_folders}</span></p>
-            <p className="md:col-span-3">Run ID: <span className="break-all text-text-primary">{run.id}</span></p>
-            {run.last_error && (
-              <p className="md:col-span-3 text-warning">Letzter Fehler: {run.last_error}</p>
-            )}
-          </div>
-        )}
-        {runProgress && (
-          <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
-            <p>
-              Async-Phase: <span className="text-text-primary">{runProgress.current_phase}</span>
-            </p>
-            <p>
-              Reason: <span className={runProgress.is_stale ? 'text-warning' : 'text-text-primary'}>{runProgress.phase_reason || '—'}</span>
-              {' '}| Last Progress: <span className="text-text-primary">{runProgress.last_progress_at || '—'}</span>
-              {' '}| Stale: <span className={runProgress.is_stale ? 'text-warning' : 'text-text-primary'}>{runProgress.is_stale ? `ja (${runProgress.stale_for_seconds}s)` : 'nein'}</span>
-            </p>
-            <p>
-              Upsert: <span className="text-text-primary">{runProgress.phases?.upsert?.processed || 0}/{runProgress.phases?.upsert?.total || 0}</span> | OCR:{' '}
-              <span className="text-text-primary">{runProgress.phases?.ocr?.processed || 0}/{runProgress.phases?.ocr?.total || 0}</span> | Matching:{' '}
-              <span className="text-text-primary">{runProgress.phases?.matching?.processed || 0}/{runProgress.phases?.matching?.total || 0}</span> | Persisted:{' '}
-              <span className="text-text-primary">{runProgress.phases?.persist?.processed || 0}/{runProgress.phases?.persist?.total || 0}</span>
-            </p>
-            <p>
-              Mails gelesen: <span className="text-text-primary">{runProgress.counters?.messages_seen || 0}</span> | Mit Anhängen:{' '}
-              <span className="text-text-primary">{runProgress.counters?.messages_with_attachments || 0}</span> | Bereits vorhanden:{' '}
-              <span className="text-text-primary">{runProgress.counters?.already_present || 0}</span> | Neu:{' '}
-              <span className="text-text-primary">{runProgress.counters?.inserted || 0}</span>
-            </p>
-            <div className="mt-2 space-y-2">
-              {[
-                ['Upsert', upsertPct],
-                ['OCR', ocrPct],
-                ['Matching', matchingPct],
-                ['Persist', persistPct],
-              ].map(([label, pct]) => (
-                <div key={label}>
-                  <p className="text-[10px] text-text-muted">{label}: <span className="text-text-primary">{pct}%</span></p>
-                  <div className="h-2 w-full rounded bg-bg-base/50">
-                    <div className="h-2 rounded bg-accent-soft transition-all duration-500" style={{ width: `${pct}%` }} />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-        {runLiveLog && (
-          <div className="mt-3 rounded border border-accent-soft/40 bg-accent-soft/10 p-3 text-xs text-text-muted">
-            <p className="text-xs uppercase tracking-[0.18em] text-text-primary">Live-Erfassung / Reader-Log</p>
-            <p className="mt-1">
-              Gelesen: <span className="text-text-primary">{runLiveLog.mails_read || 0}</span> | First-Mail-Latenz:{' '}
-              <span className="text-text-primary">{runLiveLog.first_mail_latency_ms ?? '—'} ms</span> | Read/s:{' '}
-              <span className="text-text-primary">{runLiveLog.mails_per_second ?? 0}</span>
-            </p>
-            <div className="mt-2 max-h-[360px] overflow-y-auto space-y-2 pr-1">
-              {liveItems.length === 0 && <p className="text-text-muted">Noch keine gelesenen Mails im Live-Log.</p>}
-              {liveItems.map((mail) => {
-                const isActive = mail.message_id === runLiveLog.currently_processing_message_id
-                return (
-                  <div
-                    key={mail.message_id}
-                    className={`rounded border p-2 ${isActive ? 'border-warning/70 bg-warning/10' : 'border-border-glow/30 bg-bg-base/20'}`}
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <p className="text-text-primary">
-                        {mail.subject || '(ohne Betreff)'}{' '}
-                        {isActive && <span className="rounded bg-warning/20 px-1.5 py-0.5 text-[10px] text-warning">Aktuell in Verarbeitung</span>}
-                      </p>
-                      <p className="text-[10px] text-text-muted">{mail.mail_state}</p>
-                    </div>
-                    <p className="mt-1 text-[11px] text-text-muted">
-                      Absender: <span className="text-text-primary">{mail.sender || '—'}</span> | Stage:{' '}
-                      <span className="text-text-primary">{mail.in_stage == null ? '—' : mail.in_stage ? 'ja' : 'nein'}</span>{' '}
-                      ({mail.stage_match_reason || '—'}) | stage_item_id: <span className="text-text-primary">{mail.stage_item_id || '—'}</span>
-                    </p>
-                    <p className="mt-1 text-[11px] text-text-muted">
-                      Check-Fortschritt: <span className="text-text-primary">{mail.checks_done || 0}/{mail.checks_total || 0}</span> ({mail.matching_percent || 0}%)
-                    </p>
-                    <details className="mt-1">
-                      <summary className="cursor-pointer text-[11px] text-text-muted">Checks anzeigen</summary>
-                      <div className="mt-2 space-y-1">
-                        {(mail.checks || []).map((check) => (
-                          <div key={`${mail.message_id}-${check.name}`} className="rounded border border-border-glow/20 bg-bg-base/20 p-1.5">
-                            <p className="text-[11px]">
-                              <span className="text-text-primary">{check.title}</span>{' '}
-                              <span className="text-text-muted">({check.name})</span>{' '}
-                              <span className={liveCheckStatusClass(check.status)}>{check.status}</span>
-                            </p>
-                            <div className="mt-1 h-1.5 w-full rounded bg-bg-base/60">
-                              <div className="h-1.5 rounded bg-accent-soft transition-all duration-500" style={{ width: `${Number(check.percent || 0)}%` }} />
-                            </div>
-                            <p className="mt-1 text-[10px] text-text-muted">{check.detail || '—'}</p>
-                          </div>
-                        ))}
-                      </div>
-                    </details>
-                  </div>
-                )
-              })}
-            </div>
-          </div>
-        )}
-
-        {recon && (
-          <div className="mt-3 rounded border border-accent-soft/40 bg-accent-soft/10 p-3 text-xs">
-            <p className="text-text-primary">No-loss Check</p>
-            <p className="text-text-muted">
-              Graph (mit Anhängen): {recon.graph_messages_with_attachments} | Stage Items: {recon.stage_total_items} | Fehlend: {recon.missing_messages_with_attachments} | Stage Attachments: {recon.stage_total_attachments}
-            </p>
-            <p className="text-text-muted">Scope: {(recon.scope_folder_paths || []).join(' | ') || '—'}</p>
-          </div>
-        )}
-
-        {cronState && (
-          <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
-            <p>Cron: <span className="text-text-primary">{cronState.cron_enabled ? 'aktiv' : 'inaktiv'}</span> | Intervall: <span className="text-text-primary">{cronState.cron_interval_minutes} min</span></p>
-            <p>Watermark: <span className="text-text-primary">{cronState.last_seen_received_at || '—'}</span></p>
-            <p>Letzter Lauf: <span className="text-text-primary">{cronState.last_run_status || '—'}</span></p>
-          </div>
-        )}
-
-        {kpis && (
-          <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
-            <p>KPIs: offen {kpis.total_open} | committed {kpis.total_committed} | discarded {kpis.total_discarded}</p>
-            <p>Sonstiges: {kpis.sonstiges_count} | Auto-Match-Rate: {(kpis.auto_match_rate * 100).toFixed(1)}% | Review-Rate: {(kpis.review_rate * 100).toFixed(1)}%</p>
-          </div>
-        )}
-
-        {tracking && (
-          <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
-            <p>Tracking: Stage {tracking.total_stage} | Archiv {tracking.total_archived}</p>
-            <p>OCR failed: {tracking.ocr_failed} | Fehlende Dateien: {tracking.missing_files}</p>
-            <p className={tracking.stale_running_runs > 0 || (tracking.running_runs || 0) > 1 ? 'text-warning' : 'text-text-muted'}>
-              Running Runs: {tracking.running_runs || 0} | Stale Runs: {tracking.stale_running_runs || 0}
-            </p>
-            {!!tracking.running_run_ids?.length && (
-              <p className="break-all text-text-muted">Run IDs: {tracking.running_run_ids.join(', ')}</p>
-            )}
-            {!!tracking.matching_checks && (
-              <div className="mt-2 rounded border border-border-glow/30 bg-bg-base/20 p-2">
-                <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Matching-Checks (Treffer)</p>
-                <div className="mt-1 grid gap-1 md:grid-cols-2">
-                  {Object.entries(tracking.matching_checks || {}).map(([key, value]) => (
-                    <p key={key} className="text-text-primary">{key}: {value}</p>
-                  ))}
-                </div>
-              </div>
-            )}
-            {!!tracking.broken_attachment_ids_sample?.length && (
-              <p className="break-all">Broken-Sample: {tracking.broken_attachment_ids_sample.join(', ')}</p>
-            )}
-          </div>
-        )}
-
-        {timesheetConcept && (
-          <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
-            <p>Timesheet-Domain Konzept: <span className="text-text-primary">{timesheetConcept.domain_table_proposal}</span></p>
-            <p>Statusfluss: <span className="text-text-primary">{(timesheetConcept.status_flow || []).join(' → ')}</span></p>
-          </div>
-        )}
-
-        {commitResult && (
-          <div className="mt-3 rounded border border-accent-soft/40 bg-accent-soft/10 p-3 text-xs text-text-muted">
-            <p>Batch-Commit Ergebnis: verarbeitet {commitResult.total_processed}/{commitResult.total_requested}, Fehler {commitResult.total_failed}, verbleibend {commitResult.remaining}</p>
-          </div>
-        )}
-
-        {notice && (
-          <div className="mt-3">
-            <p className="mb-1 text-[11px] uppercase tracking-[0.16em] text-text-muted">Fehler-/Statusprotokoll</p>
-            <textarea
-              className="h-28 w-full resize-y rounded border border-border bg-bg-elevated px-3 py-2 font-mono text-xs text-text-muted"
-              value={notice}
-              readOnly
-            />
-          </div>
-        )}
+        <p className="mt-3 text-xs text-text-muted">
+          Run-/OCR-/Matching-Status befindet sich in der rechten Seitenleiste (Button „Batch-Status“).
+        </p>
       </section>
 
       <section className="askb-card w-full p-5">
@@ -1412,22 +1609,34 @@ export function EmailImportWizardPage() {
               <option key={opt.id} value={opt.id}>{opt.label}</option>
             ))}
           </select>
-          <input
-            className="askb-input"
-            placeholder="Run ID Filter (leer = alle)"
-            value={runFilter}
-            onChange={(e) => setRunFilter(e.target.value)}
-          />
-          <label className="mt-1 flex items-center gap-2 text-xs text-text-muted">
-            <input type="checkbox" checked={includeProcessed} onChange={(e) => setIncludeProcessed(e.target.checked)} />
-            Verarbeitete Einträge einblenden
-          </label>
+          <p className="mt-1 text-xs text-text-muted">
+            Stage-1 zeigt alle noch nicht in `documents_email` committeden Einträge.
+          </p>
         </div>
       </section>
 
       <section className="askb-card w-full p-5">
         <p className="text-xs uppercase tracking-[0.24em] text-text-muted">
-          Stage-1 Liste ({items.length})
+          Stage-1 Liste ({stageRows.length}/{stageAllRows.length})
+        </p>
+        <div className="mt-2 flex items-center gap-2 text-xs">
+          <button
+            type="button"
+            className={`rounded border px-2 py-1 uppercase tracking-[0.14em] ${stageViewMode === 'all' ? 'border-success/60 text-success' : 'border-border-glow/40 text-text-muted'}`}
+            onClick={() => setStageViewMode('all')}
+          >
+            Alle sichtbar
+          </button>
+          <button
+            type="button"
+            className={`rounded border px-2 py-1 uppercase tracking-[0.14em] ${stageViewMode === 'ready' ? 'border-warning/60 text-warning' : 'border-border-glow/40 text-text-muted'}`}
+            onClick={() => setStageViewMode('ready')}
+          >
+            Commit-bereit
+          </button>
+        </div>
+        <p className="mt-2 text-xs text-text-muted">
+          Hinweis: &quot;Commit-bereit&quot; ist strenger als Live-&quot;ready_for_review&quot; und blendet viele Einträge bewusst aus.
         </p>
         <div className="mt-3 w-full overflow-x-auto">
           <table className="w-full table-fixed border-collapse text-xs">
@@ -1472,11 +1681,11 @@ export function EmailImportWizardPage() {
                 <th className="border-b border-border-glow px-2 py-2 text-left">Prematch</th>
                 <th className="border-b border-border-glow px-2 py-2 text-left">Status</th>
                 <th className="border-b border-border-glow px-2 py-2 text-left">Anhänge</th>
-                <th className="border-b border-border-glow px-2 py-2 text-left">Bestätigen</th>
+                <th className="border-b border-border-glow px-2 py-2 text-left">Commit</th>
               </tr>
             </thead>
             <tbody>
-              {items.map((row) => {
+              {stageRows.map((row) => {
                 const entityChoices = entityOptionsByKind[row.entity_kind] || []
                 const classificationSelectOptions = (() => {
                   const byValue = new Map(classificationOptions.map((opt) => [String(opt.value), opt]))
@@ -1570,10 +1779,18 @@ export function EmailImportWizardPage() {
                   <Fragment key={row.id}>
                     <tr
                       key={row.id}
-                      className="border-b border-border-glow/40 align-top cursor-pointer hover:bg-bg-base/20"
+                      className="border-b border-border-glow/40 align-top hover:bg-bg-base/20"
                       onClick={() => setExpandedId(expanded ? null : row.id)}
                     >
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
+                        <button
+                          type="button"
+                          className="mr-2 rounded border border-border-glow/50 px-1.5 py-0.5 text-[10px] text-text-muted"
+                          onClick={() => setExpandedId(expanded ? null : row.id)}
+                          title={expanded ? 'Details schließen' : 'Details öffnen'}
+                        >
+                          {expanded ? '▾' : '▸'}
+                        </button>
                         <input
                           type="checkbox"
                           checked={selectedIds.has(row.id)}
@@ -1706,7 +1923,10 @@ export function EmailImportWizardPage() {
                           <span className={qualityBadgeClass(row.matching_quality)}>{row.matching_quality || 'n/a'}</span>
                           <span className="text-[10px] text-text-muted">{row.matching_score != null ? `${Math.round(row.matching_score * 100)}%` : '—'}</span>
                         </div>
-                        <p className="mt-1 text-[10px] text-text-muted">{row.processing_state}</p>
+                        <p className="mt-1 text-[10px] text-text-muted">{row.stage_processing_status || row.processing_state}</p>
+                        {!!row.stage_ready_reason_codes?.length && (
+                          <p className="mt-1 text-[10px] text-warning">{row.stage_ready_reason_codes.join(', ')}</p>
+                        )}
                       </td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
                         <span className="text-text-primary">{row.attachment_count} Anhänge</span>
@@ -1716,14 +1936,14 @@ export function EmailImportWizardPage() {
                           type="button"
                           className="rounded border border-success/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-success hover:bg-success/10"
                           onClick={() =>
-                            confirmMutation.mutate({
-                              id: row.id,
-                              payload: confirmPayload,
+                            batchCommitMutation.mutate({
+                              item_ids: [row.id],
+                              batch_size: 1,
                             })
                           }
-                          disabled={confirmMutation.isPending}
+                          disabled={batchCommitMutation.isPending}
                         >
-                          Bestätigen
+                          Commit (1)
                         </button>
                         {!!confirmErrorById[row.id] && (
                           <p className="mt-1 max-w-[220px] text-[10px] text-warning">{confirmErrorById[row.id]}</p>
@@ -1733,6 +1953,26 @@ export function EmailImportWizardPage() {
                     {expanded && (
                       <tr className="border-b border-border-glow/20 bg-bg-base/20">
                         <td colSpan={12} className="px-3 py-3 text-xs">
+                          {(() => {
+                            const emailFirst = row?.matching_reasons?.email_first_cache || {}
+                            const sender = emailFirst?.sender || {}
+                            const docTerms = emailFirst?.doc_type_terms || {}
+                            const recipientHints = Array.isArray(emailFirst?.recipient_hints) ? emailFirst.recipient_hints : []
+                            return (
+                              <div className="mb-2 rounded border border-accent-soft/40 bg-bg-base/30 p-2">
+                                <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Email-First Evidence</p>
+                                <p className="mt-1 text-text-primary">
+                                  Sender: {sender.email || '—'} {sender.name ? `(${sender.name})` : ''}
+                                </p>
+                                <p className="text-text-primary">
+                                  Doc-Type Terms: {docTerms.code || '—'} ({(docTerms.hits || []).join(', ') || 'no-hits'})
+                                </p>
+                                <p className="text-text-primary">
+                                  Recipient Hints: {recipientHints.join(', ') || '—'}
+                                </p>
+                              </div>
+                            )
+                          })()}
                           <div className="grid gap-2 md:grid-cols-2">
                             <p className="text-text-muted">Message ID: <span className="break-all text-text-primary">{row.message_id}</span></p>
                             <p className="text-text-muted">Internet Message ID: <span className="break-all text-text-primary">{row.internet_message_id || '—'}</span></p>
@@ -1833,6 +2073,19 @@ export function EmailImportWizardPage() {
                             </div>
                           )}
                           {expandedId === row.id && (
+                            <ClassificationWorkspace
+                              itemId={row.id}
+                              classificationType={row.classification_type}
+                              onCreateEntity={({ kind }) => {
+                                setCreateEntityForm({
+                                  itemId: row.id,
+                                  action: kind === 'lieferant' ? 'create_lieferant' : 'create_subunternehmer',
+                                  values: {},
+                                })
+                              }}
+                            />
+                          )}
+                          {expandedId === row.id && (
                             <div className="mt-3 rounded border border-border-glow/30 bg-bg-base/10 p-2">
                               <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Audit Events</p>
                               {(actionEventsQuery.data || []).slice(0, 5).map((ev) => (
@@ -1855,14 +2108,14 @@ export function EmailImportWizardPage() {
                                           type="button"
                                           className="rounded border border-success/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-success hover:bg-success/10"
                                           onClick={() =>
-                                            confirmMutation.mutate({
-                                              id: row.id,
-                                              payload: confirmPayload,
+                                            batchCommitMutation.mutate({
+                                              item_ids: [row.id],
+                                              batch_size: 1,
                                             })
                                           }
-                                          disabled={confirmMutation.isPending}
+                                          disabled={batchCommitMutation.isPending}
                                         >
-                                          Alle Anhänge klassifizieren + bestätigen
+                                          Alle Anhänge committen (1)
                                         </button>
                                         {!!confirmErrorById[row.id] && (
                                           <p className="mt-1 text-[10px] text-warning">{confirmErrorById[row.id]}</p>
@@ -1882,10 +2135,34 @@ export function EmailImportWizardPage() {
                                 {(attachmentsQuery.data || []).map((a) => (
                                   <div key={a.id} className="rounded border border-border-glow/40 bg-bg-base/30 px-3 py-2">
                                     <p className="text-text-primary">{a.attachment_name}</p>
+                                    <label className="mt-1 flex items-center gap-2 text-[11px] text-text-muted">
+                                      <input
+                                        type="checkbox"
+                                        checked={!a.exclude_from_commit}
+                                        onChange={(event) =>
+                                          patchAttachmentMutation.mutate({
+                                            attachmentId: a.id,
+                                            payload: {
+                                              exclude_from_commit: !event.target.checked,
+                                              exclude_reason_code: !event.target.checked ? 'manual_unchecked_in_stage' : null,
+                                            },
+                                          })
+                                        }
+                                        disabled={patchAttachmentMutation.isPending}
+                                      />
+                                      Committen
+                                      {a.exclude_from_commit && (
+                                        <span className="text-warning">
+                                          (ausgeschlossen{a.exclude_reason_code ? `: ${a.exclude_reason_code}` : ''})
+                                        </span>
+                                      )}
+                                    </label>
                                     <p className="text-text-muted">{a.mime_type || '—'} | {a.size_bytes || 0} bytes</p>
                                     <p className="text-text-muted break-all">hash: {a.file_hash}</p>
                                     <p className="text-text-muted break-all">doc: {a.existing_document_id || '—'}</p>
-                                    <p className="text-text-muted">OCR: {a.ocr_status} | Text leer: {a.text_is_empty ? 'ja' : 'nein'}</p>
+                                    <p className="text-text-muted">
+                                      OCR: {(a.analysis_status === 'ready' && !a.text_is_empty) ? 'nicht erforderlich' : a.ocr_status} | Text leer: {a.text_is_empty ? 'ja' : 'nein'}
+                                    </p>
                                     {a.analysis_status && (
                                       <p className="text-text-muted">Analyse: {a.analysis_status}</p>
                                     )}
@@ -1939,9 +2216,11 @@ export function EmailImportWizardPage() {
                                         onClick={() => analyzeAttachmentMutation.mutate({ attachmentId: a.id, force: true })}
                                         disabled={analyzeAttachmentMutation.isPending && activeAnalyzeAttachmentId === String(a.id)}
                                       >
-                                        {(a.is_duplicate && a.existing_document_id && Number(a.invoice_fillable_count || 0) >= 8)
+                                        {(a.analysis_status === 'ready' && !a.text_is_empty)
+                                          ? 'Analyse fertig'
+                                          : (a.is_duplicate && a.existing_document_id && Number(a.invoice_fillable_count || 0) >= 8)
                                           ? 'OCR optional (Duplikat)'
-                                          : analyzeAttachmentMutation.isPending && activeAnalyzeAttachmentId === String(a.id)
+                                          : ((a.analysis_status === 'processing') || (analyzeAttachmentMutation.isPending && activeAnalyzeAttachmentId === String(a.id)))
                                           ? 'OCR läuft …'
                                           : 'OCR/Analyse'}
                                       </button>
@@ -1967,7 +2246,7 @@ export function EmailImportWizardPage() {
                                 {selectedAttachment && (currentAttachment?.mail_stage_item_id === row.id || selectedAttachment.mail_stage_item_id === row.id) && (
                                   <div className="mt-3 rounded border border-accent-soft/40 bg-bg-base/10 p-3">
                                     <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">
-                                      {isInvoiceClassification(row.classification_type, row.classification_target_table)
+                                      {isInvoiceAttachmentContext(row, currentAttachment || selectedAttachment)
                                         ? 'Inline-Rechnungsklassifizierung'
                                         : 'Inline-Dokumentklassifizierung'}
                                     </p>
@@ -1991,7 +2270,7 @@ export function EmailImportWizardPage() {
                                         )}
                                       </div>
                                       <div className="rounded border border-border-glow/40 bg-bg-base/20 p-2">
-                                        {isInvoiceClassification(row.classification_type, row.classification_target_table) ? (
+                                        {isInvoiceAttachmentContext(row, currentAttachment || selectedAttachment) ? (
                                           <>
                                             <p className="mb-2 text-xs text-text-muted">
                                               Rechnungsfelder: {currentAttachment?.invoice_fillable_count || 0}/{currentAttachment?.invoice_fillable_total || 0} befüllbar
@@ -2006,7 +2285,7 @@ export function EmailImportWizardPage() {
                                                     return (
                                                       <label key={key} className="flex flex-col gap-1">
                                                         <div className="flex items-center justify-between gap-2">
-                                                          <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{key}</span>
+                                                          <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{INVOICE_FIELD_LABELS[key] || key}</span>
                                                           <span className={invoiceFieldStatusClass(state)}>
                                                             {state} / {meta.source || 'manual'} / {meta.confidence ?? 0}
                                                           </span>
@@ -2080,12 +2359,11 @@ export function EmailImportWizardPage() {
                                               <button
                                                 type="button"
                                                 className="rounded border border-success/60 px-3 py-2 text-xs uppercase tracking-[0.16em] text-success"
-                                                onClick={() =>
-                                                  startInvoiceForm(row, currentAttachment || selectedAttachment, {
-                                                    ...(researchQuery.data?.takeover_suggestion || {}),
-                                                    ...((currentAttachment || selectedAttachment).invoice_prefill || {}),
-                                                  })
-                                                }
+                                                onClick={() => startInvoiceForm(
+                                                  row,
+                                                  currentAttachment || selectedAttachment,
+                                                  { ...((currentAttachment || selectedAttachment).invoice_prefill || {}) },
+                                                )}
                                               >
                                                 Rechnungsklassifizierung öffnen
                                               </button>
@@ -2278,10 +2556,25 @@ export function EmailImportWizardPage() {
                   </Fragment>
                 )
               })}
-              {!items.length && (
+              {!stageRows.length && (
                 <tr>
                   <td colSpan={12} className="px-2 py-3 text-sm text-text-muted">
                     Keine Stage-1 Einträge.
+                    {stageAllRows.length > 0 && hasClientSideNarrowing
+                      ? ' Aktive UI-Filter blenden aktuell alle Zeilen aus.'
+                      : ''}
+                    {stageAllRows.length > 0 && hasClientSideNarrowing ? (
+                      <button
+                        type="button"
+                        className="ml-2 rounded border border-border-glow/50 px-2 py-1 text-[10px] uppercase tracking-[0.14em] text-text-primary"
+                        onClick={() => {
+                          setStageViewMode('all')
+                          setMatchingStatus('')
+                        }}
+                      >
+                        Filter zurücksetzen
+                      </button>
+                    ) : null}
                   </td>
                 </tr>
               )}
@@ -2328,18 +2621,18 @@ export function EmailImportWizardPage() {
       </section>
 
       {createEntityForm && (
-        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4" onClick={() => setCreateEntityForm(null)}>
+        <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
           <section className="askb-card w-full max-w-3xl p-5" onClick={(event) => event.stopPropagation()}>
             <p className="text-xs uppercase tracking-[0.24em] text-text-muted">
               Übernahmeformular: {createEntityForm.action}
             </p>
             <div className="mt-3 grid gap-3 md:grid-cols-2">
-              {Object.entries(createEntityForm.values).map(([key, value]) => (
+              {orderedCreateEntityFields(createEntityForm.action, createEntityForm.values).map(({ key, label }) => (
                 <label key={key} className="flex flex-col gap-1">
-                  <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{key}</span>
+                  <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{label}</span>
                   <input
                     className="askb-input"
-                    value={value || ''}
+                    value={createEntityForm.values?.[key] || ''}
                     onChange={(e) =>
                       setCreateEntityForm((prev) => ({
                         ...prev,

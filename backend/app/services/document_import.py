@@ -1827,3 +1827,107 @@ def full_document_matrix(db: Session) -> dict[str, Any]:
         ],
         "rows": rows,
     }
+
+
+def expiring_certificates_dashboard(
+    db: Session,
+    *,
+    within_days: int = 30,
+    limit: int = 200,
+) -> dict[str, Any]:
+    """Return expiring/expired contractor certificates for dashboard usage.
+
+    Rule:
+      - only document types with `has_expiry = true`
+      - latest document per (contractor, document_type)
+      - include rows where valid_until < today (expired) OR
+        valid_until <= today + within_days (expiring soon)
+    """
+    window_days = max(1, min(int(within_days or 30), 365))
+    row_limit = max(1, min(int(limit or 200), 1000))
+    today = date.today()
+    soon_boundary = today.fromordinal(today.toordinal() + window_days)
+
+    contractors = db.execute(
+        select(Contractor).where(Contractor.deleted_at.is_(None))
+    ).scalars().all()
+    contractor_by_id = {str(c.id): c for c in contractors}
+
+    expiry_types = db.execute(
+        select(DocumentType).where(
+            DocumentType.deleted_at.is_(None),
+            DocumentType.has_expiry.is_(True),
+        )
+    ).scalars().all()
+    type_by_id = {str(t.id): t for t in expiry_types}
+    if not type_by_id:
+        return {
+            "today": today.isoformat(),
+            "within_days": window_days,
+            "items": [],
+            "counts": {"expired": 0, "soon": 0},
+        }
+
+    docs = db.execute(
+        select(Document)
+        .where(
+            Document.deleted_at.is_(None),
+            Document.owner_kind == OwnerKind.contractor.value,
+            Document.document_type_id.in_([UUID(k) for k in type_by_id.keys()]),
+            Document.valid_until.is_not(None),
+        )
+        .order_by(Document.created_at.desc())
+    ).scalars().all()
+
+    latest_by_owner_type: dict[tuple[str, str], Document] = {}
+    for d in docs:
+        owner_key = str(d.owner_id) if d.owner_id else ""
+        type_key = str(d.document_type_id)
+        key = (owner_key, type_key)
+        if key not in latest_by_owner_type:
+            latest_by_owner_type[key] = d
+
+    items: list[dict[str, Any]] = []
+    for (_owner_key, _type_key), doc in latest_by_owner_type.items():
+        if not doc.owner_id or not doc.valid_until:
+            continue
+        contractor = contractor_by_id.get(str(doc.owner_id))
+        dtype = type_by_id.get(str(doc.document_type_id))
+        if not contractor or not dtype:
+            continue
+
+        expiry = doc.valid_until
+        if expiry < today:
+            status = "expired"
+            days_until = -int((today - expiry).days)
+        elif expiry <= soon_boundary:
+            status = "soon"
+            days_until = int((expiry - today).days)
+        else:
+            continue
+
+        items.append(
+            {
+                "contractor_id": str(contractor.id),
+                "contractor_name": contractor.contractor_name,
+                "contractor_first_name": contractor.contractor_first_name,
+                "contractor_email": contractor.contractor_email,
+                "document_type_code": dtype.code,
+                "document_type_label": dtype.label_de or dtype.code,
+                "valid_until": expiry.isoformat(),
+                "status": status,
+                "days_until": days_until,
+                "document_id": str(doc.id),
+            }
+        )
+
+    items.sort(key=lambda x: (0 if x["status"] == "expired" else 1, str(x["valid_until"])))
+    items = items[:row_limit]
+    expired_count = sum(1 for i in items if i.get("status") == "expired")
+    soon_count = sum(1 for i in items if i.get("status") == "soon")
+    return {
+        "today": today.isoformat(),
+        "within_days": window_days,
+        "items": items,
+        "counts": {"expired": int(expired_count), "soon": int(soon_count)},
+    }

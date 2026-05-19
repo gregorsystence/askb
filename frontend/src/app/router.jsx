@@ -9,6 +9,7 @@ import { EmailImportWizardPage } from '../pages/EmailImportWizardPage'
 import { InboxPage } from '../pages/InboxPage'
 import { LoginPage } from '../pages/LoginPage'
 import { MailboxPage } from '../pages/MailboxPage'
+import { MandantsPage } from '../pages/MandantsPage'
 import { NotFoundPage } from '../pages/NotFoundPage'
 import { PlaceholderPage } from '../pages/PlaceholderPage'
 import { SettingsPage } from '../pages/SettingsPage'
@@ -30,6 +31,7 @@ export const router = createBrowserRouter([
     children: [
       { index: true, element: <Navigate to="/dashboard" replace /> },
       { path: 'dashboard', element: <DashboardPage /> },
+      { path: 'mandanten', element: <MandantsPage /> },
       {
         path: 'kunden',
         element: <CustomersPage />,

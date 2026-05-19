@@ -59,6 +59,10 @@ class Settings(BaseSettings):
         "https://anlagenservicekaibischoff.sharepoint.com/:f:/s/"
         "AnlagenserviceKaiBischoff2/IgA0PMUhk6f9SK7gVBuqMILAAZa_QqC4uAuPGx43M3-urD0?e=3fhqUl"
     )
+    sharepoint_invoice_archive_url: str = (
+        "https://anlagenservicekaibischoff.sharepoint.com/:f:/s/"
+        "AnlagenserviceKaiBischoff2/IgCtnXEI7oEIS7v5d-IGCzlSAXI6Z9JYEwvHGw4InWM0am8?e=Uq2pPR"
+    )
     buchhaltungsbutler_api_base: str = "https://app.buchhaltungsbutler.de/api/v1"
     buchhaltungsbutler_api_client: str | None = None
     buchhaltungsbutler_api_secret: str | None = None

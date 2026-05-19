@@ -46,3 +46,10 @@ Before finalizing any task:
 2. Confirm no protected shared path changed without approval.
 3. Run relevant smoke/build checks for the touched scope.
 4. Confirm existing unaffected lists/flows were not changed.
+
+## Runtime safety (shared server)
+
+- ASKB frontend dev server must use port `5195` (not `5173`).
+- Never use broad kill patterns such as `pkill -f vite` or `pkill -f uvicorn` on this shared host.
+- For process restarts, target only explicit service names or exact process paths for this repository.
+- Before and after runtime changes, verify that shared Mentioscale instances remain reachable.

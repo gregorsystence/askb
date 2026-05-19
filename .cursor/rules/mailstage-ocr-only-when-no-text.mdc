@@ -1,0 +1,27 @@
+---
+description: Enforce OCR only when no text found in attachment
+alwaysApply: true
+---
+
+# Mail-Stage OCR Text-First Hard Rule
+
+Für Mail-Stage-Anhänge gilt zwingend:
+
+1. Textlayer/Raw-Text immer zuerst extrahieren.
+2. OCR/Vision nur dann starten, wenn nach der Textextraktion kein nutzbarer Text vorliegt.
+3. Liegt Text vor, ist OCR/Vision strikt zu überspringen.
+4. Klassifizierung/Matching dürfen nicht von OCR abhängig gemacht werden, wenn Text bereits vorhanden ist.
+5. Jede Änderung in `backend/app/services/email_stage.py` muss diese Invariante erhalten.
+
+Zusatz für Mails ohne Anhänge:
+
+6. Mails ohne Anhänge dürfen **nicht** als `ignored_no_attachments` beendet werden.
+7. Auch ohne Anhänge muss die Mail klassifiziert/gematcht und als Stage-Item verarbeitet werden.
+8. Ohne Anhänge gilt OCR als nicht erforderlich (`text-first/no-attachment`), Status darf nicht irreführend `ocr_processing` erzwingen.
+
+Verboten:
+- OCR als Default-Schritt für PDFs mit vorhandenem Text.
+- Fallback-Logik, die OCR trotz vorhandenem Text erneut erzwingt.
+- Früher Abbruch der Pipeline bei `has_attachments = false` ohne Klassifizierungs-/Matchinglauf.
+- Versteckte Datei-Fallback-Ketten bei Stage-Anhängen (bei fehlender lokaler Stage-Datei muss ein expliziter Fehler zurückgegeben werden).
+

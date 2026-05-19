@@ -1,0 +1,80 @@
+{
+  "generated_at": "2026-05-18T10:14:53.146393+00:00",
+  "selected_count": 5,
+  "selected_ids": [
+    "60072b3a-c17c-48b4-9897-227ebd083ddd",
+    "034da250-37bd-485c-af5e-a60999103a35",
+    "6194dc91-4d12-4d9a-9126-81520efdabc6",
+    "e535ceca-ba2a-4dab-98dd-fbd157bb90e9",
+    "951482da-e0a0-44b6-b97a-34a4d103c2e7"
+  ],
+  "batch_result": {
+    "total_requested": 5,
+    "total_processed": 0,
+    "total_failed": 5,
+    "remaining": 19,
+    "chunks": [
+      {
+        "batch_index": 1,
+        "requested": 5,
+        "processed": 0,
+        "failed": 5,
+        "failed_item_ids": [
+          "60072b3a-c17c-48b4-9897-227ebd083ddd",
+          "034da250-37bd-485c-af5e-a60999103a35",
+          "6194dc91-4d12-4d9a-9126-81520efdabc6",
+          "e535ceca-ba2a-4dab-98dd-fbd157bb90e9",
+          "951482da-e0a0-44b6-b97a-34a4d103c2e7"
+        ],
+        "failed_reasons": {
+          "60072b3a-c17c-48b4-9897-227ebd083ddd": "name 'DocumentInvoice' is not defined",
+          "034da250-37bd-485c-af5e-a60999103a35": "name 'DocumentInvoice' is not defined",
+          "6194dc91-4d12-4d9a-9126-81520efdabc6": "name 'DocumentInvoice' is not defined",
+          "e535ceca-ba2a-4dab-98dd-fbd157bb90e9": "name 'DocumentInvoice' is not defined",
+          "951482da-e0a0-44b6-b97a-34a4d103c2e7": "name 'DocumentInvoice' is not defined"
+        }
+      }
+    ]
+  },
+  "batch_error": null,
+  "selected_items": [
+    {
+      "item_id": "60072b3a-c17c-48b4-9897-227ebd083ddd",
+      "subject": "FV/2026/06",
+      "matching_status": "matched",
+      "processing_state": "staged"
+    },
+    {
+      "item_id": "034da250-37bd-485c-af5e-a60999103a35",
+      "subject": "Słobodzian",
+      "matching_status": "matched",
+      "processing_state": "staged"
+    },
+    {
+      "item_id": "6194dc91-4d12-4d9a-9126-81520efdabc6",
+      "subject": "Zahlungserinnerung !!!           Industrie u. Revisions-Service  Ronny Peitzsch - Ihre Rechnung RE20264-01 vom 17.04.2026",
+      "matching_status": "matched",
+      "processing_state": "staged"
+    },
+    {
+      "item_id": "e535ceca-ba2a-4dab-98dd-fbd157bb90e9",
+      "subject": "Rechnung 14 und 15",
+      "matching_status": "matched",
+      "processing_state": "staged"
+    },
+    {
+      "item_id": "951482da-e0a0-44b6-b97a-34a4d103c2e7",
+      "subject": "Re: Rechnung 14 und 15",
+      "matching_status": "matched",
+      "processing_state": "staged"
+    }
+  ],
+  "failed_reasons": {
+    "60072b3a-c17c-48b4-9897-227ebd083ddd": "name 'DocumentInvoice' is not defined",
+    "034da250-37bd-485c-af5e-a60999103a35": "name 'DocumentInvoice' is not defined",
+    "6194dc91-4d12-4d9a-9126-81520efdabc6": "name 'DocumentInvoice' is not defined",
+    "e535ceca-ba2a-4dab-98dd-fbd157bb90e9": "name 'DocumentInvoice' is not defined",
+    "951482da-e0a0-44b6-b97a-34a4d103c2e7": "name 'DocumentInvoice' is not defined"
+  },
+  "ok": false
+}

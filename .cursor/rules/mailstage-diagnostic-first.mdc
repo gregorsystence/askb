@@ -1,0 +1,33 @@
+---
+description: Enforce diagnosis-first workflow for Mail-Stage changes
+alwaysApply: true
+---
+
+# Mail-Stage Diagnose-First Rule (Pflicht)
+
+Bei jeder Änderung in Mail-Stage (`backend/app/services/email_stage.py`, `backend/app/api/routes/mail_stage.py`, `frontend/src/pages/EmailImportWizardPage.jsx`, `frontend/src/lib/api.js`) gilt:
+
+1. **Repro zuerst**
+- Konkreten Repro-Fall benennen (Input-Mail, Anzahl Anhänge, erwartetes vs. aktuelles Verhalten).
+- Betroffene API/Route und UI-Flow benennen.
+
+2. **Root-Cause nachweisen**
+- Ursache im Codepfad belegen (Funktion(en), Zustandsübergänge, Datenquelle).
+- Keine Workaround-Änderung ohne technische Ursache.
+
+3. **Attachment-Scoped denken**
+- Entscheidungen zu OCR/Klassifikation müssen pro Anhang isoliert erfolgen.
+- Kein stilles Überschreiben durch mail-weite Aggregation ohne Konfliktmarkierung.
+
+4. **Abnahmebeweis ist Pflicht**
+- Multi-Attachment-Fall (2+ Anhänge) prüfen.
+- Schnelles Attachment-Switching prüfen (Viewer bleibt stabil).
+- Stage-1 Session-Vertrag prüfen (Reload leer, aktueller Run füllt schrittweise).
+- Stage-1 Reload-Stabilität prüfen (persistierter `run_id`, Liste bleibt nach Reload stabil).
+- Routing-Check prüfen (`document_types.storage_data_table` ist alleinige Persistenzquelle).
+- Fallback-Check prüfen (bei fehlender Stage-Datei: lokal zuerst, sonst remote-repair; Stage-1 Liste darf nicht blockieren).
+- Matching über Subunternehmer/Lieferant/Kunde/Kontakte/Mandant auf einfache Treffer prüfen.
+
+5. **Stop-Kriterium**
+- Wenn Root-Cause nicht gefunden ist: nicht patchen, sondern Diagnose erweitern.
+

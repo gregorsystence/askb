@@ -113,12 +113,24 @@ export const documentsApi = {
   certificateStatus: () =>
     api.get('/documents/contractor-certificate-status').then((r) => r.data),
   matrix: () => api.get('/documents/matrix').then((r) => r.data),
+  expiringCertificates: (params = {}) =>
+    api.get('/documents/dashboard/expiring-certificates', { params }).then((r) => r.data),
   documentTypes: () => api.get('/documents/document-types').then((r) => r.data),
   listInvoices: (params = {}) => api.get('/documents/invoices', { params }).then((r) => r.data),
+  invoiceConsistency: (params = {}) => api.get('/documents/invoices/consistency', { params }).then((r) => r.data),
+  hydrateMissingInvoices: (payload = {}) => api.post('/documents/invoices/hydrate-missing', payload).then((r) => r.data),
   getInvoice: (documentId) => api.get(`/documents/${documentId}/invoice`).then((r) => r.data),
   upsertInvoice: (documentId, payload) => api.put(`/documents/${documentId}/invoice`, payload).then((r) => r.data),
+  hydrateInvoice: (documentId) => api.post(`/documents/${documentId}/invoice/hydrate-missing`, {}).then((r) => r.data),
   pushInvoice: (documentId, payload = {}) =>
     api.post(`/documents/${documentId}/invoice/push`, payload).then((r) => r.data),
+  invoiceFileBlob: (invoiceId) =>
+    api
+      .get(`/documents/invoices/${invoiceId}/file`, { responseType: 'blob' })
+      .then((r) => ({
+        blob: r.data,
+        contentType: r.headers?.['content-type'] || '',
+      })),
   fileUrl: (id) => {
     const access = tokenStore.getAccess()
     return `${baseURL}/documents/${id}/file?token=${encodeURIComponent(access || '')}`
@@ -243,13 +255,23 @@ export const emailStageApi = {
   mailboxThreadDetail: (threadKey, params = {}) =>
     api.get(`/mail-stage/mailbox/threads/${encodeURIComponent(threadKey)}`, { params }).then((r) => r.data),
   patchItem: (id, payload) => api.patch(`/mail-stage/items/${id}`, payload).then((r) => r.data),
+  patchAttachment: (attachmentId, payload) =>
+    api.patch(`/mail-stage/attachments/${attachmentId}`, payload).then((r) => r.data),
   listAttachments: (id) => api.get(`/mail-stage/items/${id}/attachments`, { timeout: 60000 }).then((r) => r.data),
+  getClassificationBundle: (id) =>
+    api.get(`/mail-stage/items/${id}/classification-bundle`, { timeout: 60000 }).then((r) => r.data),
   crossResearch: (id) => api.get(`/mail-stage/items/${id}/research`).then((r) => r.data),
   applyAction: (id, payload) => api.post(`/mail-stage/items/${id}/actions`, payload).then((r) => r.data),
   confirmItem: (id, payload = {}) => api.post(`/mail-stage/items/${id}/confirm`, payload).then((r) => r.data),
   actionEvents: (id) => api.get(`/mail-stage/items/${id}/actions/events`).then((r) => r.data),
-  confirmBatch: (payload) => api.post('/mail-stage/items/confirm-batch', payload).then((r) => r.data),
-  commitBatch: (payload) => api.post('/mail-stage/items/commit-batch', payload).then((r) => r.data),
+  confirmBatch: (payload) =>
+    api
+      .post('/mail-stage/items/confirm-batch', payload, { timeout: 180000 })
+      .then((r) => r.data),
+  commitBatch: (payload) =>
+    api
+      .post('/mail-stage/items/commit-batch', payload, { timeout: 180000 })
+      .then((r) => r.data),
   enrichAttachments: (params = {}) => api.post('/mail-stage/attachments/enrich', {}, { params }).then((r) => r.data),
   repairMissingAttachments: (payload = {}) => api.post('/mail-stage/attachments/repair-missing', payload).then((r) => r.data),
   analyzeAttachment: (attachmentId, payload = {}) =>

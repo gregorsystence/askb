@@ -61,6 +61,40 @@ function readableError(error) {
   return error?.message || 'Unbekannter Fehler'
 }
 
+const CONTRACTOR_EDIT_FIELDS = [
+  { key: 'contractor_name', label: 'Nachname' },
+  { key: 'contractor_first_name', label: 'Vorname' },
+  { key: 'contractor_phone', label: 'Telefon' },
+  { key: 'contractor_email', label: 'E-Mail' },
+  { key: 'contractor_sstart', label: 'Start (YYYY-MM-DD)' },
+  { key: 'contractor_street', label: 'Straße' },
+  { key: 'contractor_house_number', label: 'Hausnummer' },
+  { key: 'contractor_postal_code', label: 'PLZ' },
+  { key: 'contractor_city', label: 'Ort' },
+  { key: 'contractor_country', label: 'Land' },
+  { key: 'contractor_contract_nr_germany', label: 'Vertragsnummer DE' },
+  { key: 'contractor_contract_nr_poland', label: 'Vertragsnummer PL' },
+  { key: 'contractor_tax_id_pl_nip', label: 'NIP' },
+  { key: 'contractor_notes', label: 'Notizen' },
+]
+
+const INVOICE_DOCUMENT_TYPES = new Set(['subcontractor_invoice', 'supplier_invoice'])
+
+function preferredDocumentName(doc) {
+  return doc?.new_filename || doc?.original_filename || '—'
+}
+
+function normalizeContractorValue(field, value) {
+  const trimmed = String(value ?? '').trim()
+  if (!trimmed) return null
+  if (field === 'contractor_email') return trimmed.toLowerCase()
+  return trimmed
+}
+
+function getInvoiceFilename(invoiceRow) {
+  return invoiceRow.document_stored_name || invoiceRow.document_file_name || '—'
+}
+
 export function SubunternehmerPage() {
   const qc = useQueryClient()
   const { data, isLoading, isError, error } = useQuery({
@@ -69,7 +103,11 @@ export function SubunternehmerPage() {
   })
   const docsQuery = useQuery({
     queryKey: ['documents-sub-list'],
-    queryFn: () => documentsApi.list({ limit: 1000 }),
+    queryFn: () => documentsApi.list({ limit: 1000, storage_data_table: 'documents' }),
+  })
+  const invoicesQuery = useQuery({
+    queryKey: ['documents-invoices-sub-list'],
+    queryFn: () => documentsApi.listInvoices({ limit: 1000, sender_type: 'subunternehmer' }),
   })
   const docTypesQuery = useQuery({
     queryKey: ['documents-types-sub-list'],
@@ -84,10 +122,13 @@ export function SubunternehmerPage() {
     status: 'all',
   })
   const [notice, setNotice] = useState('')
-  const [selectedDocId, setSelectedDocId] = useState(null)
-  const [viewerBlobUrl, setViewerBlobUrl] = useState('')
-  const [viewerLoading, setViewerLoading] = useState(false)
-  const [viewerError, setViewerError] = useState('')
+  const saveContractorFieldMutation = useMutation({
+    mutationFn: ({ contractorId, payload }) => contractorsApi.update(contractorId, payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['contractors'] })
+      setNotice('Subunternehmer-Feld gespeichert.')
+    },
+  })
 
   const toggleActiveMutation = useMutation({
     mutationFn: ({ row, active }) => contractorsApi.update(row.id, { contractor_active: active }),
@@ -140,55 +181,16 @@ export function SubunternehmerPage() {
     return map
   }, [docsQuery.data])
 
-  const selectedDoc = useMemo(
-    () => (docsQuery.data || []).find((row) => row.id === selectedDocId) || null,
-    [docsQuery.data, selectedDocId],
-  )
-
-  useEffect(() => {
-    if (!selectedDocId) return undefined
-    const onEscape = (event) => {
-      if (event.key === 'Escape') setSelectedDocId(null)
+  const invoicesByContractor = useMemo(() => {
+    const map = new Map()
+    for (const row of invoicesQuery.data || []) {
+      if (!row.sender_reference_id) continue
+      const arr = map.get(String(row.sender_reference_id)) || []
+      arr.push(row)
+      map.set(String(row.sender_reference_id), arr)
     }
-    window.addEventListener('keydown', onEscape)
-    return () => window.removeEventListener('keydown', onEscape)
-  }, [selectedDocId])
-
-  useEffect(() => {
-    if (!selectedDocId) {
-      setViewerLoading(false)
-      setViewerError('')
-      setViewerBlobUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev)
-        return ''
-      })
-      return undefined
-    }
-
-    let cancelled = false
-    setViewerLoading(true)
-    setViewerError('')
-    documentsApi
-      .fileBlob(selectedDocId)
-      .then(({ blob }) => {
-        if (cancelled) return
-        const nextUrl = URL.createObjectURL(blob)
-        setViewerBlobUrl((prev) => {
-          if (prev) URL.revokeObjectURL(prev)
-          return nextUrl
-        })
-        setViewerLoading(false)
-      })
-      .catch((err) => {
-        if (cancelled) return
-        setViewerError(readableError(err))
-        setViewerLoading(false)
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [selectedDocId])
+    return map
+  }, [invoicesQuery.data])
 
   const updateFilter = (key, value) => {
     setFilters((prev) => ({ ...prev, [key]: value }))
@@ -196,6 +198,11 @@ export function SubunternehmerPage() {
 
   const toggleRow = (id) => {
     setOpenRows((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
+
+  const saveField = async (contractorId, field, value) => {
+    const payload = { [field]: normalizeContractorValue(field, value) }
+    return saveContractorFieldMutation.mutateAsync({ contractorId, payload })
   }
 
   return (
@@ -309,9 +316,10 @@ export function SubunternehmerPage() {
                         onToggle={() => toggleRow(item.id)}
                         onToggleActive={(active) => toggleActiveMutation.mutate({ row: item, active })}
                         activeSaving={toggleActiveMutation.isPending}
+                        onSaveField={saveField}
                         contractorDocs={documentsByContractor.get(String(item.id)) || []}
+                        contractorInvoices={invoicesByContractor.get(String(item.id)) || []}
                         docTypeMap={docTypeMap}
-                        onOpenViewer={(docId) => setSelectedDocId(docId)}
                       />
                     )
                   })}
@@ -327,83 +335,6 @@ export function SubunternehmerPage() {
           )}
         </>
       )}
-
-      {selectedDocId && (
-        <div
-          className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4"
-          onClick={() => setSelectedDocId(null)}
-        >
-          <section
-            className="askb-card max-h-[92vh] w-full max-w-6xl overflow-auto p-5"
-            onClick={(event) => event.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-border-glow pb-2">
-              <div>
-                <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Dokumentenviewer</p>
-                <p className="mt-1 text-sm text-text-primary">{selectedDoc?.original_filename || 'Dokument'}</p>
-              </div>
-              <div className="flex items-center gap-2">
-                {viewerBlobUrl && (
-                  <a
-                    className="rounded border border-accent-soft/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
-                    href={viewerBlobUrl}
-                    download={selectedDoc?.original_filename || 'dokument'}
-                  >
-                    Download
-                  </a>
-                )}
-                <button
-                  type="button"
-                  className="rounded border border-border-glow/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-muted hover:text-text-primary"
-                  onClick={() => setSelectedDocId(null)}
-                >
-                  Schließen
-                </button>
-              </div>
-            </div>
-            <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-2">
-              {viewerLoading && (
-                <p className="px-2 py-3 text-sm text-text-muted">Datei wird geladen…</p>
-              )}
-              {!viewerLoading && viewerError && (
-                <p className="px-2 py-3 text-sm text-danger">{viewerError}</p>
-              )}
-              {!viewerLoading && !viewerError && viewerBlobUrl && (
-                <>
-                  <div className="mb-3 grid gap-3 md:grid-cols-2">
-                    <div className="rounded border border-border-glow bg-bg-base/30 p-3">
-                      <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Polnisch (OCR)</p>
-                      <p className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap text-xs text-text-muted">
-                        {selectedDoc?.ocr_text || '—'}
-                      </p>
-                    </div>
-                    <div className="rounded border border-border-glow bg-bg-base/30 p-3">
-                      <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Deutsch (Übersetzung)</p>
-                      <p className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap text-xs text-text-muted">
-                        {selectedDoc?.translation_text_de || '—'}
-                      </p>
-                    </div>
-                  </div>
-                  <iframe
-                    title="contractor-document-viewer"
-                    src={viewerBlobUrl}
-                    className="h-[72vh] w-full"
-                  />
-                  <div className="mt-3">
-                    <a
-                      className="text-sm text-accent-soft underline"
-                      href={viewerBlobUrl}
-                      download="dokument"
-                    >
-                      Original herunterladen
-                    </a>
-                  </div>
-                </>
-              )}
-            </div>
-          </section>
-        </div>
-      )}
     </div>
   )
 
@@ -415,10 +346,142 @@ function FragmentRows({
   onToggle,
   onToggleActive,
   activeSaving,
+  onSaveField,
   contractorDocs,
+  contractorInvoices,
   docTypeMap,
-  onOpenViewer,
 }) {
+  const [fieldState, setFieldState] = useState({})
+  const [selectedDocId, setSelectedDocId] = useState(null)
+  const [selectedInvoiceId, setSelectedInvoiceId] = useState(null)
+
+  const invoiceDocIds = useMemo(() => new Set(contractorInvoices.map((row) => row.document_id)), [contractorInvoices])
+  const generalDocs = useMemo(
+    () => contractorDocs.filter((doc) => !invoiceDocIds.has(doc.id) && !INVOICE_DOCUMENT_TYPES.has(docTypeMap.get(String(doc.document_type_id))?.code)),
+    [contractorDocs, docTypeMap, invoiceDocIds],
+  )
+
+  const preferredDocId = generalDocs[0]?.id || null
+  const preferredInvoiceId = contractorInvoices[0]?.id || null
+  const knownDocIds = useMemo(() => {
+    const out = new Set()
+    for (const row of contractorInvoices) out.add(row.document_id)
+    for (const row of generalDocs) out.add(row.id)
+    return out
+  }, [contractorInvoices, generalDocs])
+  const effectiveSelectedDocId = selectedDocId && knownDocIds.has(selectedDocId) ? selectedDocId : preferredDocId
+  const knownInvoiceIds = useMemo(() => new Set(contractorInvoices.map((row) => row.id)), [contractorInvoices])
+  const effectiveSelectedInvoiceId = selectedInvoiceId && knownInvoiceIds.has(selectedInvoiceId) ? selectedInvoiceId : preferredInvoiceId
+  const selectedKind = effectiveSelectedInvoiceId ? 'invoice' : (effectiveSelectedDocId ? 'document' : null)
+  const docBlobQuery = useQuery({
+    queryKey: ['sub-contractor-doc-blob', selectedKind, effectiveSelectedDocId, effectiveSelectedInvoiceId],
+    queryFn: () => {
+      if (selectedKind === 'invoice' && effectiveSelectedInvoiceId) {
+        return documentsApi.invoiceFileBlob(effectiveSelectedInvoiceId)
+      }
+      return documentsApi.fileBlob(effectiveSelectedDocId)
+    },
+    enabled: Boolean(selectedKind && (effectiveSelectedInvoiceId || effectiveSelectedDocId)),
+  })
+  const viewerBlobUrl = useMemo(() => {
+    if (!docBlobQuery.data?.blob) return ''
+    return URL.createObjectURL(docBlobQuery.data.blob)
+  }, [docBlobQuery.data])
+  useEffect(() => {
+    return () => {
+      if (viewerBlobUrl) URL.revokeObjectURL(viewerBlobUrl)
+    }
+  }, [viewerBlobUrl])
+
+  const currentDocName = useMemo(() => {
+    const invoice = contractorInvoices.find((row) => row.id === effectiveSelectedInvoiceId)
+    if (invoice) return getInvoiceFilename(invoice)
+    const doc = generalDocs.find((row) => row.id === effectiveSelectedDocId)
+    return preferredDocumentName(doc)
+  }, [contractorInvoices, generalDocs, effectiveSelectedDocId, effectiveSelectedInvoiceId])
+
+  const setFieldMode = (key, patch) => {
+    setFieldState((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), ...patch } }))
+  }
+
+  const enterEdit = (field) => {
+    if (activeSaving) return
+    setFieldMode(field, {
+      mode: 'edit',
+      draft: contractor[field] == null ? '' : String(contractor[field]),
+      error: '',
+    })
+  }
+
+  const cancelEdit = (field) => {
+    setFieldMode(field, { mode: 'view', draft: '', error: '' })
+  }
+
+  const saveField = async (field) => {
+    const state = fieldState[field] || {}
+    const draft = state.draft ?? (contractor[field] == null ? '' : String(contractor[field]))
+    setFieldMode(field, { mode: 'saving', error: '' })
+    try {
+      await onSaveField(contractor.id, field, draft)
+      setFieldMode(field, { mode: 'saved', error: '' })
+      window.setTimeout(() => {
+        setFieldMode(field, { mode: 'view', error: '' })
+      }, 1200)
+    } catch (err) {
+      setFieldMode(field, { mode: 'error', error: readableError(err) })
+    }
+  }
+
+  const renderEditableField = (field) => {
+    const state = fieldState[field.key] || { mode: 'view', draft: '', error: '' }
+    const displayValue = contractor[field.key] == null || contractor[field.key] === '' ? '—' : String(contractor[field.key])
+    const isEditing = state.mode === 'edit' || state.mode === 'error'
+    const isSaving = state.mode === 'saving'
+    return (
+      <div key={field.key} className="rounded border border-border-glow/40 bg-bg-base/20 p-2">
+        <p className="text-[10px] uppercase tracking-[0.12em] text-text-muted">{field.label}</p>
+        {isEditing ? (
+          <>
+            <input
+              className="askb-input mt-1 h-9"
+              autoFocus
+              value={state.draft ?? ''}
+              disabled={isSaving}
+              onClick={(event) => event.stopPropagation()}
+              onChange={(event) => setFieldMode(field.key, { draft: event.target.value })}
+              onKeyDown={(event) => {
+                event.stopPropagation()
+                if (event.key === 'Enter') {
+                  event.preventDefault()
+                  saveField(field.key)
+                }
+                if (event.key === 'Escape') {
+                  event.preventDefault()
+                  cancelEdit(field.key)
+                }
+              }}
+            />
+            {state.error && <p className="mt-1 text-[11px] text-danger">{state.error}</p>}
+          </>
+        ) : (
+          <button
+            type="button"
+            className="mt-1 w-full text-left text-sm text-text-primary hover:text-accent-soft"
+            onClick={(event) => {
+              event.stopPropagation()
+              enterEdit(field.key)
+            }}
+          >
+            {displayValue}
+          </button>
+        )}
+        <p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-text-faint">
+          {isSaving ? 'saving' : state.mode === 'saved' ? 'saved' : state.mode === 'error' ? 'error' : 'view'}
+        </p>
+      </div>
+    )
+  }
+
   return (
     <>
       <tr
@@ -463,76 +526,125 @@ function FragmentRows({
       {isOpen && (
         <tr className="border-b border-border-glow/50 bg-bg-elev/30">
           <td colSpan={7} className="px-3 py-3">
-            <div className="grid gap-3 text-sm text-text-muted">
+            <div className="grid gap-4 xl:grid-cols-[52%_48%]">
               <div className="rounded border border-border-glow bg-bg-base/30 p-3">
-                <p className="text-[10px] uppercase tracking-[0.22em] text-text-faint">Adresse</p>
-                <p className="mt-1">
-                  {contractor.contractor_street || '—'} {contractor.contractor_house_number || ''},{' '}
-                  {contractor.contractor_postal_code || '—'} {contractor.contractor_city || '—'},{' '}
-                  {contractor.contractor_country || '—'}
-                </p>
-              </div>
-              <div className="rounded border border-border-glow bg-bg-base/30 p-3">
-                <p className="mb-2 text-[10px] uppercase tracking-[0.22em] text-text-faint">
-                  Scheine / Dokumente ({contractorDocs.length})
-                </p>
-                {!contractorDocs.length ? (
-                  <p className="text-xs text-text-muted">Keine Dokumente vorhanden.</p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full min-w-[980px] border-collapse text-xs">
-                      <thead className="text-text-muted uppercase tracking-[0.12em]">
-                        <tr className="border-b border-border-glow/40">
-                          <th className="px-2 py-2 text-left">Datei</th>
-                          <th className="px-2 py-2 text-left">Typ</th>
-                          <th className="px-2 py-2 text-left">Ablauf</th>
-                          <th className="px-2 py-2 text-left">Status</th>
-                          <th className="px-2 py-2 text-left">Text (PL)</th>
-                          <th className="px-2 py-2 text-left">Übersetzung (DE)</th>
-                          <th className="px-2 py-2 text-left">Viewer</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {contractorDocs.map((doc) => {
-                          const status = docStatus(doc.valid_until)
-                          const type = docTypeMap.get(String(doc.document_type_id))
-                          return (
-                            <tr key={doc.id} className="border-b border-border-glow/30 align-top">
-                              <td className="px-2 py-2 text-text-primary">{doc.original_filename || '—'}</td>
-                              <td className="px-2 py-2 text-text-muted">
-                                {type?.label_de || type?.code || doc.document_type_id}
-                              </td>
-                              <td className="px-2 py-2 text-text-muted">{formatDate(doc.valid_until)}</td>
-                              <td className="px-2 py-2">
-                                <span className={`inline-flex rounded border px-2 py-0.5 text-[10px] uppercase tracking-[0.12em] ${docStatusClass(status)}`}>
-                                  {docStatusText(status)}
-                                </span>
-                              </td>
-                              <td className="px-2 py-2 text-text-muted">
-                                <p className="max-w-[220px] truncate">{doc.ocr_text || '—'}</p>
-                              </td>
-                              <td className="px-2 py-2 text-text-muted">
-                                <p className="max-w-[220px] truncate">{doc.translation_text_de || '—'}</p>
-                              </td>
-                              <td className="px-2 py-2">
-                                <button
-                                  type="button"
-                                  className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    onOpenViewer(doc.id)
-                                  }}
-                                >
-                                  Popup
-                                </button>
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
+                <p className="text-[10px] uppercase tracking-[0.2em] text-text-faint">Dokumente</p>
+                <div className="mt-2 space-y-2">
+                  <div>
+                    <p className="text-[10px] uppercase tracking-[0.12em] text-text-muted">
+                      Rechnungen ({contractorInvoices.length})
+                    </p>
+                    {!contractorInvoices.length ? (
+                      <p className="mt-1 text-xs text-text-muted">Keine Rechnungen vorhanden.</p>
+                    ) : (
+                      <div className="mt-1 max-h-36 overflow-auto rounded border border-border-glow/30">
+                        <table className="w-full text-xs">
+                          <tbody>
+                            {contractorInvoices.map((row) => (
+                              <tr key={row.id} className="border-t border-border-glow/20">
+                                <td className="px-2 py-1 text-text-primary">{getInvoiceFilename(row)}</td>
+                                <td className="px-2 py-1 text-text-muted">{row.invoice_date || '—'}</td>
+                                <td className="px-2 py-1">
+                                  <button
+                                    type="button"
+                                    className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      setSelectedInvoiceId(row.id)
+                                      setSelectedDocId(null)
+                                    }}
+                                  >
+                                    Viewer
+                                  </button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
                   </div>
-                )}
+                  <div>
+                    <p className="text-[10px] uppercase tracking-[0.12em] text-text-muted">
+                      Allgemeine Dokumente ({generalDocs.length})
+                    </p>
+                    {!generalDocs.length ? (
+                      <p className="mt-1 text-xs text-text-muted">Keine allgemeinen Dokumente vorhanden.</p>
+                    ) : (
+                      <div className="mt-1 max-h-36 overflow-auto rounded border border-border-glow/30">
+                        <table className="w-full text-xs">
+                          <tbody>
+                            {generalDocs.map((doc) => {
+                              const status = docStatus(doc.valid_until)
+                              const type = docTypeMap.get(String(doc.document_type_id))
+                              return (
+                                <tr key={doc.id} className="border-t border-border-glow/20">
+                                  <td className="px-2 py-1 text-text-primary">{preferredDocumentName(doc)}</td>
+                                  <td className="px-2 py-1 text-text-muted">{type?.label_de || type?.code || '—'}</td>
+                                  <td className="px-2 py-1">
+                                    <span
+                                      className={`inline-flex rounded border px-2 py-0.5 text-[10px] uppercase tracking-[0.12em] ${docStatusClass(status)}`}
+                                    >
+                                      {docStatusText(status)}
+                                    </span>
+                                  </td>
+                                  <td className="px-2 py-1">
+                                    <button
+                                      type="button"
+                                      className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
+                                      onClick={(event) => {
+                                        event.stopPropagation()
+                                        setSelectedDocId(doc.id)
+                                        setSelectedInvoiceId(null)
+                                      }}
+                                    >
+                                      Viewer
+                                    </button>
+                                  </td>
+                                </tr>
+                              )
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </div>
+                <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-2">
+                  {!selectedKind ? (
+                    <p className="text-xs text-text-muted">Kein Dokument ausgewählt.</p>
+                  ) : (
+                    <>
+                      <p className="mb-2 text-xs text-text-muted">{currentDocName}</p>
+                      {docBlobQuery.isLoading && (
+                        <p className="mb-2 text-xs text-text-muted">Datei wird geladen…</p>
+                      )}
+                      {docBlobQuery.isError && (
+                        <p className="mb-2 text-xs text-danger">
+                          Viewer-Fehler: {readableError(docBlobQuery.error)}
+                        </p>
+                      )}
+                      {viewerBlobUrl ? (
+                        <iframe
+                          title={`contractor-inline-viewer-${contractor.id}`}
+                          src={viewerBlobUrl}
+                          className="h-[460px] w-full bg-white"
+                        />
+                      ) : (
+                        <p className="text-xs text-text-muted">Keine Viewer-Vorschau verfügbar.</p>
+                      )}
+                    </>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded border border-border-glow bg-bg-base/30 p-3">
+                <p className="mb-2 text-[10px] uppercase tracking-[0.2em] text-text-faint">
+                  Werte (Inline editierbar)
+                </p>
+                <div className="grid gap-2 md:grid-cols-2">
+                  {CONTRACTOR_EDIT_FIELDS.map((field) => renderEditableField(field))}
+                </div>
               </div>
             </div>
           </td>

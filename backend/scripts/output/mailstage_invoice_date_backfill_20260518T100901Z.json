@@ -1,0 +1,19 @@
+{
+  "generated_at": "2026-05-18T10:09:01.491032+00:00",
+  "limit": 500,
+  "processed": 1,
+  "updated": 1,
+  "skipped": 0,
+  "ambiguous": 1,
+  "items": [
+    {
+      "document_id": "83c2ee64-9e21-472c-ab33-c3fd05ff4e4e",
+      "changed_fields": [
+        "invoice_date"
+      ],
+      "status": "updated",
+      "invoice_date_reason_code": "invoice_date_label_match_ambiguous",
+      "invoice_date_ambiguous": true
+    }
+  ]
+}

@@ -5,7 +5,7 @@ import uuid
 from datetime import date, datetime
 from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Index, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -18,13 +18,19 @@ class DocumentInvoice(Base, TimestampMixin, SoftDeleteMixin):
     __tablename__ = "documents_invoices"
 
     id: Mapped[uuid.UUID] = uuid_pk()
-    document_id: Mapped[uuid.UUID] = mapped_column(
+    document_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
         ForeignKey("documents.id", ondelete="CASCADE"),
-        nullable=False,
-        unique=True,
+        nullable=True,
         index=True,
     )
+    storage_data_table: Mapped[str] = mapped_column(String(64), nullable=False, default="documents_invoices", index=True)
+    file_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    original_filename: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    new_filename: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     sender_type: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     sender_reference_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     mandant_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
@@ -52,6 +58,7 @@ class DocumentInvoice(Base, TimestampMixin, SoftDeleteMixin):
     tax_exchange: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
     invoice_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     invoice_nr: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    tax_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
 
     sender_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     sender_firstname: Mapped[str | None] = mapped_column(String(255), nullable=True)

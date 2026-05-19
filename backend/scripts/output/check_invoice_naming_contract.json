@@ -1,0 +1,9 @@
+{
+  "generated_at": "2026-05-18T19:40:06.836167+00:00",
+  "today": "20260518",
+  "sample_name_lieferant": "20260415_abc_lieferant_gmbh_subcontractor_invoice.pdf",
+  "sample_name_subunternehmer": "20260415_kowalski_jan_jan_subcontractor_invoice.pdf",
+  "sample_path_lieferant": "/root/askb/datastore/rechnungseingang/lieferant/20260415_abc_lieferant_gmbh_subcontractor_invoice.pdf",
+  "sample_path_subunternehmer": "/root/askb/datastore/rechnungseingang/subunternehmer/20260415_abc_lieferant_gmbh_jan_subcontractor_invoice.pdf",
+  "violations": []
+}

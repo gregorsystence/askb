@@ -1,0 +1,32 @@
+{
+  "generated_at": "2026-05-18T10:09:02.205910+00:00",
+  "batch5_sample": {
+    "sample_size": 1,
+    "ok_all": false,
+    "items": [
+      {
+        "document_id": "83c2ee64-9e21-472c-ab33-c3fd05ff4e4e",
+        "invoice_id": "6f14aa0d-d95f-4c82-8ec0-5494939a375d",
+        "invoice_date": "2026-03-31",
+        "file_exists": true,
+        "under_target_root": true,
+        "original_filename_set": true,
+        "new_filename_set": false,
+        "sharepoint_copy_status": "pending",
+        "sharepoint_copy_attempts": 0
+      }
+    ]
+  },
+  "sharepoint_observability": {
+    "counts": {
+      "pending": 1,
+      "failed": 0,
+      "done": 0
+    },
+    "retry_due": 1
+  },
+  "stage_exclusion": {
+    "committed_rows_in_stage_table": 9
+  },
+  "acceptance_gate": false
+}

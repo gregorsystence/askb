@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import re
 from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import String, and_, cast, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.contractor import Contractor
@@ -33,20 +36,19 @@ INVOICE_DOCUMENT_CODES = {
 SENDER_TYPES = {"subunternehmer", "lieferant", "kunde", "mandant"}
 CLASSIFICATION_STATUSES = {"not_finalized", "finalized"}
 STRICT_FINALIZE_REQUIRED_FIELDS = [
-    "sender_company",
     "sender_street",
     "sender_hausnr",
     "sender_plz",
     "sender_city",
     "sender_country",
     "sender_email",
-    "recipient_company",
     "recipient_street",
     "recipient_hausnr",
     "recipient_plz",
     "recipient_city",
     "recipient_country",
     "invoice_nr",
+    "invoice_date",
 ]
 
 
@@ -147,8 +149,23 @@ def _safe_date(value: Any) -> date | None:
         return None
     if isinstance(value, date):
         return value
+    text = str(value).strip()
+    if not text:
+        return None
     try:
-        return date.fromisoformat(str(value))
+        return date.fromisoformat(text)
+    except Exception:
+        pass
+    dmy = re.fullmatch(r"(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})", text)
+    if not dmy:
+        return None
+    day = int(dmy.group(1))
+    month = int(dmy.group(2))
+    year = int(dmy.group(3))
+    if year < 100:
+        year = 2000 + year if year <= 69 else 1900 + year
+    try:
+        return date(year, month, day)
     except Exception:
         return None
 
@@ -171,6 +188,14 @@ def _validate_invoice_fields_for_finalize(payload: dict[str, Any], row: Document
         value = payload.get(field) if field in payload else getattr(row, field, None)
         if str(value or "").strip() == "":
             errors[field] = "required"
+    sender_name = payload.get("sender_name") if "sender_name" in payload else row.sender_name
+    sender_company = payload.get("sender_company") if "sender_company" in payload else row.sender_company
+    if str(sender_company or "").strip() == "" and str(sender_name or "").strip() == "":
+        errors["sender_company_or_sender_name"] = "required"
+    recipient_name = payload.get("recipient_name") if "recipient_name" in payload else row.recipient_name
+    recipient_company = payload.get("recipient_company") if "recipient_company" in payload else row.recipient_company
+    if str(recipient_company or "").strip() == "" and str(recipient_name or "").strip() == "":
+        errors["recipient_company_or_recipient_name"] = "required"
     gross_value = payload.get("value_gross_euro") if "value_gross_euro" in payload else row.value_gross_euro
     total_value = payload.get("value_euro") if "value_euro" in payload else row.value_euro
     if not _looks_numeric(gross_value) and not _looks_numeric(total_value):
@@ -214,6 +239,8 @@ def list_invoice_rows(
     db: Session,
     *,
     sender_type: str | None = None,
+    sender_firstname: str | None = None,
+    sender_lastname: str | None = None,
     invoice_type: str | None = None,
     paid_status: str | None = None,
     bb_sync_status: str | None = None,
@@ -237,8 +264,33 @@ def list_invoice_rows(
         stmt = stmt.where(DocumentInvoice.classification_status == classification_status)
     if sender_reference_id:
         stmt = stmt.where(DocumentInvoice.sender_reference_id == sender_reference_id)
+    if sender_firstname or sender_lastname:
+        stmt = stmt.outerjoin(
+            Contractor,
+            and_(
+                DocumentInvoice.sender_type == "subunternehmer",
+                DocumentInvoice.sender_reference_id == cast(Contractor.id, String),
+                Contractor.deleted_at.is_(None),
+            ),
+        )
+    if sender_firstname:
+        needle = f"%{str(sender_firstname).strip()}%"
+        stmt = stmt.where(
+            or_(
+                DocumentInvoice.sender_firstname.ilike(needle),
+                Contractor.contractor_first_name.ilike(needle),
+            )
+        )
+    if sender_lastname:
+        needle = f"%{str(sender_lastname).strip()}%"
+        stmt = stmt.where(
+            or_(
+                DocumentInvoice.sender_name.ilike(needle),
+                Contractor.contractor_name.ilike(needle),
+            )
+        )
     stmt = stmt.limit(max(1, min(limit, 1000)))
-    return db.execute(stmt).scalars().all()
+    return db.execute(stmt).scalars().unique().all()
 
 
 def get_invoice_by_document_id(db: Session, *, document_id: UUID) -> DocumentInvoice | None:
@@ -248,6 +300,340 @@ def get_invoice_by_document_id(db: Session, *, document_id: UUID) -> DocumentInv
             DocumentInvoice.deleted_at.is_(None),
         )
     ).scalar_one_or_none()
+
+
+def get_invoice_by_content_hash(db: Session, *, content_hash: str) -> DocumentInvoice | None:
+    token = str(content_hash or "").strip()
+    if not token:
+        return None
+    return db.execute(
+        select(DocumentInvoice).where(
+            DocumentInvoice.content_hash == token,
+            DocumentInvoice.deleted_at.is_(None),
+        )
+    ).scalar_one_or_none()
+
+
+def upsert_invoice_by_storage_payload(
+    db: Session,
+    *,
+    payload: dict[str, Any],
+    source_stage_item_id: UUID | None = None,
+) -> DocumentInvoice:
+    content_hash = str(payload.get("content_hash") or "").strip()
+    if not content_hash:
+        raise ValueError("content_hash_required")
+    row = get_invoice_by_content_hash(db, content_hash=content_hash)
+    if row is None:
+        row = DocumentInvoice(
+            content_hash=content_hash,
+            storage_data_table=str(payload.get("storage_data_table") or "documents_invoices"),
+        )
+        db.add(row)
+        db.flush()
+    row.storage_data_table = str(payload.get("storage_data_table") or row.storage_data_table or "documents_invoices")
+    row.file_path = str(payload.get("file_path") or row.file_path or "").strip() or row.file_path
+    row.original_filename = str(payload.get("original_filename") or row.original_filename or "").strip() or row.original_filename
+    row.new_filename = str(payload.get("new_filename") or row.new_filename or "").strip() or row.new_filename
+    row.mime_type = str(payload.get("mime_type") or row.mime_type or "").strip() or row.mime_type
+    if payload.get("size_bytes") is not None:
+        try:
+            row.size_bytes = int(payload.get("size_bytes"))
+        except Exception:
+            pass
+    if source_stage_item_id is not None:
+        row.source_stage_item_id = source_stage_item_id
+    if "sender_type" in payload:
+        row.sender_type = str(payload.get("sender_type") or "").strip() or None
+    if "sender_reference_id" in payload:
+        row.sender_reference_id = str(payload.get("sender_reference_id") or "").strip() or None
+    for key in (
+        "invoice_type",
+        "paid_status",
+        "classification_status",
+        "classification_status_comment",
+        "invoice_nr",
+        "sender_name",
+        "sender_firstname",
+        "sender_company",
+        "sender_street",
+        "sender_email",
+        "sender_hausnr",
+        "sender_plz",
+        "sender_city",
+        "sender_country",
+        "recipient_name",
+        "recipient_firstname",
+        "recipient_company",
+        "recipient_street",
+        "recipient_hausnr",
+        "recipient_city",
+        "recipient_plz",
+        "recipient_country",
+        "tax_id",
+        "invoices_text_original",
+        "invoice_text_german",
+        "policy_decision_version",
+        "notes",
+    ):
+        if key in payload:
+            setattr(row, key, payload.get(key))
+    if "invoice_date" in payload:
+        row.invoice_date = _safe_date(payload.get("invoice_date"))
+    if "tax_id" in payload:
+        row.tax_id = str(payload.get("tax_id") or "").strip()[:64] or None
+    if "value_euro" in payload:
+        row.value_euro = _safe_decimal(payload.get("value_euro"))
+    if "value_net_euro" in payload:
+        row.value_net_euro = _safe_decimal(payload.get("value_net_euro"))
+    if "value_vat_euro" in payload:
+        row.value_vat_euro = _safe_decimal(payload.get("value_vat_euro"))
+    if "value_vat_percent" in payload:
+        row.value_vat_percent = _safe_decimal(payload.get("value_vat_percent"))
+    if "value_gross_euro" in payload:
+        row.value_gross_euro = _safe_decimal(payload.get("value_gross_euro"))
+    row.tax_exchange = bool(payload.get("tax_exchange", row.tax_exchange))
+    if row.value_euro is None and row.value_gross_euro is not None:
+        row.value_euro = row.value_gross_euro
+    policy_contract = evaluate_policy(
+        context=InvoiceInputContext(
+            document_id=str(row.document_id) if row.document_id else None,
+            stage_item_id=str(source_stage_item_id) if source_stage_item_id else None,
+            sender_email=row.sender_email,
+            text_original=row.invoices_text_original,
+            text_german=row.invoice_text_german,
+        ),
+        proposals=InvoiceProposalSet(
+            deterministic={
+                "invoice_nr": row.invoice_nr,
+                "invoice_date": row.invoice_date.isoformat() if row.invoice_date else None,
+                "value_euro": row.value_euro,
+                "value_net_euro": row.value_net_euro,
+                "value_vat_euro": row.value_vat_euro,
+                "value_vat_percent": row.value_vat_percent,
+                "value_gross_euro": row.value_gross_euro,
+                "tax_exchange": row.tax_exchange,
+                "sender_company": row.sender_company,
+                "recipient_company": row.recipient_company,
+                "recipient_name": row.recipient_name,
+                "recipient_firstname": row.recipient_firstname,
+            },
+            learned={},
+            llm={},
+            typed_llm={},
+        ),
+    )
+    final_fields = dict(policy_contract.final_fields or {})
+    if "invoice_nr" in final_fields:
+        row.invoice_nr = final_fields.get("invoice_nr")
+    if "value_euro" in final_fields:
+        row.value_euro = _safe_decimal(final_fields.get("value_euro"))
+    if "value_net_euro" in final_fields:
+        row.value_net_euro = _safe_decimal(final_fields.get("value_net_euro"))
+    if "value_vat_euro" in final_fields:
+        row.value_vat_euro = _safe_decimal(final_fields.get("value_vat_euro"))
+    if "value_vat_percent" in final_fields:
+        row.value_vat_percent = _safe_decimal(final_fields.get("value_vat_percent"))
+    if "value_gross_euro" in final_fields:
+        row.value_gross_euro = _safe_decimal(final_fields.get("value_gross_euro"))
+    if "tax_exchange" in final_fields:
+        row.tax_exchange = bool(final_fields.get("tax_exchange"))
+    row.policy_contract = json.loads(json.dumps(policy_contract.model_dump(), ensure_ascii=False, default=str))
+    row.policy_decision_version = policy_contract.policy_version
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def _parse_invoice_date_from_text(text: str | None) -> tuple[date | None, dict[str, Any]]:
+    from app.services.matchers.invoice_bool import extract_invoice_date_with_evidence
+
+    evidence = extract_invoice_date_with_evidence(text)
+    value = evidence.get("value")
+    parsed = _safe_date(value) if value else None
+    candidate_values: list[str] = []
+    for item in evidence.get("candidates") or []:
+        if isinstance(item, dict):
+            candidate = item.get("value")
+            if candidate:
+                candidate_values.append(str(candidate))
+        elif item:
+            candidate_values.append(str(item))
+    return parsed, {
+        "reason_code": evidence.get("reason_code") or "invoice_date_not_found",
+        "ambiguous": bool(evidence.get("ambiguous")),
+        "candidates": candidate_values[:8],
+    }
+
+
+def hydrate_invoice_missing_fields(
+    db: Session,
+    *,
+    document_id: UUID,
+) -> tuple[DocumentInvoice, dict[str, Any]]:
+    row = get_invoice_by_document_id(db, document_id=document_id)
+    if row is None:
+        raise ValueError("Invoice metadata not found")
+    doc = db.get(Document, document_id)
+    if doc is None or doc.deleted_at is not None:
+        raise ValueError("Document not found")
+
+    payload: dict[str, Any] = {"_fill_only_missing": True}
+    changed_fields: list[str] = []
+
+    date_meta: dict[str, Any] = {"reason_code": "invoice_date_already_present", "ambiguous": False, "candidates": []}
+    if row.invoice_date is None:
+        text_candidates = [
+            row.invoice_text_german,
+            row.invoices_text_original,
+            doc.translation_text_de,
+            doc.ocr_text,
+        ]
+        parsed_date: date | None = None
+        for candidate in text_candidates:
+            parsed_date, date_meta = _parse_invoice_date_from_text(candidate)
+            if parsed_date:
+                break
+        if parsed_date:
+            payload["invoice_date"] = parsed_date.isoformat()
+            changed_fields.append("invoice_date")
+
+    if len(payload) == 1:
+        return row, {"changed_fields": [], "status": "no_missing_fields_filled", "invoice_date_meta": date_meta}
+
+    # Backfill path must stay minimal and deterministic: only set invoice_date
+    # without re-running the full policy write pipeline.
+    row.invoice_date = _safe_date(payload.get("invoice_date"))
+    db.commit()
+    db.refresh(row)
+    return row, {"changed_fields": changed_fields, "status": "updated", "invoice_date_meta": date_meta}
+
+
+def hydrate_missing_invoices(
+    db: Session,
+    *,
+    limit: int = 100,
+) -> dict[str, Any]:
+    rows = db.execute(
+        select(DocumentInvoice)
+        .where(
+            DocumentInvoice.deleted_at.is_(None),
+            DocumentInvoice.invoice_date.is_(None),
+        )
+        .order_by(DocumentInvoice.created_at.desc())
+        .limit(max(1, min(limit, 1000)))
+    ).scalars().all()
+    processed = 0
+    updated = 0
+    skipped = 0
+    ambiguous = 0
+    details: list[dict[str, Any]] = []
+    for row in rows:
+        processed += 1
+        try:
+            refreshed, meta = hydrate_invoice_missing_fields(db, document_id=row.document_id)
+            if meta.get("changed_fields"):
+                updated += 1
+            else:
+                skipped += 1
+            date_meta = dict(meta.get("invoice_date_meta") or {})
+            if bool(date_meta.get("ambiguous")):
+                ambiguous += 1
+            details.append(
+                {
+                    "document_id": str(refreshed.document_id),
+                    "changed_fields": list(meta.get("changed_fields") or []),
+                    "status": meta.get("status"),
+                    "invoice_date_reason_code": date_meta.get("reason_code"),
+                    "invoice_date_ambiguous": bool(date_meta.get("ambiguous")),
+                }
+            )
+        except ValueError as exc:
+            details.append({"document_id": str(row.document_id), "status": str(exc), "changed_fields": []})
+    return {
+        "processed": processed,
+        "updated": updated,
+        "skipped": skipped,
+        "ambiguous": ambiguous,
+        "items": details,
+    }
+
+
+def invoice_storage_consistency(
+    db: Session,
+    *,
+    invoices_root: Path,
+    legacy_root: Path,
+    sample_limit: int = 200,
+    verify_hash: bool = False,
+) -> dict[str, Any]:
+    invoice_rows = db.execute(
+        select(DocumentInvoice, Document)
+        .join(Document, Document.id == DocumentInvoice.document_id)
+        .where(
+            DocumentInvoice.deleted_at.is_(None),
+            Document.deleted_at.is_(None),
+        )
+    ).all()
+
+    referenced_paths: set[str] = set()
+    samples: list[dict[str, Any]] = []
+    status_counts = {"ok": 0, "missing_file": 0, "missing_db_row": 0, "hash_mismatch": 0}
+
+    for invoice_row, document_row in invoice_rows:
+        path_str = str(document_row.file_path or "").strip()
+        path = Path(path_str) if path_str else None
+        if path is not None:
+            referenced_paths.add(str(path.resolve()))
+        status = "ok"
+        size_bytes = None
+        if path is None or not path.exists():
+            status = "missing_file"
+        else:
+            size_bytes = path.stat().st_size
+            if verify_hash and document_row.content_hash:
+                actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+                if actual_hash != str(document_row.content_hash):
+                    status = "hash_mismatch"
+
+        status_counts[status] = status_counts.get(status, 0) + 1
+        if len(samples) < max(10, min(sample_limit, 500)):
+            samples.append(
+                {
+                    "status": status,
+                    "invoice_id": str(invoice_row.id),
+                    "document_id": str(document_row.id),
+                    "invoice_nr": invoice_row.invoice_nr,
+                    "file_path": path_str or None,
+                    "document_file_name": document_row.original_filename,
+                    "content_hash": document_row.content_hash,
+                    "size_bytes": size_bytes,
+                }
+            )
+
+    invoice_files: list[str] = []
+    for root in (invoices_root, legacy_root):
+        if root.exists():
+            for file in root.rglob("*"):
+                if file.is_file():
+                    invoice_files.append(str(file.resolve()))
+    orphan_files = [path for path in invoice_files if path not in referenced_paths]
+
+    return {
+        "summary": {
+            "rows_checked": len(invoice_rows),
+            "status_counts": status_counts,
+            "referenced_files": len(referenced_paths),
+            "scanned_invoice_files": len(invoice_files),
+            "orphan_file_count": len(orphan_files),
+        },
+        "samples": samples[: max(1, min(sample_limit, 500))],
+        "orphan_files_sample": orphan_files[:100],
+        "roots": {
+            "invoices_root": str(invoices_root),
+            "legacy_root": str(legacy_root),
+        },
+    }
 
 
 def upsert_invoice_by_document_id(
@@ -318,6 +704,7 @@ def upsert_invoice_by_document_id(
         "recipient_city",
         "recipient_plz",
         "recipient_country",
+        "tax_id",
         "invoices_text_original",
         "invoice_text_german",
         "policy_decision_version",
@@ -375,6 +762,9 @@ def upsert_invoice_by_document_id(
     if "invoice_date" in payload:
         if not fill_only_missing or row.invoice_date is None:
             row.invoice_date = _safe_date(payload.get("invoice_date"))
+    if "tax_id" in payload:
+        if not fill_only_missing or row.tax_id in (None, ""):
+            row.tax_id = str(payload.get("tax_id") or "").strip()[:64] or None
     if "is_booked" in payload:
         row.is_booked = bool(payload.get("is_booked"))
     if "booked_at" in payload:
@@ -412,6 +802,7 @@ def upsert_invoice_by_document_id(
         proposals=InvoiceProposalSet(
             deterministic={
                 "invoice_nr": payload.get("invoice_nr", row.invoice_nr),
+                "invoice_date": payload.get("invoice_date", row.invoice_date.isoformat() if row.invoice_date else None),
                 "value_euro": payload.get("value_euro", row.value_euro),
                 "value_net_euro": payload.get("value_net_euro", row.value_net_euro),
                 "value_vat_euro": payload.get("value_vat_euro", row.value_vat_euro),
@@ -454,7 +845,7 @@ def upsert_invoice_by_document_id(
         row.value_gross_euro = _safe_decimal(final_fields.get("value_gross_euro"))
     if "tax_exchange" in final_fields:
         row.tax_exchange = bool(final_fields.get("tax_exchange"))
-    row.policy_contract = policy_contract.model_dump()
+    row.policy_contract = json.loads(json.dumps(policy_contract.model_dump(), ensure_ascii=False, default=str))
     row.policy_decision_version = policy_contract.policy_version
 
     field_errors = _validate_invoice_fields_for_finalize(payload, row)
@@ -488,7 +879,7 @@ def upsert_invoice_by_document_id(
         text_original=row.invoices_text_original,
         accepted_fields=dict(policy_contract.accepted_fields or {}),
         corrected_fields=corrected_fields,
-        source_kind="manual" if payload.get("manual_override") else "auto",
+        source_kind="manual_corrected" if payload.get("manual_override") else "auto_finalized",
     )
 
     db.commit()
@@ -507,7 +898,9 @@ def push_invoice_to_buchhaltungsbutler(
     if row is None:
         raise ValueError("Invoice metadata not found")
     doc = db.get(Document, document_id)
-    if doc is None or doc.deleted_at is not None:
+    if (doc is None or doc.deleted_at is not None) and row.file_path:
+        doc = None
+    elif doc is None or doc.deleted_at is not None:
         raise ValueError("Document not found")
     if row.classification_status != "finalized":
         raise ValueError("invoice_not_finalized")
@@ -528,7 +921,7 @@ def push_invoice_to_buchhaltungsbutler(
         "sender_type": row.sender_type,
         "sender_reference_id": row.sender_reference_id,
         "paid_status": row.paid_status,
-        "file_name": doc.original_filename,
+        "file_name": row.original_filename or (doc.original_filename if doc else None),
     }
     payload = {k: v for k, v in payload.items() if v not in (None, "")}
 

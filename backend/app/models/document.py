@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import date
+from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
@@ -14,6 +14,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    DateTime,
 )
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -46,6 +47,8 @@ class DocumentType(Base, TimestampMixin, SoftDeleteMixin):
     )
     label_de: Mapped[str] = mapped_column(String(128), nullable=False)
     file_format: Mapped[str] = mapped_column(String(16), nullable=False, default="PDF")
+    storage_target_table: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    storage_data_table: Mapped[str | None] = mapped_column(String(64), nullable=True)
     has_expiry: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_mandatory_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
@@ -63,6 +66,7 @@ class Document(Base, TimestampMixin, SoftDeleteMixin):
 
     file_path: Mapped[str] = mapped_column(String(1024), nullable=False)
     original_filename: Mapped[str] = mapped_column(String(512), nullable=False)
+    new_filename: Mapped[str | None] = mapped_column(String(512), nullable=True)
     mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
     size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
@@ -88,6 +92,11 @@ class Document(Base, TimestampMixin, SoftDeleteMixin):
     reference_no: Mapped[str | None] = mapped_column(String(128), nullable=True)
     content_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     sharepoint_item_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    sharepoint_copy_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    sharepoint_copy_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sharepoint_copy_last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    sharepoint_copy_last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    sharepoint_copy_next_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     document_group_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True), nullable=True
@@ -134,5 +143,6 @@ class Document(Base, TimestampMixin, SoftDeleteMixin):
         Index("ix_documents_type_expiry", "document_type_id", "valid_until"),
         Index("ix_documents_content_hash", "content_hash"),
         Index("ix_documents_sharepoint_item_id", "sharepoint_item_id"),
+        Index("ix_documents_sp_copy_status", "sharepoint_copy_status"),
         Index("ix_documents_group", "document_group_id"),
     )

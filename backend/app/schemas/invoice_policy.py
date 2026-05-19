@@ -17,6 +17,8 @@ class InvoiceInputContext(BaseModel):
 
 
 class InvoiceProposalSet(BaseModel):
+    db_master: dict[str, Any] = Field(default_factory=dict)
+    db_history: dict[str, Any] = Field(default_factory=dict)
     deterministic: dict[str, Any] = Field(default_factory=dict)
     learned: dict[str, Any] = Field(default_factory=dict)
     llm: dict[str, Any] = Field(default_factory=dict)
@@ -47,4 +49,8 @@ class FinalizeContract(BaseModel):
     blocking_reasons: list[str] = Field(default_factory=list)
     validation_flags: list[str] = Field(default_factory=list)
     required_missing: list[str] = Field(default_factory=list)
+    field_status: dict[str, str] = Field(default_factory=dict)
+    logical_complete_count: int = 0
+    logical_complete_total: int = 0
+    finalize_contract_complete: bool = False
 

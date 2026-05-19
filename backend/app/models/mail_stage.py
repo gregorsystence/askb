@@ -111,6 +111,8 @@ class MailStageAttachment(Base, TimestampMixin, SoftDeleteMixin):
     extracted_classification: Mapped[str | None] = mapped_column(String(64), nullable=True)
     existing_document_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     is_duplicate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    exclude_from_commit: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    exclude_reason_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("mail_stage_item_id", "file_hash", name="uq_mail_stage_attachment_hash_per_item"),

@@ -1,0 +1,12 @@
+{
+  "generated_at": "2026-05-18T19:31:11.961596+00:00",
+  "apply": false,
+  "threshold": 0.65,
+  "scanned": 0,
+  "updated": 0,
+  "skipped_low_confidence": 0,
+  "skipped_no_text": 0,
+  "skipped_not_found": 0,
+  "ambiguous_taken": 0,
+  "samples": []
+}

@@ -19,6 +19,8 @@ ALLOWED_CLASSIFICATION_TYPES = {
 }
 
 ALLOWED_ENTITY_KINDS = {"subunternehmer", "kunde", "mandant", "lieferant", "unknown"}
+ALLOWED_STAGE_PROCESSING_STATES = {"staged", "discarded", "needs_review", "error", "committed"}
+ALLOWED_STAGE_STATUS_LABELS = {"processing", "needs_review", "ready_for_commit", "error", "no_documents"}
 
 
 class EmailStagePreflightResponse(BaseModel):
@@ -56,6 +58,8 @@ class EmailStageAttachmentRead(BaseModel):
     resolved_document_id: str | None = None
     existing_document_file_available: bool = False
     is_duplicate: bool
+    exclude_from_commit: bool = False
+    exclude_reason_code: str | None = None
     invoice_prefill: dict | None = None
     invoice_field_meta: dict | None = None
     invoice_fillable_fields: list[str] = Field(default_factory=list)
@@ -65,6 +69,10 @@ class EmailStageAttachmentRead(BaseModel):
     doc_type_confidence: float | None = None
     required_missing: list[str] = Field(default_factory=list)
     validation_flags: list[str] = Field(default_factory=list)
+    finalize_contract: dict | None = None
+    finalize_contract_complete: bool = False
+    logical_complete_count: int = 0
+    logical_complete_total: int = 0
     analysis_status: str | None = None
     analysis_flags: list[str] = Field(default_factory=list)
     analysis_error: str | None = None
@@ -127,6 +135,9 @@ class EmailStageItemRead(BaseModel):
     ocr_done_count: int = 0
     ocr_failed_count: int = 0
     ocr_total_count: int = 0
+    is_ready_for_stage_list: bool = False
+    stage_processing_status: str = "processing"
+    stage_ready_reason_codes: list[str] = Field(default_factory=list)
     existing_document_id_for_type: str | None = None
     existing_document_valid_until: str | None = None
     created_at: datetime
@@ -175,6 +186,7 @@ class EmailStageRunProgressResponse(BaseModel):
     is_stale: bool = False
     stale_for_seconds: int = 0
     phases: dict = Field(default_factory=dict)
+    reconstruction_gate: dict = Field(default_factory=dict)
     counters: dict = Field(default_factory=dict)
     item_counts: dict = Field(default_factory=dict)
     attachment_counts: dict = Field(default_factory=dict)
@@ -192,6 +204,8 @@ class EmailStageLiveMailRead(BaseModel):
     message_id: str
     subject: str | None = None
     sender: str | None = None
+    sender_email: str | None = None
+    sender_name: str | None = None
     received_at: str | None = None
     mail_state: str
     last_step_at: datetime | None = None
@@ -202,6 +216,23 @@ class EmailStageLiveMailRead(BaseModel):
     checks_total: int = 0
     matching_percent: int = 0
     checks: list[EmailStageLiveCheckRead] = Field(default_factory=list)
+    classification_type: str | None = None
+    classification_label_de: str | None = None
+    classification_target_table: str | None = None
+    entity_kind: str | None = None
+    prematch_label: str | None = None
+    prematch_entity_id: str | None = None
+    matching_status: str | None = None
+    matching_quality: str | None = None
+    attachment_count: int = 0
+    has_attachments: bool = False
+    ocr_ready: bool = False
+    is_ready_for_stage_list: bool = False
+    processing_state: str | None = None
+    source_folder_id: str | None = None
+    source_folder_name: str | None = None
+    source_folder_path: str | None = None
+    body_preview: str | None = None
 
 
 class EmailStageRunLiveLogResponse(BaseModel):
@@ -230,7 +261,7 @@ class EmailStageLiveReadTestResponse(BaseModel):
 class EmailStageRunStartRequest(BaseModel):
     top: int = Field(default=50, ge=1, le=200)
     mode: str = Field(default="full", max_length=24)
-    reset_stage: bool = True
+    reset_stage: bool = False
 
 
 class EmailStageReconciliationResponse(BaseModel):
@@ -258,6 +289,11 @@ class EmailStageItemPatchRequest(BaseModel):
     prematch_confidence: float | None = None
     prematch_reason: str | None = None
     matching_status: str | None = Field(default=None, max_length=32)
+
+
+class EmailStageAttachmentPatchRequest(BaseModel):
+    exclude_from_commit: bool | None = None
+    exclude_reason_code: str | None = Field(default=None, max_length=64)
 
 
 class EmailStageResearchEntityHit(BaseModel):
@@ -319,7 +355,6 @@ class EmailStageActionResponse(BaseModel):
 class EmailStageBatchCommitRequest(BaseModel):
     item_ids: list[UUID] = Field(default_factory=list)
     batch_size: int = Field(default=50, ge=1, le=100)
-    only_ready: bool = True
 
 
 class EmailStageBatchCommitChunkResult(BaseModel):
@@ -338,6 +373,18 @@ class EmailStageBatchCommitResponse(BaseModel):
     total_failed: int
     remaining: int
     chunks: list[EmailStageBatchCommitChunkResult] = Field(default_factory=list)
+
+
+class EmailStageManualMergeRequest(BaseModel):
+    document_ids: list[UUID] = Field(default_factory=list)
+    primary_document_id: UUID | None = None
+
+
+class EmailStageManualMergeResponse(BaseModel):
+    ok: bool
+    merged_document_id: str | None = None
+    merged_file_path: str | None = None
+    merged_count: int = 0
 
 
 class EmailStageBatchConfirmRequest(BaseModel):

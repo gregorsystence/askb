@@ -1,0 +1,235 @@
+{
+  "generated_at": "2026-05-17T16:21:59.013170+00:00",
+  "mailbox": "kai@askb.eu",
+  "top": 50,
+  "source_folder_id": null,
+  "items": 30,
+  "attachments": 38,
+  "pdf_attachments": 35,
+  "pdf_with_textlayer": 25,
+  "pdf_with_textlayer_percent": 71.43,
+  "ocr_needed_count": 9,
+  "ocr_needed_percent": 23.68,
+  "vision_candidate_count": 0,
+  "vision_candidate_percent": 0.0,
+  "hash_cache_hits_count": 0,
+  "hash_cache_hits_percent": 0.0,
+  "kpis": {
+    "ready_rate_percent": 13.33,
+    "logical_23_23_count": 0,
+    "logical_23_23_rate_percent": 0.0,
+    "match_precision_percent": 68.42,
+    "rework_rate_percent": 43.33,
+    "race_incidents": 0
+  },
+  "cache_source_breakdown": {
+    "none": 9,
+    "attachment_done": 29
+  },
+  "top_blockers": {
+    "missing_storage_files": 0,
+    "pdf_without_textlayer": 10
+  },
+  "sample_rows": [
+    {
+      "attachment_id": "c1490de1-cc02-4ba0-a5d9-265e3332985f",
+      "item_id": "37d00b0f-d58b-4956-9fdd-ec028423c1e3",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFMW1vDAAA=",
+      "name": "Stundennachweise-Bulkchemie KW 17,18.pdf",
+      "cache_source": "none",
+      "pypdf_text_len": 0,
+      "ocr_needed": true,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "a189cfc4-22e5-494c-996e-2b4cc99ce136",
+      "item_id": "37d00b0f-d58b-4956-9fdd-ec028423c1e3",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFMW1vDAAA=",
+      "name": "Stundennachweise-Hook-Up April 2026.pdf",
+      "cache_source": "none",
+      "pypdf_text_len": 0,
+      "ocr_needed": true,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "429bd90f-95dc-427c-9def-f46bbe3ba98d",
+      "item_id": "65f59e0d-ab0c-406e-8d22-921cce0d2ed5",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFMW1vFAAA=",
+      "name": "2026-04-30_Zugänge_CUB_KW 19 - KW 20.pdf",
+      "cache_source": "none",
+      "pypdf_text_len": 0,
+      "ocr_needed": true,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "1ea82988-61b4-4e85-8185-7bbea73fbf8c",
+      "item_id": "65f59e0d-ab0c-406e-8d22-921cce0d2ed5",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFMW1vFAAA=",
+      "name": "IFD_M4_EHS_Protokoll_2026_KW19.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 3148,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "59a03019-5393-41bf-981e-943ba9d638fb",
+      "item_id": "65f59e0d-ab0c-406e-8d22-921cce0d2ed5",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFMW1vFAAA=",
+      "name": "Treppenhausübersicht vom 06_05_26 FAB + Support.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 18807,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "32448cbe-e6fb-4259-bb7d-77671028b554",
+      "item_id": "135ed268-3d38-42b3-a1b3-aafd17c6a88e",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFNU4SdAAA=",
+      "name": "Faktura 6-2026 - IASP (1).pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 1156,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "e25c2cfc-012a-410b-adef-a69783e0a8c2",
+      "item_id": "dfe2f1a7-07d2-43cc-90bc-ffb6965cf7d3",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LMAAA=",
+      "name": "faktura-06-2026.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 1235,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "254c3d61-bac6-4119-b77e-8f93d5753c60",
+      "item_id": "bba462a6-7641-4c5a-827e-5826bb338fb1",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LOAAA=",
+      "name": "FS 9_P_05_2026.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 2056,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "4b6807fb-b0c8-4fd9-8270-079d1393187b",
+      "item_id": "f6cc574b-2fe2-43c1-afa3-f3358e0842c2",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LTAAA=",
+      "name": "A1 MAKOWSKI.pdf",
+      "cache_source": "none",
+      "pypdf_text_len": 0,
+      "ocr_needed": true,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "81a0e65c-12e9-4a14-a6db-b6a2c3451958",
+      "item_id": "9cc005b3-f67c-49d2-a80c-6d3d8c9aa934",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LXAAA=",
+      "name": "FV 2026.05.009 Ł.Kamiński.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 0,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "b489a3e9-4ee2-4cdd-a1de-6c2f6d91c16d",
+      "item_id": "4ccc7b03-d6d8-4b27-a61a-a4dacabdfafd",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgGAAA=",
+      "name": "Stundennachweis 01.05.26-08.05.26.pdf",
+      "cache_source": "none",
+      "pypdf_text_len": 0,
+      "ocr_needed": true,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "64179965-7bc3-4480-8a2d-230d0c665113",
+      "item_id": "50403c2a-f4f6-4fe6-b69c-2910804263da",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgJAAA=",
+      "name": "Bestellung_677113147_Erweiterung.pdf",
+      "cache_source": "none",
+      "pypdf_text_len": 0,
+      "ocr_needed": true,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "21c1dc26-d0f2-41cb-b3e0-1aa1857fb7e3",
+      "item_id": "6a92ab28-fc2d-4d9c-a56c-85fb7461d375",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgLAAA=",
+      "name": "A1-sig.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 6147,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "07d44108-7aea-4c39-8727-68c67fc26033",
+      "item_id": "8308f84d-e62b-4d69-884b-281ed2dac92c",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgSAAA=",
+      "name": "VAT5UE.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 2277,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "35603506-435c-451e-a2fa-7a9fdd89b9ca",
+      "item_id": "846fc2b7-7192-4335-92d7-16ecc32faa70",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgYAAA=",
+      "name": "IMG_1012.png",
+      "cache_source": "none",
+      "pypdf_text_len": 0,
+      "ocr_needed": true,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "21cb54c2-3b31-4c5f-858d-87243291265f",
+      "item_id": "da43360c-f939-4f87-968c-74db1c4358bc",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LdAAA=",
+      "name": "IMG-20260310-WA0001.jpg",
+      "cache_source": "none",
+      "pypdf_text_len": 0,
+      "ocr_needed": true,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "0bdd7889-eef4-4873-9479-03df438037bb",
+      "item_id": "da43360c-f939-4f87-968c-74db1c4358bc",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LdAAA=",
+      "name": "Zaświadczenie - tworzywa sztuczne MICHAŁ ŁUCZYŃSKI 114_02_2026 1 2 i 3 zgrzewani.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 2381,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "ac1b0ef0-ee44-4b16-97ac-2d6f3e7d4fcf",
+      "item_id": "da43360c-f939-4f87-968c-74db1c4358bc",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFOX4LdAAA=",
+      "name": "A1-ŁUCZYŃSKI (2).pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 6182,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "4f4a8a46-da95-46c8-b742-fc42e9f04b7e",
+      "item_id": "50422996-d177-471f-8223-21ab8253fc7e",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFPtVgEAAA=",
+      "name": "Wydruk-88.pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 7409,
+      "ocr_needed": false,
+      "vision_candidate": false
+    },
+    {
+      "attachment_id": "66d175ff-0e59-4cd3-a136-eb9eee5b7587",
+      "item_id": "bf02991e-b42a-435e-a4f1-609b89189304",
+      "message_id": "AAMkAGE4ODIyNGRhLWMzNTMtNDQ3Zi1hY2M2LWQyYTYyZGQ1MDA1NQBGAAAAAAA6_Nqpltx4RbFdFuRVgfJTBwD6Axp4zQdvQ7pHXGsDaCYVAAAAAAEMAAD6Axp4zQdvQ7pHXGsDaCYVAAFMW1vGAAA=",
+      "name": "2026-05-01 gadzina piotr. - 4.921,00 (1).pdf",
+      "cache_source": "attachment_done",
+      "pypdf_text_len": 989,
+      "ocr_needed": false,
+      "vision_candidate": false
+    }
+  ]
+}

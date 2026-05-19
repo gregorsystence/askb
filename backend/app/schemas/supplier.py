@@ -9,10 +9,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class SupplierBase(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    company: str | None = Field(default=None, max_length=255)
     first_name: str | None = Field(default=None, max_length=255)
     category: str | None = Field(default=None, max_length=128)
     email: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=64)
+    mobile_phone: str | None = Field(default=None, max_length=64)
+    fax_number: str | None = Field(default=None, max_length=64)
     street: str | None = Field(default=None, max_length=4000)
     house_number: str | None = Field(default=None, max_length=32)
     postal_code: str | None = Field(default=None, max_length=32)
@@ -29,10 +32,13 @@ class SupplierCreate(SupplierBase):
 
 class SupplierUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
+    company: str | None = Field(default=None, max_length=255)
     first_name: str | None = Field(default=None, max_length=255)
     category: str | None = Field(default=None, max_length=128)
     email: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=64)
+    mobile_phone: str | None = Field(default=None, max_length=64)
+    fax_number: str | None = Field(default=None, max_length=64)
     street: str | None = Field(default=None, max_length=4000)
     house_number: str | None = Field(default=None, max_length=32)
     postal_code: str | None = Field(default=None, max_length=32)

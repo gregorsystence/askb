@@ -1,0 +1,33 @@
+{
+  "generated_at": "2026-05-18T10:08:02.390450+00:00",
+  "schema_checks": {
+    "documents.new_filename": true,
+    "documents.sharepoint_copy_status": true,
+    "documents_invoices.invoice_date": true
+  },
+  "latest_run_metrics": {
+    "has_run": true,
+    "run_id": "0473d65e-9aeb-4589-bfea-8bfdebd7ab0f",
+    "run_status": "done",
+    "items": 26,
+    "ready_proxy_count": 19,
+    "pending_attachments": 0,
+    "sync_percent_proxy": 73.08
+  },
+  "reset_verification": {
+    "stage_runs": 101,
+    "stage_items": 28,
+    "stage_attachments": 34,
+    "documents": 148,
+    "documents_invoices": 1,
+    "is_clean_reset_state": false
+  },
+  "storage_metrics": {
+    "target_root": "/root/askb/datastore/rechnungseingang",
+    "supplier_root_exists": true,
+    "subcontractor_root_exists": true,
+    "invoice_docs_sampled": 1,
+    "invoice_docs_under_target_root": 1,
+    "invoice_docs_with_new_filename": 0
+  }
+}

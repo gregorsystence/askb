@@ -5,10 +5,13 @@ import { suppliersApi } from '../lib/api'
 function emptyForm() {
   return {
     name: '',
+    company: '',
     first_name: '',
     category: '',
     email: '',
     phone: '',
+    mobile_phone: '',
+    fax_number: '',
     street: '',
     house_number: '',
     postal_code: '',
@@ -107,7 +110,7 @@ export function SuppliersPage() {
 
       <section className="askb-card p-5">
         <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Adressboxen ({rows.length})</p>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           {rows.map((row) => (
             <article
               key={row.id}
@@ -115,8 +118,7 @@ export function SuppliersPage() {
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
-                  <p className="text-xs uppercase tracking-[0.2em] text-text-muted">Firma</p>
-                  <h2 className="mt-1 text-sm text-text-primary">{row.name}</h2>
+                  <h2 className="text-sm text-text-primary">{row.company || row.name}</h2>
                 </div>
                 <button
                   type="button"
@@ -125,10 +127,13 @@ export function SuppliersPage() {
                     setSelectedId(row.id)
                     setForm({
                       name: row.name || '',
+                      company: row.company || '',
                       first_name: row.first_name || '',
                       category: row.category || '',
                       email: row.email || '',
                       phone: row.phone || '',
+                      mobile_phone: row.mobile_phone || '',
+                      fax_number: row.fax_number || '',
                       street: row.street || '',
                       house_number: row.house_number || '',
                       postal_code: row.postal_code || '',
@@ -144,17 +149,23 @@ export function SuppliersPage() {
                   <PencilIcon />
                 </button>
               </div>
-              <div className="mt-3 space-y-1 text-xs text-text-muted">
-                <p>Kategorie: {row.category || '—'}</p>
-                <p>Ansprechpartner: {[row.first_name, row.name].filter(Boolean).join(' ') || row.name}</p>
-                <p>E-Mail: {row.email || '—'}</p>
-                <p>Telefon: {row.phone || '—'}</p>
-                <p>NIP/USt-ID: {row.tax_id || '—'}</p>
-                <p>Status: {row.status || '—'}</p>
+              <div className="mt-3 text-xs text-text-muted">
+                <p>{row.company || row.name || '—'}</p>
+                <p>{[row.first_name, row.name].filter(Boolean).join(' ') || row.name || '—'}</p>
                 <p>{[row.street, row.house_number].filter(Boolean).join(' ') || '—'}</p>
                 <p>{[row.postal_code, row.city].filter(Boolean).join(' ') || '—'}</p>
-                <p>{row.country || '—'}</p>
-                <p>
+                <div className="h-3" />
+                <div className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1">
+                  <span>Fax:</span><span className="text-text-primary">{row.fax_number || '—'}</span>
+                  <span>Telefon:</span><span className="text-text-primary">{row.phone || '—'}</span>
+                  <span>Mobile:</span><span className="text-text-primary">{row.mobile_phone || '—'}</span>
+                  <span>E-Mail:</span><span className="text-text-primary">{row.email || '—'}</span>
+                  <span>USt-ID:</span><span className="text-text-primary">{row.tax_id || '—'}</span>
+                  <span>Status:</span><span className="text-text-primary">{row.status || '—'}</span>
+                  <span>Land:</span><span className="text-text-primary">{row.country || '—'}</span>
+                  <span>Kategorie:</span><span className="text-text-primary">{row.category || '—'}</span>
+                </div>
+                <p className="mt-2">
                   Notizen: <span className="text-text-primary">{row.notes?.trim() ? row.notes : '—'}</span>
                 </p>
               </div>
@@ -169,11 +180,14 @@ export function SuppliersPage() {
           {selected ? `Bearbeiten: ${selected.name}` : 'Neuen Lieferanten anlegen'}
         </p>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <FormInput label="Firma / Name" value={form.name} onChange={(value) => setForm((prev) => ({ ...prev, name: value }))} />
           <FormInput label="Vorname (Einzelunternehmer)" value={form.first_name} onChange={(value) => setForm((prev) => ({ ...prev, first_name: value }))} />
-          <FormInput label="Kategorie" value={form.category} onChange={(value) => setForm((prev) => ({ ...prev, category: value }))} />
+          <FormInput label="Nachname" value={form.name} onChange={(value) => setForm((prev) => ({ ...prev, name: value }))} />
+          <FormInput label="Firma (separat)" value={form.company} onChange={(value) => setForm((prev) => ({ ...prev, company: value }))} />
+          <FormInput label="Kategorie (Firma/Name)" value={form.category} onChange={(value) => setForm((prev) => ({ ...prev, category: value }))} />
           <FormInput label="E-Mail" value={form.email} onChange={(value) => setForm((prev) => ({ ...prev, email: value }))} />
           <FormInput label="Telefon" value={form.phone} onChange={(value) => setForm((prev) => ({ ...prev, phone: value }))} />
+          <FormInput label="Mobile Phone" value={form.mobile_phone} onChange={(value) => setForm((prev) => ({ ...prev, mobile_phone: value }))} />
+          <FormInput label="Fax Nr" value={form.fax_number} onChange={(value) => setForm((prev) => ({ ...prev, fax_number: value }))} />
           <FormInput label="Straße" value={form.street} onChange={(value) => setForm((prev) => ({ ...prev, street: value }))} />
           <FormInput label="Hausnummer" value={form.house_number} onChange={(value) => setForm((prev) => ({ ...prev, house_number: value }))} />
           <FormInput label="PLZ" value={form.postal_code} onChange={(value) => setForm((prev) => ({ ...prev, postal_code: value }))} />

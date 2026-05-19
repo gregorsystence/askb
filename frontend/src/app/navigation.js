@@ -1,5 +1,6 @@
 export const NAV_ITEMS = [
   { to: '/dashboard', label: 'Dashboard', icon: 'dashboard' },
+  { to: '/mandanten', label: 'Mandanten', icon: 'customers' },
   {
     to: '/kunden',
     label: 'Kunden',

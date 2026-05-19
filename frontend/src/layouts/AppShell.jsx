@@ -1,10 +1,21 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { useAuth } from '../app/AuthProvider'
 import { NAV_ITEMS } from '../app/navigation'
 import { HexagonBackground } from '../components/ui/HexagonBackground'
 import { Logo } from '../components/ui/Logo'
 import { NavIcon } from '../components/ui/NavIcon'
+import { BatchStatusProvider } from '../app/BatchStatusContext'
+import { emailStageApi } from '../lib/api'
+
+// Local-storage keys to clear on logout (no shared registry yet; kept here
+// to make the hard-reset explicit and reviewable).
+const STAGE_LOCALSTORAGE_KEYS = [
+  'mailstage.lastRunId',
+  'mailstage.batchStatusOpen',
+  'mailstage.viewMode',
+]
 
 function initials(name) {
   if (!name) return '?'
@@ -18,15 +29,56 @@ export function AppShell() {
   const { user, logout } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
+  const queryClient = useQueryClient()
   const [menuOpen, setMenuOpen] = useState(false)
+  const [batchStatusOpen, setBatchStatusOpen] = useState(false)
+  const [batchStatusSummary, setBatchStatusSummary] = useState(null)
+  const batchCtx = useMemo(
+    () => ({
+      open: batchStatusOpen,
+      setOpen: setBatchStatusOpen,
+      summary: batchStatusSummary,
+      setSummary: setBatchStatusSummary,
+    }),
+    [batchStatusOpen, batchStatusSummary],
+  )
 
+  // Hard logout reset:
+  //  1) best-effort backend cancel-running for active stage runs
+  //  2) wipe react-query cache so no stale data survives the next login
+  //  3) clear stage-related localStorage keys
+  //  4) revoke tokens via authProvider.logout()
+  //  5) hard redirect to /login
   const onLogout = async () => {
     setMenuOpen(false)
-    await logout()
+    try {
+      await emailStageApi.cancelRunningRuns({ reason: 'logout' })
+    } catch {
+      // ignore; logout must proceed even if cleanup endpoint fails
+    }
+    try {
+      queryClient.cancelQueries()
+      queryClient.clear()
+    } catch {
+      // ignore
+    }
+    try {
+      for (const key of STAGE_LOCALSTORAGE_KEYS) {
+        window.localStorage.removeItem(key)
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      await logout()
+    } catch {
+      // ignore - we still navigate to /login below
+    }
     navigate('/login', { replace: true })
   }
 
   return (
+    <BatchStatusProvider value={batchCtx}>
     <div className="relative flex min-h-screen w-full">
       <HexagonBackground />
 
@@ -93,7 +145,16 @@ export function AppShell() {
             <Logo size={28} />
           </div>
           <div className="hidden md:block" />
-          <div className="relative">
+          <div className="relative flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setBatchStatusOpen((prev) => !prev)}
+              className="inline-flex h-9 w-9 items-center justify-center rounded border border-border-glow bg-bg-elev/60 text-text-primary hover:border-border-strong"
+              title={batchStatusOpen ? 'Batch-Status schließen' : 'Batch-Status öffnen'}
+              aria-label={batchStatusOpen ? 'Batch-Status schließen' : 'Batch-Status öffnen'}
+            >
+              ⚙
+            </button>
             <button
               type="button"
               onClick={() => setMenuOpen((v) => !v)}
@@ -185,5 +246,6 @@ export function AppShell() {
         </main>
       </div>
     </div>
+    </BatchStatusProvider>
   )
 }

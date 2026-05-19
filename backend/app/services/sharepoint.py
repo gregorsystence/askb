@@ -71,10 +71,13 @@ class SharePointClient:
     def _request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
         base = settings.ms_graph_base.rstrip("/")
         url = f"{base}/{path.lstrip('/')}"
-        resp = requests.request(method, url, headers=self._headers(), timeout=60, **kwargs)
+        extra_headers = dict(kwargs.pop("headers", {}) or {})
+        headers = {**self._headers(), **extra_headers}
+        resp = requests.request(method, url, headers=headers, timeout=60, **kwargs)
         if resp.status_code == 401:
             self._fetch_token()
-            resp = requests.request(method, url, headers=self._headers(), timeout=60, **kwargs)
+            headers = {**self._headers(), **extra_headers}
+            resp = requests.request(method, url, headers=headers, timeout=60, **kwargs)
         if resp.status_code >= 400:
             raise SharePointError(f"Graph request failed: {resp.status_code} {resp.text[:500]}")
         return resp
@@ -102,6 +105,15 @@ class SharePointClient:
         rows = resp.json().get("value", [])
         return [self._to_item(x) for x in rows]
 
+    def find_child_by_name(self, drive_id: str, parent_item_id: str, name: str) -> SharePointItem | None:
+        needle = str(name or "").strip().lower()
+        if not needle:
+            return None
+        for child in self.list_children_by_item(drive_id, parent_item_id):
+            if str(child.name or "").strip().lower() == needle:
+                return child
+        return None
+
     def list_files_recursive(self, drive_id: str, item_id: str) -> list[SharePointItem]:
         results: list[SharePointItem] = []
         queue = [item_id]
@@ -127,5 +139,47 @@ class SharePointClient:
             "PATCH",
             f"/drives/{drive_id}/items/{item_id}",
             json={"name": new_name},
+        )
+        return self._to_item(resp.json())
+
+    def ensure_child_folder(self, drive_id: str, parent_item_id: str, folder_name: str) -> SharePointItem:
+        normalized = str(folder_name or "").strip()
+        if not normalized:
+            raise SharePointError("folder_name is required")
+        children = self.list_children_by_item(drive_id, parent_item_id)
+        for child in children:
+            if child.is_folder and child.name.strip().lower() == normalized.lower():
+                return child
+        resp = self._request(
+            "POST",
+            f"/drives/{drive_id}/items/{parent_item_id}/children",
+            json={
+                "name": normalized,
+                "folder": {},
+                "@microsoft.graph.conflictBehavior": "rename",
+            },
+        )
+        return self._to_item(resp.json())
+
+    def upload_file_to_folder(
+        self,
+        *,
+        drive_id: str,
+        parent_item_id: str,
+        file_name: str,
+        content: bytes,
+    ) -> SharePointItem:
+        name = str(file_name or "").strip()
+        if not name:
+            raise SharePointError("file_name is required")
+        path = f"/drives/{drive_id}/items/{parent_item_id}:/{name}:/content"
+        resp = self._request(
+            "PUT",
+            path,
+            data=content,
+            headers={
+                **self._headers(),
+                "Content-Type": "application/octet-stream",
+            },
         )
         return self._to_item(resp.json())

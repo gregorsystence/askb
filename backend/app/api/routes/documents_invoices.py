@@ -21,7 +21,14 @@ router = APIRouter(prefix="/documents-invoices", tags=["documents-invoices"])
 def _serialize_invoice(row) -> dict[str, Any]:
     return {
         "id": str(row.id),
-        "document_id": str(row.document_id),
+        "document_id": str(row.document_id) if row.document_id else None,
+        "storage_data_table": row.storage_data_table,
+        "file_path": row.file_path,
+        "original_filename": row.original_filename,
+        "new_filename": row.new_filename,
+        "mime_type": row.mime_type,
+        "size_bytes": row.size_bytes,
+        "content_hash": row.content_hash,
         "sender_type": row.sender_type,
         "sender_reference_id": row.sender_reference_id,
         "mandant_id": str(row.mandant_id) if row.mandant_id else None,

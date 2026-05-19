@@ -1,0 +1,62 @@
+{
+  "generated_at": "2026-05-18T10:18:26.096375+00:00",
+  "selected_count": 5,
+  "selected_ids": [
+    "8b8231da-5cf4-418d-b2e7-469aee3f2c46",
+    "c3b313ba-df39-4bd4-98c9-9ecc0e76f86f",
+    "1f70b18f-e5d9-417f-9128-8fa7d1968f87",
+    "0575a724-1d75-4e5d-908d-6f63199596d3",
+    "2f3ab006-82cc-405a-a7c0-ccf49bc93d8e"
+  ],
+  "batch_result": {
+    "total_requested": 5,
+    "total_processed": 5,
+    "total_failed": 0,
+    "remaining": 9,
+    "chunks": [
+      {
+        "batch_index": 1,
+        "requested": 5,
+        "processed": 5,
+        "failed": 0,
+        "failed_item_ids": [],
+        "failed_reasons": {}
+      }
+    ]
+  },
+  "batch_error": null,
+  "selected_items": [
+    {
+      "item_id": "8b8231da-5cf4-418d-b2e7-469aee3f2c46",
+      "subject": "Faktura 1/05/2026 od WOJCIECH DROZDOWSKI",
+      "matching_status": "matched",
+      "processing_state": "committed"
+    },
+    {
+      "item_id": "c3b313ba-df39-4bd4-98c9-9ecc0e76f86f",
+      "subject": "Faktura 2/05/2026 od WOJCIECH DROZDOWSKI",
+      "matching_status": "matched",
+      "processing_state": "committed"
+    },
+    {
+      "item_id": "1f70b18f-e5d9-417f-9128-8fa7d1968f87",
+      "subject": "Rechnungen",
+      "matching_status": "needs_review",
+      "processing_state": "committed"
+    },
+    {
+      "item_id": "0575a724-1d75-4e5d-908d-6f63199596d3",
+      "subject": "MAHNUNG !!!   Industrie u. Revisions-Service  Ronny Peitzsch - Ihre Rechnung RE20264-01 vom 17.04.2026",
+      "matching_status": "matched",
+      "processing_state": "committed"
+    },
+    {
+      "item_id": "2f3ab006-82cc-405a-a7c0-ccf49bc93d8e",
+      "subject": "Industrie u. Revisions-Service  Ronny Peitzsch - Ihre Rechnung RE202605-01 vom 13.05.2026",
+      "matching_status": "matched",
+      "processing_state": "committed"
+    }
+  ],
+  "failed_reasons": {},
+  "ok": true
+}
