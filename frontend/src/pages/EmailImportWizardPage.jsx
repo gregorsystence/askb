@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { authApi, contractorsApi, customersApi, documentsApi, emailStageApi, mandantsApi, suppliersApi } from '../lib/api'
 import { useBatchStatus } from '../app/BatchStatusContext'
@@ -358,6 +358,9 @@ export function EmailImportWizardPage() {
     })
   }, [])
   const [commitResult, setCommitResult] = useState(null)
+  const [commitProgress, setCommitProgress] = useState(null)
+  const [commitInFlight, setCommitInFlight] = useState(false)
+  const commitInFlightRef = useRef(false)
   const [expandedId, setExpandedId] = useState(null)
   const [selectedIds, setSelectedIds] = useState(() => new Set())
   const [selectedAttachment, setSelectedAttachment] = useState(null)
@@ -743,48 +746,6 @@ export function EmailImportWizardPage() {
     onError: (err) => setNotice(`Repair Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
 
-  const batchCommitMutation = useMutation({
-    mutationFn: (payload) => emailStageApi.commitBatch(payload),
-    onSuccess: (data, variables) => {
-      setCommitResult(data)
-      setNotice(`Batch-Commit (strikt): ${data.total_processed}/${data.total_requested} verarbeitet, ${data.total_failed} Fehler`)
-      const requested = (variables?.item_ids || []).map(String)
-      const failed = new Set(
-        (data?.chunks || []).flatMap((chunk) => chunk?.failed_item_ids || []).map(String),
-      )
-      const succeededIds = requested.filter((id) => !failed.has(id))
-      if (succeededIds.length) {
-        setDismissedStageIds((prev) => {
-          const next = new Set(prev)
-          for (const id of succeededIds) next.add(id)
-          return next
-        })
-        setSelectedIds((prev) => {
-          const next = new Set(prev)
-          for (const id of succeededIds) next.delete(id)
-          return next
-        })
-        setUserEditsById((prev) => {
-          if (!Object.keys(prev).length) return prev
-          const next = { ...prev }
-          for (const id of succeededIds) delete next[id]
-          return next
-        })
-      }
-      invalidateRunLiveQueries()
-      qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
-      qc.invalidateQueries({ queryKey: ['email-stage-kpis'] })
-    },
-    onError: (err) => {
-      const detail = err?.response?.data?.detail || err?.message || 'unbekannt'
-      setNotice(`Batch-Commit Fehler: ${detail} | Liste wird neu geladen (Server kann bereits verarbeitet haben).`)
-      invalidateRunLiveQueries()
-      qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
-      qc.invalidateQueries({ queryKey: ['email-stage-kpis'] })
-      qc.invalidateQueries({ queryKey: ['email-stage-tracking'] })
-    },
-  })
-
   const upsertAttachmentInvoiceMutation = useMutation({
     mutationFn: ({ attachmentId, payload }) => emailStageApi.upsertAttachmentInvoice(attachmentId, payload),
     onSuccess: () => {
@@ -950,6 +911,152 @@ export function EmailImportWizardPage() {
     }
     return rows
   }, [stageAllRows, stageViewMode, matchingStatus])
+  const commitLocked = commitInFlight || Boolean(commitProgress?.open)
+
+  const runSequentialCommit = useCallback(
+    async (itemIds) => {
+      if (commitInFlightRef.current) return
+      const ids = [...itemIds].map(String).filter(Boolean)
+      if (!ids.length) return
+      commitInFlightRef.current = true
+      setCommitInFlight(true)
+
+      const subjectById = new Map()
+      for (const row of stageAllRows) {
+        const key = String(row.stage_item_id || row.id || '')
+        if (key) subjectById.set(key, row.subject || row.sender_email || 'Mail')
+      }
+
+      setCommitProgress({
+        open: true,
+        total: ids.length,
+        done: 0,
+        failed: 0,
+        duplicates: 0,
+        items: ids.map((id) => ({
+          stageItemId: id,
+          subject: subjectById.get(id) || id,
+          status: 'pending',
+          message: '',
+          existingInvoiceId: null,
+        })),
+      })
+
+      let totalProcessed = 0
+      let totalFailed = 0
+      let totalDuplicates = 0
+      const succeededIds = []
+
+      for (let index = 0; index < ids.length; index += 1) {
+        const id = ids[index]
+        setCommitProgress((prev) => {
+          if (!prev) return prev
+          return {
+            ...prev,
+            items: prev.items.map((item) =>
+              item.stageItemId === id ? { ...item, status: 'running', message: '' } : item,
+            ),
+          }
+        })
+
+        try {
+          const data = await emailStageApi.commitBatch({ item_ids: [id], batch_size: 1 })
+          const result =
+            (data?.item_results || []).find((row) => String(row.stage_item_id) === id) ||
+            data?.item_results?.[0]
+          const status = String(result?.status || (data?.total_failed ? 'failed' : 'committed'))
+          const message = result?.message ? String(result.message) : ''
+          const existingInvoiceId = result?.existing_invoice_id ? String(result.existing_invoice_id) : null
+
+          if (status === 'failed') {
+            totalFailed += 1
+          } else {
+            totalProcessed += 1
+            succeededIds.push(id)
+            if (status === 'duplicate_skipped') totalDuplicates += 1
+          }
+
+          setCommitProgress((prev) => {
+            if (!prev) return prev
+            return {
+              ...prev,
+              done: index + 1,
+              failed: totalFailed,
+              duplicates: totalDuplicates,
+              items: prev.items.map((item) =>
+                item.stageItemId === id
+                  ? { ...item, status, message, existingInvoiceId }
+                  : item,
+              ),
+            }
+          })
+        } catch (err) {
+          totalFailed += 1
+          const detail = err?.response?.data?.detail
+          const message =
+            (detail && typeof detail === 'object' && detail.message) ||
+            (typeof detail === 'string' ? detail : '') ||
+            err?.message ||
+            'unbekannt'
+          setCommitProgress((prev) => {
+            if (!prev) return prev
+            return {
+              ...prev,
+              done: index + 1,
+              failed: totalFailed,
+              items: prev.items.map((item) =>
+                item.stageItemId === id ? { ...item, status: 'failed', message: String(message) } : item,
+              ),
+            }
+          })
+        }
+      }
+
+      setCommitResult({
+        total_requested: ids.length,
+        total_processed: totalProcessed,
+        total_failed: totalFailed,
+        remaining: 0,
+        duplicates: totalDuplicates,
+      })
+      setNotice(
+        `Batch-Commit: ${totalProcessed}/${ids.length} verarbeitet, ${totalFailed} Fehler, ${totalDuplicates} Duplikate übersprungen`,
+      )
+
+      if (succeededIds.length) {
+        setDismissedStageIds((prev) => {
+          const next = new Set(prev)
+          for (const sid of succeededIds) next.add(sid)
+          return next
+        })
+        setSelectedIds((prev) => {
+          const next = new Set(prev)
+          for (const sid of succeededIds) next.delete(sid)
+          return next
+        })
+        setUserEditsById((prev) => {
+          if (!Object.keys(prev).length) return prev
+          const next = { ...prev }
+          for (const sid of succeededIds) delete next[sid]
+          return next
+        })
+      }
+      invalidateRunLiveQueries()
+      qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
+      qc.invalidateQueries({ queryKey: ['email-stage-kpis'] })
+
+      commitInFlightRef.current = false
+      setCommitInFlight(false)
+    },
+    [invalidateRunLiveQueries, qc, setNotice, stageAllRows],
+  )
+
+  const closeCommitProgress = useCallback(() => {
+    setCommitProgress(null)
+    commitInFlightRef.current = false
+    setCommitInFlight(false)
+  }, [])
+
   const hasClientSideNarrowing = stageViewMode === 'ready' || Boolean(matchingStatus)
   const documentTypes = documentTypesQuery.data || []
   const classificationOptions = useMemo(() => {
@@ -1562,14 +1669,12 @@ export function EmailImportWizardPage() {
                 setNotice(`Maximal ${BATCH_MAX} Mails pro Batch erlaubt.`)
                 return
               }
-              batchCommitMutation.mutate({
-                item_ids: selected,
-                batch_size: BATCH_MAX,
-              })
+              runSequentialCommit(selected)
             }}
-            disabled={!selectedCount || batchCommitMutation.isPending}
+            disabled={!selectedCount || commitLocked}
+            aria-busy={commitLocked}
           >
-            {batchCommitMutation.isPending ? 'Commit läuft …' : `Batch-Commit (${selectedCount})`}
+            {commitLocked ? 'Stapelcommit läuft …' : `Stapelcommit (${selectedCount})`}
           </button>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-text-muted">
@@ -1625,18 +1730,18 @@ export function EmailImportWizardPage() {
             className={`rounded border px-2 py-1 uppercase tracking-[0.14em] ${stageViewMode === 'all' ? 'border-success/60 text-success' : 'border-border-glow/40 text-text-muted'}`}
             onClick={() => setStageViewMode('all')}
           >
-            Alle sichtbar
+            Alle Einträge
           </button>
           <button
             type="button"
             className={`rounded border px-2 py-1 uppercase tracking-[0.14em] ${stageViewMode === 'ready' ? 'border-warning/60 text-warning' : 'border-border-glow/40 text-text-muted'}`}
             onClick={() => setStageViewMode('ready')}
           >
-            Commit-bereit
+            Technisch bereit
           </button>
         </div>
         <p className="mt-2 text-xs text-text-muted">
-          Hinweis: &quot;Commit-bereit&quot; ist strenger als Live-&quot;ready_for_review&quot; und blendet viele Einträge bewusst aus.
+          Hinweis: &quot;Technisch bereit&quot; ist nur ein Ansichtsfilter (OCR, Matching, Rechnungsfelder). Commit entscheidest du manuell über die Auswahl.
         </p>
         <div className="mt-3 w-full overflow-x-auto">
           <table className="w-full table-fixed border-collapse text-xs">
@@ -1935,13 +2040,8 @@ export function EmailImportWizardPage() {
                         <button
                           type="button"
                           className="rounded border border-success/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-success hover:bg-success/10"
-                          onClick={() =>
-                            batchCommitMutation.mutate({
-                              item_ids: [row.id],
-                              batch_size: 1,
-                            })
-                          }
-                          disabled={batchCommitMutation.isPending}
+                          onClick={() => runSequentialCommit([row.id])}
+                          disabled={commitLocked}
                         >
                           Commit (1)
                         </button>
@@ -2107,13 +2207,8 @@ export function EmailImportWizardPage() {
                                         <button
                                           type="button"
                                           className="rounded border border-success/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-success hover:bg-success/10"
-                                          onClick={() =>
-                                            batchCommitMutation.mutate({
-                                              item_ids: [row.id],
-                                              batch_size: 1,
-                                            })
-                                          }
-                                          disabled={batchCommitMutation.isPending}
+                                          onClick={() => runSequentialCommit([row.id])}
+                                          disabled={commitLocked}
                                         >
                                           Alle Anhänge committen (1)
                                         </button>
@@ -2652,6 +2747,75 @@ export function EmailImportWizardPage() {
               </button>
             </div>
           </section>
+        </div>
+      )}
+
+      {commitProgress?.open && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-xl rounded border border-border-glow/60 bg-bg-elevated p-5 shadow-xl">
+            <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Stapelcommit-Verlauf</p>
+            <p className="mt-2 text-sm text-text-primary">
+              {commitProgress.done}/{commitProgress.total} verarbeitet
+              {commitProgress.failed ? ` · ${commitProgress.failed} Fehler` : ''}
+              {commitProgress.duplicates ? ` · ${commitProgress.duplicates} Duplikate` : ''}
+            </p>
+            <div className="mt-3 h-2 overflow-hidden rounded bg-bg-base/50">
+              <div
+                className="h-full bg-accent transition-all duration-300"
+                style={{
+                  width: `${commitProgress.total ? Math.round((commitProgress.done / commitProgress.total) * 100) : 0}%`,
+                }}
+              />
+            </div>
+            <ul className="mt-4 max-h-72 space-y-2 overflow-auto text-xs">
+              {commitProgress.items.map((item) => (
+                <li
+                  key={item.stageItemId}
+                  className="rounded border border-border-glow/40 bg-bg-base/30 px-3 py-2"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="text-text-primary">{clip(item.subject, 64)}</span>
+                    <span
+                      className={
+                        item.status === 'committed'
+                          ? 'text-success'
+                          : item.status === 'duplicate_skipped'
+                            ? 'text-warning'
+                            : item.status === 'failed'
+                              ? 'text-danger'
+                              : item.status === 'running'
+                                ? 'text-accent'
+                                : 'text-text-muted'
+                      }
+                    >
+                      {item.status === 'pending'
+                        ? 'wartend'
+                        : item.status === 'running'
+                          ? 'läuft'
+                          : item.status === 'committed'
+                            ? 'committed'
+                            : item.status === 'duplicate_skipped'
+                              ? 'Duplikat'
+                              : item.status === 'failed'
+                                ? 'Fehler'
+                                : item.status}
+                    </span>
+                  </div>
+                  {item.message && <p className="mt-1 text-[11px] text-text-muted">{item.message}</p>}
+                </li>
+              ))}
+            </ul>
+            <div className="mt-4 flex justify-end">
+              <button
+                type="button"
+                className="rounded border border-border-glow/60 px-4 py-2 text-xs uppercase tracking-[0.16em] text-text-muted hover:text-text-primary"
+                onClick={closeCommitProgress}
+                disabled={commitInFlight}
+              >
+                {commitInFlight ? 'Commit läuft …' : 'Schließen'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

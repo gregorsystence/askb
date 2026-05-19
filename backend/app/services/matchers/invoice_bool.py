@@ -555,6 +555,107 @@ def evaluate(ctx: InputContext) -> Decision:
     return decision
 
 
+def _normalize_name_token(value: str | None) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(value or "").strip().lower())
+
+
+def _looks_person_name_line(value: str | None) -> bool:
+    text = str(value or "").strip()
+    if not text:
+        return False
+    if any(ch.isdigit() for ch in text):
+        return False
+    parts = [p for p in re.split(r"\s+", text) if p]
+    if len(parts) < 1 or len(parts) > 4:
+        return False
+    blocked = ("gmbh", "sp.", "spolka", "ug", "ag", "service", "anlagenservice", "firma", "steuer", "rechnung")
+    low = text.lower()
+    if any(token in low for token in blocked):
+        return False
+    return True
+
+
+def _pick_mandant_contact(contacts: list[Any]) -> Any | None:
+    if not contacts:
+        return None
+    for contact in contacts:
+        first = str(getattr(contact, "first_name", None) or "").strip().lower()
+        last = str(getattr(contact, "last_name", None) or "").strip().lower()
+        if first == "kai" and last == "bischoff":
+            return contact
+    for contact in contacts:
+        position = str(getattr(contact, "position", None) or "").strip().lower()
+        if "ansprechpartner" in position:
+            return contact
+    if len(contacts) == 1:
+        return contacts[0]
+    return sorted(
+        contacts,
+        key=lambda row: str(getattr(row, "last_name", None) or "").strip().lower(),
+    )[0]
+
+
+def resolve_mandant_recipient_contact_prefill(
+    db: Session,
+    *,
+    mandant_id: Any | None,
+    recipient_company: str | None = None,
+) -> dict[str, str | None]:
+    """Return recipient person fields from mandant_contacts when invoice has none."""
+    from uuid import UUID
+
+    from app.models.mandant import Mandant
+    from app.models.mandant_contact import MandantContact
+
+    try:
+        mandant: Mandant | None = None
+        if mandant_id is not None:
+            try:
+                mandant = db.get(Mandant, UUID(str(mandant_id)))
+            except (ValueError, TypeError):
+                mandant = None
+            if mandant is not None and mandant.deleted_at is not None:
+                mandant = None
+        if mandant is None:
+            mandant = db.execute(
+                select(Mandant)
+                .where(
+                    Mandant.deleted_at.is_(None),
+                    Mandant.company_name_normalized == "askb_anlagenservice",
+                )
+                .order_by(Mandant.updated_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        if mandant is None:
+            return {}
+        contacts = db.execute(
+            select(MandantContact)
+            .where(
+                MandantContact.mandant_id == mandant.id,
+                MandantContact.deleted_at.is_(None),
+                MandantContact.active.is_(True),
+            )
+            .order_by(MandantContact.last_name.asc(), MandantContact.first_name.asc())
+        ).scalars().all()
+        contact = _pick_mandant_contact(list(contacts))
+        if contact is None:
+            return {}
+        last_name = str(contact.last_name or "").strip()
+        first_name = str(contact.first_name or "").strip() or None
+        if not last_name or not _looks_person_name_line(last_name):
+            return {}
+        company_norm = _normalize_name_token(recipient_company or mandant.company_name)
+        if company_norm and _normalize_name_token(last_name) == company_norm:
+            return {}
+        return {
+            "recipient_name": last_name,
+            "recipient_firstname": first_name,
+            "mandant_contact_id": str(contact.id),
+        }
+    except Exception:
+        return {}
+
+
 def _split_person_name_simple(full_name: str | None) -> tuple[str | None, str | None]:
     text = str(full_name or "").strip()
     if not text:
@@ -644,4 +745,5 @@ __all__ = [
     "extract_tax_id_with_evidence",
     "load_entity_master_prefill",
     "normalize_invoice_number_candidate",
+    "resolve_mandant_recipient_contact_prefill",
 ]

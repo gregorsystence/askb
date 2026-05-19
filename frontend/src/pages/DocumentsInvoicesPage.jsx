@@ -1,6 +1,16 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { documentsApi } from '../lib/api'
+import { documentsApi, mandantsApi } from '../lib/api'
+import { formatEuroDE } from '../lib/currencyFormat'
+
+const MANDANT_STORAGE_KEY = 'askb.invoices.mandantId'
+
+const SENDER_TYPE_LABELS = {
+  subunternehmer: 'Subunternehmer',
+  lieferant: 'Lieferant',
+  mandant: 'Mandant',
+  kunde: 'Kunde',
+}
 
 function clip(value, max = 52) {
   const text = String(value || '').trim()
@@ -9,52 +19,205 @@ function clip(value, max = 52) {
   return `${text.slice(0, max)}…`
 }
 
-function money(value) {
-  if (value == null || value === '') return '—'
-  const num = Number(value)
-  if (!Number.isFinite(num)) return String(value)
-  return `${num.toFixed(2)} EUR`
+function readableError(err) {
+  const detail = err?.response?.data?.detail
+  if (detail === 'Not Found') return 'API-Route nicht erreichbar — bitte Seite neu laden'
+  if (Array.isArray(detail)) {
+    return detail.map((x) => x?.msg || JSON.stringify(x)).join(' | ')
+  }
+  if (detail && typeof detail === 'object') {
+    if (detail.code === 'invoice_validation_error' && detail.fields) {
+      return Object.entries(detail.fields)
+        .map(([k, v]) => `${k}: ${v}`)
+        .join(' | ')
+    }
+    return JSON.stringify(detail)
+  }
+  if (detail) return String(detail)
+  return err?.message || 'unbekannt'
 }
 
-function readableError(err) {
-  return err?.response?.data?.detail || err?.message || 'unbekannt'
+function fieldKey(rowId, field) {
+  return `${rowId}:${field}`
+}
+
+function buildMonthOptions() {
+  const options = [{ value: '', label: 'Alle Monate' }]
+  const now = new Date()
+  for (let i = 0; i < 24; i += 1) {
+    const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+    const value = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    const label = d.toLocaleDateString('de-DE', { month: 'long', year: '2-digit' })
+    options.push({ value, label: label.charAt(0).toUpperCase() + label.slice(1) })
+  }
+  return options
+}
+
+function exportCsv(rows, mandantName) {
+  const header = ['Rechnungsnr', 'Datum', 'Datei', 'Absender', 'Typ', 'Netto', 'Brutto']
+  const lines = [header.join(';')]
+  for (const row of rows) {
+    lines.push(
+      [
+        row.invoice_nr || '',
+        row.invoice_date || '',
+        row.document_stored_name || row.document_file_name || '',
+        row.sender_company || row.sender_name || '',
+        SENDER_TYPE_LABELS[row.sender_type] || row.sender_type || '',
+        row.value_net_euro ?? '',
+        row.value_gross_euro ?? row.value_euro ?? '',
+      ]
+        .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+        .join(';'),
+    )
+  }
+  const blob = new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = `rechnungen_${mandantName || 'alle'}_${new Date().toISOString().slice(0, 10)}.csv`
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+function InvoiceRowViewer({ row }) {
+  const [blobUrl, setBlobUrl] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setError('')
+
+    async function loadViewer() {
+      try {
+        const { blob } = await documentsApi.invoiceFileBlob(row.id)
+        if (cancelled) return
+        const nextUrl = URL.createObjectURL(blob)
+        setBlobUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev)
+          return nextUrl
+        })
+        setLoading(false)
+      } catch (primaryErr) {
+        if (cancelled) return
+        if (row.document_id && primaryErr?.response?.status === 404) {
+          try {
+            const { blob } = await documentsApi.fileBlob(row.document_id)
+            if (cancelled) return
+            const nextUrl = URL.createObjectURL(blob)
+            setBlobUrl((prev) => {
+              if (prev) URL.revokeObjectURL(prev)
+              return nextUrl
+            })
+            setLoading(false)
+            return
+          } catch (fallbackErr) {
+            if (cancelled) return
+            setError(readableError(fallbackErr))
+            setLoading(false)
+            return
+          }
+        }
+        setError(readableError(primaryErr))
+        setLoading(false)
+      }
+    }
+
+    loadViewer()
+    return () => {
+      cancelled = true
+      setBlobUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev)
+        return ''
+      })
+    }
+  }, [row.id, row.document_id])
+
+  if (loading) {
+    return <p className="mt-2 p-4 text-sm text-text-muted">Dokument wird geladen…</p>
+  }
+  if (error) {
+    return <p className="mt-2 p-4 text-sm text-danger">Viewer-Fehler: {error}</p>
+  }
+  if (!blobUrl) {
+    return <p className="mt-2 p-4 text-sm text-text-muted">Keine Vorschau verfügbar.</p>
+  }
+  return (
+    <iframe
+      title={`preview-${row.id}`}
+      src={blobUrl}
+      className="min-h-[75vh] h-[calc(100vh-12rem)] w-full bg-white"
+    />
+  )
 }
 
 export function DocumentsInvoicesPage() {
   const qc = useQueryClient()
+  const monthOptions = useMemo(() => buildMonthOptions(), [])
   const [q, setQ] = useState('')
   const [senderType, setSenderType] = useState('')
-  const [status, setStatus] = useState('')
+  const [invoiceMonth, setInvoiceMonth] = useState('')
   const [senderFirstname, setSenderFirstname] = useState('')
   const [senderLastname, setSenderLastname] = useState('')
+  const [mandantId, setMandantId] = useState(() => sessionStorage.getItem(MANDANT_STORAGE_KEY) || '')
   const [expandedRowId, setExpandedRowId] = useState(null)
   const [fieldState, setFieldState] = useState({})
   const [consistencyReport, setConsistencyReport] = useState(null)
   const [consistencyError, setConsistencyError] = useState('')
 
+  const mandantsQuery = useQuery({
+    queryKey: ['mandants-for-invoices'],
+    queryFn: () => mandantsApi.list({}),
+  })
+  const mandants = useMemo(
+    () => (mandantsQuery.data || []).filter((m) => m.status === 'active'),
+    [mandantsQuery.data],
+  )
+
+  useEffect(() => {
+    if (!mandants.length) return
+    const stored = sessionStorage.getItem(MANDANT_STORAGE_KEY)
+    if (stored !== null) {
+      if (mandantId !== stored) setMandantId(stored)
+      return
+    }
+    if (!mandantId) setMandantId(String(mandants[0].id))
+  }, [mandants, mandantId])
+
+  useEffect(() => {
+    if (mandantId) sessionStorage.setItem(MANDANT_STORAGE_KEY, mandantId)
+  }, [mandantId])
+
+  const selectedMandant = mandants.find((m) => String(m.id) === String(mandantId)) || null
+
   const invoicesQuery = useQuery({
-    queryKey: ['documents-invoices-list', senderType, status, senderFirstname, senderLastname],
+    queryKey: ['documents-invoices-list', mandantId, senderType, invoiceMonth, senderFirstname, senderLastname],
     queryFn: () =>
       documentsApi.listInvoices({
-        limit: 500,
+        limit: 1000,
+        mandant_id: mandantId || undefined,
         sender_type: senderType || undefined,
-        classification_status: status || undefined,
+        invoice_month: invoiceMonth || undefined,
         sender_firstname: senderFirstname || undefined,
         sender_lastname: senderLastname || undefined,
       }),
+    enabled: Boolean(mandantId) || mandantsQuery.isSuccess,
   })
 
   const saveFieldMutation = useMutation({
-    mutationFn: ({ documentId, payload }) => documentsApi.upsertInvoice(documentId, payload),
+    mutationFn: ({ row, payload }) => documentsApi.upsertInvoiceById(row.id, payload),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['documents-invoices-list'] })
     },
   })
 
-  const hydrateMutation = useMutation({
-    mutationFn: (documentId) => documentsApi.hydrateInvoice(documentId),
+  const deleteMutation = useMutation({
+    mutationFn: (row) => documentsApi.deleteInvoiceById(row.id),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['documents-invoices-list'] })
+      setExpandedRowId(null)
     },
   })
 
@@ -98,46 +261,47 @@ export function DocumentsInvoicesPage() {
     return trimmed
   }
 
-  const setFieldMode = (field, patch) => {
-    setFieldState((prev) => ({ ...prev, [field]: { ...(prev[field] || {}), ...patch } }))
+  const setFieldMode = (rowId, field, patch) => {
+    const key = fieldKey(rowId, field)
+    setFieldState((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), ...patch } }))
   }
 
   function startEdit(row, field) {
-    setFieldMode(field, {
+    setFieldMode(row.id, field, {
       mode: 'edit',
       draft: row[field] == null ? '' : String(row[field]),
       error: '',
     })
   }
 
-  function cancelEdit(field) {
-    setFieldMode(field, { mode: 'view', draft: '', error: '' })
-  }
-
   async function saveField(row, field) {
-    const state = fieldState[field] || {}
+    saveFieldMutation.reset()
+    const key = fieldKey(row.id, field)
+    const state = fieldState[key] || {}
     const draft = state.draft ?? (row[field] == null ? '' : String(row[field]))
-    setFieldMode(field, { mode: 'saving', error: '' })
+    setFieldMode(row.id, field, { mode: 'saving', error: '' })
     try {
       await saveFieldMutation.mutateAsync({
-        documentId: row.document_id,
+        row,
         payload: { [field]: parseFieldValue(field, draft) },
       })
-      setFieldMode(field, { mode: 'saved', error: '' })
+      setFieldMode(row.id, field, { mode: 'saved', error: '' })
       window.setTimeout(() => {
-        setFieldMode(field, { mode: 'view', error: '' })
+        setFieldMode(row.id, field, { mode: 'view', error: '' })
       }, 1200)
     } catch (err) {
-      setFieldMode(field, { mode: 'error', error: readableError(err) })
+      setFieldMode(row.id, field, { mode: 'error', error: readableError(err) })
     }
   }
 
   function renderEditableField(row, field, label, readOnly = false) {
-    const state = fieldState[field] || { mode: 'view', draft: '', error: '' }
+    const key = fieldKey(row.id, field)
+    const state = fieldState[key] || { mode: 'view', draft: '', error: '' }
     const active = state.mode === 'edit' || state.mode === 'error'
     const saving = state.mode === 'saving'
     const raw = row?.[field]
-    const shown = raw == null || raw === '' ? '—' : String(raw)
+    const isMoney = MONEY_FIELDS.has(field)
+    const shown = raw == null || raw === '' ? '—' : isMoney ? formatEuroDE(raw) : String(raw)
     if (readOnly) {
       return (
         <div key={field} className="rounded border border-border-glow/40 p-2">
@@ -157,7 +321,7 @@ export function DocumentsInvoicesPage() {
               autoFocus
               value={state.draft ?? ''}
               disabled={saving}
-              onChange={(event) => setFieldMode(field, { draft: event.target.value })}
+              onChange={(event) => setFieldMode(row.id, field, { draft: event.target.value })}
               onKeyDown={(event) => {
                 event.stopPropagation()
                 if (event.key === 'Enter') {
@@ -166,7 +330,7 @@ export function DocumentsInvoicesPage() {
                 }
                 if (event.key === 'Escape') {
                   event.preventDefault()
-                  cancelEdit(field)
+                  setFieldMode(row.id, field, { mode: 'view', draft: '', error: '' })
                 }
               }}
             />
@@ -181,9 +345,6 @@ export function DocumentsInvoicesPage() {
             {shown}
           </button>
         )}
-        <p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-text-faint">
-          {saving ? 'saving' : state.mode === 'saved' ? 'saved' : state.mode === 'error' ? 'error' : 'view'}
-        </p>
       </div>
     )
   }
@@ -194,12 +355,46 @@ export function DocumentsInvoicesPage() {
         <p className="text-xs uppercase tracking-[0.32em] text-text-muted">Dokumente</p>
         <h1 className="mt-2 font-display text-3xl tracking-[0.16em] uppercase">Rechnungen</h1>
         <p className="mt-2 text-sm text-text-muted">
-          Übersicht der Rechnungs-Metadaten aus dem dedizierten Invoice-Domainmodell.
+          Rechnungsliste gefiltert nach Mandant — Metadaten aus documents_invoices.
         </p>
       </header>
 
       <section className="askb-card p-5">
-        <div className="grid gap-3 md:grid-cols-5">
+        <div className="grid gap-3 md:grid-cols-6">
+          <label className="flex flex-col gap-1 md:col-span-2">
+            <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Mandant</span>
+            <select
+              className="askb-input"
+              value={mandantId}
+              onChange={(event) => setMandantId(event.target.value)}
+            >
+              <option value="">Alle Mandanten</option>
+              {mandants.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.company_name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Monat</span>
+            <select className="askb-input" value={invoiceMonth} onChange={(event) => setInvoiceMonth(event.target.value)}>
+              {monthOptions.map((opt) => (
+                <option key={opt.value || 'all'} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Typ</span>
+            <select className="askb-input" value={senderType} onChange={(event) => setSenderType(event.target.value)}>
+              <option value="">Alle</option>
+              <option value="subunternehmer">Subunternehmer</option>
+              <option value="lieferant">Lieferant</option>
+              <option value="mandant">Mandant (gesendet)</option>
+            </select>
+          </label>
           <label className="flex flex-col gap-1 md:col-span-2">
             <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Suche</span>
             <input
@@ -209,39 +404,27 @@ export function DocumentsInvoicesPage() {
               placeholder="Rechnungsnr, Absender, E-Mail …"
             />
           </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Absendertyp</span>
-            <select className="askb-input" value={senderType} onChange={(event) => setSenderType(event.target.value)}>
-              <option value="">Alle</option>
-              <option value="subunternehmer">Subunternehmer</option>
-              <option value="lieferant">Lieferant</option>
-              <option value="kunde">Kunde</option>
-              <option value="mandant">Mandant</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Status</span>
-            <select className="askb-input" value={status} onChange={(event) => setStatus(event.target.value)}>
-              <option value="">Alle</option>
-              <option value="not_finalized">not_finalized</option>
-              <option value="finalized">finalized</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Subunternehmer Vorname</span>
-            <input className="askb-input" value={senderFirstname} onChange={(event) => setSenderFirstname(event.target.value)} />
-          </label>
-          <label className="flex flex-col gap-1">
-            <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Subunternehmer Nachname</span>
-            <input className="askb-input" value={senderLastname} onChange={(event) => setSenderLastname(event.target.value)} />
-          </label>
         </div>
 
         <div className="mt-3 text-xs text-text-muted">
           Treffer: <span className="text-text-primary">{rows.length}</span> / Gesamt:{' '}
           <span className="text-text-primary">{(invoicesQuery.data || []).length}</span>
+          {selectedMandant && (
+            <>
+              {' '}
+              · Mandant: <span className="text-text-primary">{selectedMandant.company_name}</span>
+            </>
+          )}
         </div>
         <div className="mt-3 flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="rounded border border-accent-soft/60 px-3 py-2 text-xs uppercase tracking-[0.14em] text-text-primary hover:bg-accent-soft/10"
+            onClick={() => exportCsv(rows, selectedMandant?.company_name)}
+            disabled={!rows.length}
+          >
+            CSV Export
+          </button>
           <button
             type="button"
             className="rounded border border-border-glow/60 px-3 py-2 text-xs uppercase tracking-[0.14em] text-text-muted hover:text-text-primary"
@@ -250,26 +433,8 @@ export function DocumentsInvoicesPage() {
           >
             {consistencyMutation.isPending ? 'Prüfe…' : 'DB/FS prüfen'}
           </button>
-          <button
-            type="button"
-            className="rounded border border-warning/60 px-3 py-2 text-xs uppercase tracking-[0.14em] text-warning"
-            onClick={() => {
-              const row = rows.find((x) => x.id === effectiveExpandedRowId) || rows[0]
-              if (row) hydrateMutation.mutate(row.document_id)
-            }}
-            disabled={!rows.length || hydrateMutation.isPending}
-          >
-            {hydrateMutation.isPending ? 'Nachziehen…' : 'Fehlende Felder nachziehen'}
-          </button>
         </div>
         {!!consistencyError && <p className="mt-2 text-xs text-danger">Prüfung fehlgeschlagen: {consistencyError}</p>}
-        {consistencyReport?.summary && (
-          <p className="mt-2 text-xs text-text-muted">
-            Prüfreport: OK {consistencyReport.summary?.status_counts?.ok || 0}, missing_file{' '}
-            {consistencyReport.summary?.status_counts?.missing_file || 0}, hash_mismatch{' '}
-            {consistencyReport.summary?.status_counts?.hash_mismatch || 0}, orphan_files {consistencyReport.summary?.orphan_file_count || 0}
-          </p>
-        )}
       </section>
 
       <section className="askb-card p-4">
@@ -278,15 +443,17 @@ export function DocumentsInvoicesPage() {
         {invoicesQuery.isError && <p className="mt-3 text-sm text-danger">Fehler beim Laden: {readableError(invoicesQuery.error)}</p>}
         {!invoicesQuery.isLoading && !invoicesQuery.isError && (
           <div className="mt-3 overflow-x-auto rounded border border-border-glow/40">
-            <table className="w-full min-w-[1100px] text-xs">
+            <table className="w-full min-w-[1200px] text-xs">
               <thead className="bg-bg-elevated/95 text-left text-text-muted">
                 <tr>
                   <th className="px-2 py-2">Rechnungsnr</th>
                   <th className="px-2 py-2">Datum</th>
                   <th className="px-2 py-2">Datei</th>
                   <th className="px-2 py-2">Absender</th>
-                  <th className="px-2 py-2">Betrag</th>
-                  <th className="px-2 py-2">Status</th>
+                  <th className="px-2 py-2">Typ</th>
+                  <th className="px-2 py-2">Netto</th>
+                  <th className="px-2 py-2">Brutto</th>
+                  <th className="px-2 py-2">Aktion</th>
                 </tr>
               </thead>
               <tbody>
@@ -305,22 +472,32 @@ export function DocumentsInvoicesPage() {
                         <td className="px-2 py-2 text-text-muted">{row.invoice_date || '—'}</td>
                         <td className="px-2 py-2 text-text-muted">{clip(row.document_stored_name || row.document_file_name, 32)}</td>
                         <td className="px-2 py-2 text-text-primary">{clip(row.sender_company || row.sender_name, 30)}</td>
-                        <td className="px-2 py-2 text-text-primary">{money(row.value_euro || row.value_gross_euro)}</td>
-                        <td className="px-2 py-2 text-text-muted">{row.classification_status || '—'}</td>
+                        <td className="px-2 py-2 text-text-muted">{SENDER_TYPE_LABELS[row.sender_type] || row.sender_type || '—'}</td>
+                        <td className="px-2 py-2 text-text-primary">{formatEuroDE(row.value_net_euro)}</td>
+                        <td className="px-2 py-2 text-text-primary">{formatEuroDE(row.value_gross_euro ?? row.value_euro)}</td>
+                        <td className="px-2 py-2">
+                          <button
+                            type="button"
+                            className="rounded border border-danger/50 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-danger hover:bg-danger/10"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              if (window.confirm('Rechnung wirklich löschen?')) {
+                                deleteMutation.mutate(row)
+                              }
+                            }}
+                          >
+                            Löschen
+                          </button>
+                        </td>
                       </tr>
                       {isExpanded && (
                         <tr className="border-t border-border-glow/30 bg-bg-base/20">
-                          <td colSpan={6} className="px-3 py-3">
+                          <td colSpan={8} className="px-3 py-3">
                             <div className="grid gap-3 xl:grid-cols-[52%_48%]">
                               <div className="rounded border border-border-glow/40 bg-bg-base/30 p-3">
                                 <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Dokumentenviewer</p>
-                                <p className="mt-1 text-xs text-text-muted">{row.document_stored_name || row.document_file_name || 'Dokument'}</p>
                                 <div className="mt-2 overflow-hidden rounded border border-border-glow/30">
-                                  <iframe
-                                    title={`preview-${row.document_id}`}
-                                    src={documentsApi.fileUrl(row.document_id)}
-                                    className="h-[460px] w-full bg-white"
-                                  />
+                                  <InvoiceRowViewer row={row} />
                                 </div>
                               </div>
                               <div className="rounded border border-border-glow/40 bg-bg-base/30 p-3">
@@ -330,11 +507,6 @@ export function DocumentsInvoicesPage() {
                                     renderEditableField(row, field.key, field.label, Boolean(field.readOnly)),
                                   )}
                                 </div>
-                                {!!saveFieldMutation.error && (
-                                  <p className="mt-2 text-xs text-danger">
-                                    Speichern fehlgeschlagen: {readableError(saveFieldMutation.error)}
-                                  </p>
-                                )}
                               </div>
                             </div>
                           </td>
@@ -353,6 +525,7 @@ export function DocumentsInvoicesPage() {
 }
 
 const BOOLEAN_FIELDS = new Set(['tax_exchange'])
+const MONEY_FIELDS = new Set(['value_euro', 'value_net_euro', 'value_vat_euro', 'value_gross_euro'])
 
 const EDITABLE_FIELDS = [
   { key: 'invoice_nr', label: 'Rechnungsnummer' },
@@ -363,6 +536,8 @@ const EDITABLE_FIELDS = [
   { key: 'sender_name', label: 'Subunternehmer Nachname' },
   { key: 'sender_company', label: 'Absender Firma' },
   { key: 'sender_email', label: 'Absender E-Mail' },
+  { key: 'recipient_name', label: 'Empfänger Nachname' },
+  { key: 'recipient_firstname', label: 'Empfänger Vorname' },
   { key: 'recipient_company', label: 'Empfänger Firma' },
   { key: 'value_euro', label: 'Betrag EUR' },
   { key: 'value_net_euro', label: 'Netto EUR' },
@@ -370,6 +545,4 @@ const EDITABLE_FIELDS = [
   { key: 'value_vat_percent', label: 'USt %' },
   { key: 'value_gross_euro', label: 'Brutto EUR' },
   { key: 'tax_exchange', label: 'Tax Exchange (true/false)' },
-  { key: 'notes', label: 'Notizen' },
 ]
-

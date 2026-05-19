@@ -121,6 +121,9 @@ export const documentsApi = {
   hydrateMissingInvoices: (payload = {}) => api.post('/documents/invoices/hydrate-missing', payload).then((r) => r.data),
   getInvoice: (documentId) => api.get(`/documents/${documentId}/invoice`).then((r) => r.data),
   upsertInvoice: (documentId, payload) => api.put(`/documents/${documentId}/invoice`, payload).then((r) => r.data),
+  upsertInvoiceById: (invoiceId, payload) =>
+    api.put(`/documents/invoices/${invoiceId}`, payload).then((r) => r.data),
+  deleteInvoiceById: (invoiceId) => api.delete(`/documents/invoices/${invoiceId}`).then((r) => r.data),
   hydrateInvoice: (documentId) => api.post(`/documents/${documentId}/invoice/hydrate-missing`, {}).then((r) => r.data),
   pushInvoice: (documentId, payload = {}) =>
     api.post(`/documents/${documentId}/invoice/push`, payload).then((r) => r.data),

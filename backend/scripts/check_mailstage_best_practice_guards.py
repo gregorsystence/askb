@@ -306,6 +306,56 @@ def main() -> None:
         if "userEditsById" not in fe_src or "USER_EDIT_FIELDS" not in fe_src:
             violations["contract_checks_failed"].append("frontend_user_edits_priority_missing")
 
+        # Manual commit contract: no functional blockers in batch commit path.
+        validate_fn_match = re.search(
+            r"def _validate_confirmable\([^)]*\) -> None:(.*?)(?:\n\s*\ndef\s|\Z)",
+            es_src,
+            re.DOTALL,
+        )
+        if validate_fn_match:
+            validate_body = validate_fn_match.group(1)
+            forbidden_commit_raises = (
+                "ocr_not_ready",
+                "prematch_entity_missing",
+                "classification_not_ready",
+                "matching_score_below_threshold",
+                "classification_required_fields_missing",
+                "classification_validation_flags",
+            )
+            for code in forbidden_commit_raises:
+                if code in validate_body:
+                    violations["contract_checks_failed"].append(
+                        f"commit_validate_functional_blocker:{code}"
+                    )
+        else:
+            violations["contract_checks_failed"].append("commit_validate_confirmable_not_found")
+
+        batch_commit_match = re.search(
+            r"def batch_commit_stage_items\([^)]*\) -> dict\[str, Any\]:(.*?)(?:\n\s*\ndef\s|\Z)",
+            es_src,
+            re.DOTALL,
+        )
+        if batch_commit_match:
+            batch_body = batch_commit_match.group(1)
+            for forbidden_token in (
+                "only_ready",
+                "is_ready_for_stage_list",
+                "matching_status",
+                "ocr_ready",
+                "finalize_contract_complete",
+            ):
+                if forbidden_token in batch_body:
+                    violations["contract_checks_failed"].append(
+                        f"commit_batch_functional_gate:{forbidden_token}"
+                    )
+        else:
+            violations["contract_checks_failed"].append("commit_batch_stage_items_not_found")
+
+        if "resolve_mandant_recipient_contact_prefill" not in es_src:
+            violations["contract_checks_failed"].append(
+                "mandant_recipient_contact_prefill_not_wired"
+            )
+
         summary = {
             "generated_at": datetime.now(UTC).isoformat(),
             "scanned": len(rows),

@@ -366,6 +366,13 @@ class EmailStageBatchCommitChunkResult(BaseModel):
     failed_reasons: dict[str, str] = Field(default_factory=dict)
 
 
+class EmailStageCommitItemResult(BaseModel):
+    stage_item_id: str
+    status: str
+    message: str | None = None
+    existing_invoice_id: str | None = None
+
+
 class EmailStageBatchCommitResponse(BaseModel):
     ok: bool
     total_requested: int
@@ -373,6 +380,7 @@ class EmailStageBatchCommitResponse(BaseModel):
     total_failed: int
     remaining: int
     chunks: list[EmailStageBatchCommitChunkResult] = Field(default_factory=list)
+    item_results: list[EmailStageCommitItemResult] = Field(default_factory=list)
 
 
 class EmailStageManualMergeRequest(BaseModel):

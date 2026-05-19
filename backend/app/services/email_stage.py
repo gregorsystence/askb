@@ -1372,6 +1372,8 @@ def build_attachment_invoice_preview(
     db_session = object_session(item)
     db_master: dict[str, Any] = {}
     db_history: dict[str, Any] = {}
+    mandant_contact_id: str | None = None
+    db_contact_default_keys: set[str] = set()
     if db_session is not None:
         from app.services.matchers.invoice_bool import load_entity_master_prefill
 
@@ -1393,6 +1395,18 @@ def build_attachment_invoice_preview(
                     "recipient_country": matched_mandant.country or "Deutschland",
                 }
             )
+            from app.services.matchers.invoice_bool import resolve_mandant_recipient_contact_prefill
+
+            early_contact = resolve_mandant_recipient_contact_prefill(
+                db_session,
+                mandant_id=matched_mandant.id,
+                recipient_company=matched_mandant.company_name,
+            )
+            mandant_contact_id = early_contact.pop("mandant_contact_id", None)
+            for key, value in early_contact.items():
+                if _has_prefill_value(value):
+                    db_master[key] = value
+                    db_contact_default_keys.add(key)
     llm_pass = features.get("llm_second_pass")
     if not isinstance(llm_pass, dict) and allow_llm_fallback:
         llm_pass = _llm_invoice_second_pass(text_for_parsing, attachment.attachment_name)
@@ -1406,6 +1420,15 @@ def build_attachment_invoice_preview(
     field_meta: dict[str, dict[str, Any]] = {}
     merged_prefill: dict[str, Any] = {}
     for key in INVOICE_PREFILL_FIELDS:
+        if key in {"recipient_name", "recipient_firstname"} and _has_prefill_value(db_master.get(key)):
+            value = db_master.get(key)
+            merged_prefill[key] = value
+            field_meta[key] = {
+                "source": "db_mandant_contact_default",
+                "confidence": 1.0,
+                "validation_state": "filled",
+            }
+            continue
         deterministic_value = prefill.get(key)
         llm_value = (
             (typed_fields or {}).get(key)
@@ -1498,6 +1521,32 @@ def build_attachment_invoice_preview(
         if _sanitize_company_candidate(recipient_name_text) is None:
             validation_flags.append("recipient_name_implausible")
             prefill["recipient_name"] = None
+    if db_session is not None:
+        from app.services.matchers.invoice_bool import resolve_mandant_recipient_contact_prefill
+
+        contact_prefill = resolve_mandant_recipient_contact_prefill(
+            db_session,
+            mandant_id=matched_mandant.id if matched_mandant is not None else None,
+            recipient_company=prefill.get("recipient_company"),
+        )
+        contact_prefill_id = contact_prefill.pop("mandant_contact_id", None)
+        if contact_prefill_id and not mandant_contact_id:
+            mandant_contact_id = contact_prefill_id
+        for key in ("recipient_name", "recipient_firstname"):
+            db_val = contact_prefill.get(key)
+            if not _has_prefill_value(db_val):
+                continue
+            meta = field_meta.get(key) or {}
+            src = str(meta.get("source") or "none")
+            if not _has_prefill_value(prefill.get(key)) or src in {"llm", "none", "auto"}:
+                prefill[key] = db_val
+                db_master[key] = db_val
+                db_contact_default_keys.add(key)
+                field_meta[key] = {
+                    "source": "db_mandant_contact_default",
+                    "confidence": 1.0,
+                    "validation_state": "filled",
+                }
     # Final deterministic contract: LLM is proposal only, policy decides.
     policy_contract = evaluate_policy(
         context=InvoiceInputContext(
@@ -1527,7 +1576,10 @@ def build_attachment_invoice_preview(
             }
     for key, value in db_master.items():
         if _has_prefill_value(value):
-            source = "db_mandant" if key.startswith("recipient_") and matched_mandant is not None else "db_entity"
+            if key in db_contact_default_keys:
+                source = "db_mandant_contact_default"
+            else:
+                source = "db_mandant" if key.startswith("recipient_") and matched_mandant is not None else "db_entity"
             field_meta[key] = {
                 "source": source,
                 "confidence": 1.0,
@@ -1561,6 +1613,7 @@ def build_attachment_invoice_preview(
             if matched_mandant is not None
             else None
         ),
+        "mandant_contact_id": mandant_contact_id,
     }
 
 
@@ -5530,6 +5583,8 @@ def _build_takeover_suggestion(db: Session, item: MailStageItem, attachments: li
         ),
         "_db_prefill_used": bool(db_prefill),
         "_attachment_conflicts": conflicting_fields,
+        "mandant_contact_id": best_invoice_preview.get("mandant_contact_id"),
+        "mandant_id": ((best_invoice_preview.get("mandant_match") or {}).get("mandant_id")),
     }
 
 
@@ -5898,19 +5953,20 @@ def _sync_invoice_documents_from_stage_item(
     *,
     item: MailStageItem,
     attachments: list[MailStageAttachment],
-) -> None:
+) -> list[dict[str, Any]]:
+    duplicate_skips: list[dict[str, Any]] = []
     effective_code = _effective_doc_type_code(item.classification_type)
     if effective_code not in INVOICE_CLASSIFICATIONS:
-        return
+        return duplicate_skips
     doc_type_code = CLASSIFICATION_TO_DOC_TYPE.get(item.classification_type) or effective_code
     if not doc_type_code:
-        return
+        return duplicate_skips
     doc_type_id = _resolve_document_type_id(db, doc_type_code)
     if not doc_type_id:
-        return
+        return duplicate_skips
     storage_table = _resolve_document_type_storage_table(db, doc_type_code)
     if storage_table != "documents_invoices":
-        return
+        return duplicate_skips
     suggestion = _build_takeover_suggestion(db, item, attachments)
     sender_type = (
         "lieferant"
@@ -5926,24 +5982,19 @@ def _sync_invoice_documents_from_stage_item(
         source_path = Path(att.storage_path)
         if not source_path.exists():
             continue
-        target_path = _incoming_invoice_document_path(item, att, suggestion=suggestion)
-        shutil.copy2(source_path, target_path)
         default_payload = {
             "storage_data_table": storage_table,
-            "file_path": str(target_path),
             "original_filename": att.attachment_name,
-            "new_filename": target_path.name,
             "mime_type": att.mime_type or "application/octet-stream",
             "size_bytes": att.size_bytes,
             "content_hash": att.file_hash,
             "sender_type": sender_type,
             "sender_reference_id": sender_reference_id,
-            "mandant_id": (
+            "mandant_id": suggestion.get("mandant_id") or (
                 item.prematch_entity_id
                 if item.entity_kind == "mandant" and sender_reference_id
                 else None
             ),
-            "mandant_contact_id": None,
             "invoice_type": "incoming",
             "paid_status": "open",
             "classification_status": "not_finalized",
@@ -5976,14 +6027,46 @@ def _sync_invoice_documents_from_stage_item(
             "invoice_text_german": (att.extracted_features or {}).get("invoice_text_german")
             or (att.extracted_features or {}).get("translation_text_de"),
             "policy_decision_version": "invoice-policy-v1",
-            "notes": f"mail_stage_item={item.id}",
         }
+        mandant_contact_id = suggestion.get("mandant_contact_id")
+        if mandant_contact_id:
+            try:
+                default_payload["mandant_contact_id"] = UUID(str(mandant_contact_id))
+            except (ValueError, TypeError):
+                default_payload["mandant_contact_id"] = None
+        else:
+            default_payload["mandant_contact_id"] = None
+        existing_duplicate = document_invoices.find_invoice_duplicate_by_business_key(
+            db,
+            sender_type=sender_type,
+            sender_reference_id=sender_reference_id,
+            invoice_nr=default_payload.get("invoice_nr"),
+            invoice_date=default_payload.get("invoice_date"),
+            content_hash=default_payload.get("content_hash"),
+        )
+        if existing_duplicate is not None:
+            duplicate_skips.append(
+                {
+                    "existing_invoice_id": str(existing_duplicate.id),
+                    "invoice_nr": existing_duplicate.invoice_nr,
+                    "message": (
+                        f"Rechnung {existing_duplicate.invoice_nr or '—'} bereits in Rechnungsliste "
+                        f"(ID {existing_duplicate.id}) — kein zweiter Eintrag"
+                    ),
+                }
+            )
+            continue
+        target_path = _incoming_invoice_document_path(item, att, suggestion=suggestion)
+        shutil.copy2(source_path, target_path)
+        default_payload["file_path"] = str(target_path)
+        default_payload["new_filename"] = target_path.name
         invoice_row = document_invoices.upsert_invoice_by_storage_payload(
             db,
             payload=default_payload,
             source_stage_item_id=item.id,
         )
         _ = invoice_row
+    return duplicate_skips
 
 
 def _sync_non_invoice_documents_from_stage_item(
@@ -6724,6 +6807,38 @@ def _validate_confirmable(
         raise ValueError("item_not_staged")
 
 
+def _stage_raw_root() -> Path:
+    return Path(settings.documents_storage_root).parent / "raw" / "email"
+
+
+def _collect_stage_attachment_paths(db: Session, *, item_id: UUID) -> list[Path]:
+    paths = db.execute(
+        select(MailStageAttachment.storage_path).where(MailStageAttachment.mail_stage_item_id == item_id)
+    ).scalars().all()
+    return [Path(str(path)) for path in paths if path]
+
+
+def _cleanup_stage_files(paths: list[Path]) -> None:
+    root = _stage_raw_root().resolve()
+    cleaned_dirs: set[Path] = set()
+    for path in paths:
+        try:
+            resolved = Path(path).resolve()
+            if root not in resolved.parents and resolved != root:
+                continue
+            if resolved.is_file():
+                resolved.unlink(missing_ok=True)
+                cleaned_dirs.add(resolved.parent)
+        except Exception:
+            continue
+    for directory in sorted(cleaned_dirs, key=lambda p: len(p.parts), reverse=True):
+        try:
+            if directory.is_dir() and not any(directory.iterdir()):
+                directory.rmdir()
+        except Exception:
+            continue
+
+
 def _hard_delete_stage_runtime_data(db: Session, *, item_id: UUID) -> None:
     storage_ids = db.execute(
         select(MailStorage.id).where(MailStorage.source_stage_item_id == item_id)
@@ -6893,7 +7008,7 @@ def _commit_stage_item_strict(
     db: Session,
     *,
     item: MailStageItem,
-) -> None:
+) -> dict[str, Any]:
     _validate_confirmable(db, item)
     if item.prematch_entity_id:
         item, _event = apply_stage_item_action(
@@ -6918,10 +7033,24 @@ def _commit_stage_item_strict(
     ).scalars().all()
     item.committed_at = datetime.now(UTC)
     _upsert_documents_email_projection(db, item=item, attachments=attachments)
-    _sync_invoice_documents_from_stage_item(db, item=item, attachments=attachments)
+    duplicate_skips = _sync_invoice_documents_from_stage_item(db, item=item, attachments=attachments)
     _sync_non_invoice_documents_from_stage_item(db, item=item, attachments=attachments)
     process_pending_sharepoint_invoice_copies(db, limit=10)
+    stage_paths = _collect_stage_attachment_paths(db, item_id=item.id)
     _hard_delete_stage_runtime_data(db, item_id=item.id)
+    _cleanup_stage_files(stage_paths)
+    if duplicate_skips:
+        first = duplicate_skips[0]
+        return {
+            "status": "duplicate_skipped",
+            "message": str(first.get("message") or "Duplikat in Rechnungsliste"),
+            "existing_invoice_id": str(first.get("existing_invoice_id") or "") or None,
+        }
+    return {
+        "status": "committed",
+        "message": None,
+        "existing_invoice_id": None,
+    }
 
 
 def confirm_stage_item(
@@ -6963,9 +7092,11 @@ def batch_commit_stage_items(
             "total_failed": 0,
             "remaining": 0,
             "chunks": [],
+            "item_results": [],
         }
 
     chunks: list[dict[str, Any]] = []
+    item_results: list[dict[str, Any]] = []
     total_processed = 0
     total_failed = 0
     step = max(1, min(batch_size, 100))
@@ -6990,10 +7121,18 @@ def batch_commit_stage_items(
                 sub_id_str = str(sub_id)
                 failed_item_ids.append(sub_id_str)
                 failed_reasons[sub_id_str] = "stage_item_not_found"
+                item_results.append(
+                    {
+                        "stage_item_id": sub_id_str,
+                        "status": "failed",
+                        "message": "stage_item_not_found",
+                        "existing_invoice_id": None,
+                    }
+                )
                 continue
             try:
                 stage_item_id = row.id
-                _commit_stage_item_strict(db, item=row)
+                commit_result = _commit_stage_item_strict(db, item=row)
                 db.commit()
                 try:
                     _auto_merge_committed_invoice_documents_for_stage_item(db, stage_item_id=stage_item_id)
@@ -7001,12 +7140,28 @@ def batch_commit_stage_items(
                 except Exception:
                     db.rollback()
                 processed += 1
+                item_results.append(
+                    {
+                        "stage_item_id": str(stage_item_id),
+                        "status": str(commit_result.get("status") or "committed"),
+                        "message": commit_result.get("message"),
+                        "existing_invoice_id": commit_result.get("existing_invoice_id"),
+                    }
+                )
             except Exception as exc:  # noqa: BLE001
                 db.rollback()
                 failed += 1
                 row_id_str = str(row.id)
                 failed_item_ids.append(row_id_str)
                 failed_reasons[row_id_str] = str(exc)[:400]
+                item_results.append(
+                    {
+                        "stage_item_id": row_id_str,
+                        "status": "failed",
+                        "message": str(exc)[:400],
+                        "existing_invoice_id": None,
+                    }
+                )
         chunks.append(
             {
                 "batch_index": batch_index,
@@ -7052,6 +7207,7 @@ def batch_commit_stage_items(
         "total_failed": int(out.get("total_failed", 0)),
         "remaining": int(remaining),
         "chunks": chunks,
+        "item_results": item_results,
     }
 
 

@@ -241,6 +241,8 @@ def list_invoice_rows(
     sender_type: str | None = None,
     sender_firstname: str | None = None,
     sender_lastname: str | None = None,
+    mandant_id: UUID | None = None,
+    invoice_month: str | None = None,
     invoice_type: str | None = None,
     paid_status: str | None = None,
     bb_sync_status: str | None = None,
@@ -250,6 +252,22 @@ def list_invoice_rows(
     limit: int = 200,
 ) -> list[DocumentInvoice]:
     stmt = select(DocumentInvoice).where(DocumentInvoice.deleted_at.is_(None)).order_by(DocumentInvoice.created_at.desc())
+    if mandant_id:
+        stmt = stmt.where(DocumentInvoice.mandant_id == mandant_id)
+    if invoice_month:
+        month_text = str(invoice_month).strip()
+        if re.fullmatch(r"\d{4}-\d{2}", month_text):
+            year, month = map(int, month_text.split("-"))
+            start = date(year, month, 1)
+            if month == 12:
+                end = date(year + 1, 1, 1)
+            else:
+                end = date(year, month + 1, 1)
+            stmt = stmt.where(
+                DocumentInvoice.invoice_date.is_not(None),
+                DocumentInvoice.invoice_date >= start,
+                DocumentInvoice.invoice_date < end,
+            )
     if sender_type:
         stmt = stmt.where(DocumentInvoice.sender_type == sender_type)
     if invoice_type:
@@ -300,6 +318,64 @@ def get_invoice_by_document_id(db: Session, *, document_id: UUID) -> DocumentInv
             DocumentInvoice.deleted_at.is_(None),
         )
     ).scalar_one_or_none()
+
+
+def get_invoice_by_id(db: Session, *, invoice_id: UUID) -> DocumentInvoice | None:
+    return db.execute(
+        select(DocumentInvoice).where(
+            DocumentInvoice.id == invoice_id,
+            DocumentInvoice.deleted_at.is_(None),
+        )
+    ).scalar_one_or_none()
+
+
+def soft_delete_invoice_by_id(db: Session, *, invoice_id: UUID) -> DocumentInvoice:
+    row = get_invoice_by_id(db, invoice_id=invoice_id)
+    if row is None:
+        raise ValueError("Invoice metadata not found")
+    row.deleted_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def _normalize_invoice_nr(value: str | None) -> str:
+    return re.sub(r"\s+", "", str(value or "").strip().lower())
+
+
+def find_invoice_duplicate_by_business_key(
+    db: Session,
+    *,
+    sender_type: str | None,
+    sender_reference_id: str | None,
+    invoice_nr: str | None,
+    invoice_date: Any,
+    content_hash: str | None,
+) -> DocumentInvoice | None:
+    invoice_nr_norm = _normalize_invoice_nr(invoice_nr)
+    invoice_date_val = _safe_date(invoice_date)
+    if not invoice_nr_norm or invoice_date_val is None:
+        return None
+    content_hash_norm = str(content_hash or "").strip()
+    stmt = select(DocumentInvoice).where(
+        DocumentInvoice.deleted_at.is_(None),
+        DocumentInvoice.invoice_date == invoice_date_val,
+    )
+    sender = str(sender_type or "").strip()
+    sender_ref = str(sender_reference_id or "").strip()
+    if sender:
+        stmt = stmt.where(DocumentInvoice.sender_type == sender)
+    if sender_ref:
+        stmt = stmt.where(DocumentInvoice.sender_reference_id == sender_ref)
+    rows = db.execute(stmt).scalars().all()
+    for row in rows:
+        if _normalize_invoice_nr(row.invoice_nr) != invoice_nr_norm:
+            continue
+        row_hash = str(row.content_hash or "").strip()
+        if content_hash_norm and row_hash == content_hash_norm:
+            return None
+        return row
+    return None
 
 
 def get_invoice_by_content_hash(db: Session, *, content_hash: str) -> DocumentInvoice | None:
@@ -882,6 +958,97 @@ def upsert_invoice_by_document_id(
         source_kind="manual_corrected" if payload.get("manual_override") else "auto_finalized",
     )
 
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def upsert_invoice_by_id(
+    db: Session,
+    *,
+    invoice_id: UUID,
+    payload: dict[str, Any],
+) -> DocumentInvoice:
+    row = get_invoice_by_id(db, invoice_id=invoice_id)
+    if row is None:
+        raise ValueError("Invoice metadata not found")
+    can_use_document_path = False
+    if row.document_id:
+        doc = db.get(Document, row.document_id)
+        if doc is not None and doc.deleted_at is None:
+            doc_type = db.execute(
+                select(DocumentType).where(DocumentType.id == doc.document_type_id)
+            ).scalar_one_or_none()
+            if doc_type is not None and doc_type.code in INVOICE_DOCUMENT_CODES:
+                can_use_document_path = True
+    if can_use_document_path:
+        return upsert_invoice_by_document_id(
+            db,
+            document_id=row.document_id,
+            payload=payload,
+        )
+    fill_only_missing = bool(payload.get("_fill_only_missing", False))
+    for field in (
+        "sender_type",
+        "sender_reference_id",
+        "mandant_id",
+        "mandant_contact_id",
+        "invoice_type",
+        "paid_status",
+        "classification_status",
+        "classification_status_comment",
+        "bb_sync_status",
+        "bb_last_error",
+        "bb_external_id",
+        "invoice_nr",
+        "sender_name",
+        "sender_firstname",
+        "sender_company",
+        "sender_street",
+        "sender_email",
+        "sender_hausnr",
+        "sender_plz",
+        "sender_city",
+        "sender_country",
+        "recipient_name",
+        "recipient_firstname",
+        "recipient_company",
+        "recipient_street",
+        "recipient_hausnr",
+        "recipient_city",
+        "recipient_plz",
+        "recipient_country",
+        "tax_id",
+        "invoices_text_original",
+        "invoice_text_german",
+        "policy_decision_version",
+    ):
+        _set_if_present(row, payload, field, fill_only_missing=fill_only_missing)
+    if "value_euro" in payload and (not fill_only_missing or row.value_euro is None):
+        row.value_euro = _safe_decimal(payload.get("value_euro"))
+    if "value_net_euro" in payload and (not fill_only_missing or row.value_net_euro is None):
+        row.value_net_euro = _safe_decimal(payload.get("value_net_euro"))
+    if "value_vat_euro" in payload and (not fill_only_missing or row.value_vat_euro is None):
+        row.value_vat_euro = _safe_decimal(payload.get("value_vat_euro"))
+    if "value_vat_percent" in payload and (not fill_only_missing or row.value_vat_percent is None):
+        row.value_vat_percent = _safe_decimal(payload.get("value_vat_percent"))
+    if "value_gross_euro" in payload and (not fill_only_missing or row.value_gross_euro is None):
+        row.value_gross_euro = _safe_decimal(payload.get("value_gross_euro"))
+    if row.value_euro is None and row.value_gross_euro is not None:
+        row.value_euro = row.value_gross_euro
+    row.tax_exchange = _derive_tax_exchange(payload=payload, row=row)
+    if "invoice_date" in payload and (not fill_only_missing or row.invoice_date is None):
+        row.invoice_date = _safe_date(payload.get("invoice_date"))
+    if payload.get("notes") is not None:
+        row.notes = str(payload["notes"])
+    field_errors = _validate_invoice_fields_for_finalize(payload, row)
+    if field_errors:
+        raise ValueError(f"invoice_validation_error::{json.dumps(field_errors)}")
+    _validate_sender_reference(
+        db,
+        sender_type=row.sender_type,
+        sender_reference_id=row.sender_reference_id,
+    )
     db.commit()
     db.refresh(row)
     return row

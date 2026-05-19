@@ -262,6 +262,8 @@ def list_document_invoices(
     sender_reference_id: str | None = None,
     sender_firstname: str | None = None,
     sender_lastname: str | None = None,
+    mandant_id: str | None = None,
+    invoice_month: str | None = None,
     invoice_type: str | None = None,
     paid_status: str | None = None,
     classification_status: str | None = None,
@@ -271,12 +273,20 @@ def list_document_invoices(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> list[dict[str, Any]]:
+    parsed_mandant_id = None
+    if mandant_id:
+        try:
+            parsed_mandant_id = UUID(str(mandant_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="mandant_id_must_be_uuid") from exc
     rows = document_invoices.list_invoice_rows(
         db,
         sender_type=sender_type,
         sender_reference_id=sender_reference_id,
         sender_firstname=sender_firstname,
         sender_lastname=sender_lastname,
+        mandant_id=parsed_mandant_id,
+        invoice_month=invoice_month,
         invoice_type=invoice_type,
         paid_status=paid_status,
         classification_status=classification_status,
@@ -329,6 +339,55 @@ def get_invoice_file(
             if doc_path.exists():
                 return FileResponse(path=str(doc_path), filename=doc.original_filename or doc_path.name)
     raise HTTPException(status_code=404, detail="Invoice file missing on server")
+
+
+@router.delete("/invoices/{invoice_id}", summary="Soft-delete invoice row")
+def delete_invoice_by_id_route(
+    invoice_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        row = document_invoices.soft_delete_invoice_by_id(db, invoice_id=invoice_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "id": str(row.id), "deleted_at": row.deleted_at.isoformat() if row.deleted_at else None}
+
+
+@router.put("/invoices/{invoice_id}", summary="Update invoice metadata by invoice id")
+def upsert_invoice_by_id_route(
+    invoice_id: UUID,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    try:
+        row = document_invoices.upsert_invoice_by_id(
+            db,
+            invoice_id=invoice_id,
+            payload=payload or {},
+        )
+    except ValueError as exc:
+        detail = str(exc)
+        if detail.startswith("invoice_validation_error::"):
+            field_blob = detail.split("::", 1)[1]
+            try:
+                field_errors = json.loads(field_blob)
+            except Exception:
+                field_errors = {"_error": "invalid_validation_payload"}
+            raise HTTPException(status_code=400, detail={"code": "invoice_validation_error", "fields": field_errors}) from exc
+        if detail in {
+            "Unsupported sender_type",
+            "sender_reference_id_missing",
+            "sender_type_required_for_sender_reference_id",
+            "sender_reference_id_must_be_uuid",
+            "sender_reference_id_not_found_for_sender_type",
+            "Unsupported classification_status",
+        }:
+            raise HTTPException(status_code=400, detail=detail) from exc
+        raise HTTPException(status_code=404, detail=detail) from exc
+    doc = db.get(Document, row.document_id) if row.document_id else None
+    return _serialize_document_invoice(row, document_row=doc)
 
 
 @router.put("/{document_id}/invoice", summary="Create or update invoice metadata by document")
