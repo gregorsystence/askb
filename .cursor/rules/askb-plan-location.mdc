@@ -1,0 +1,21 @@
+---
+description: ASKB plans must live in .cursor/plans inside this repo — never global paths
+alwaysApply: true
+---
+
+# ASKB Plan File Location (Mandatory)
+
+All plans for this repository MUST be created and maintained in:
+
+`.cursor/plans/` (relative to ASKB workspace root)
+
+## SHALL
+
+- Create and edit plan files only under `.cursor/plans/` in this repo.
+- Archive superseded plans in `.cursor/plans/archive/` (existing convention).
+- If a plan exists outside the repo (e.g. `/root/.cursor/plans/`), copy it into `.cursor/plans/` before continuing work.
+
+## SHALL NOT
+
+- Store ASKB project plans in `/root/.cursor/plans/` or any path outside the workspace.
+- Leave duplicate copies in global vs workspace locations.

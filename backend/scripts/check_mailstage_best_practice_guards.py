@@ -115,8 +115,8 @@ def main() -> None:
                 "MEMBERSHIP CONTRACT",
             ),
             "ocr_policy_gate_missing": (
-                root / "backend/app/services/email_stage.py",
-                "should_run_vision(",
+                root / "backend/app/services/classification_read_pdf.py",
+                "read_pdf_for_classification",
             ),
         }
         for key, (path, marker) in present_targets.items():
@@ -355,6 +355,26 @@ def main() -> None:
             violations["contract_checks_failed"].append(
                 "mandant_recipient_contact_prefill_not_wired"
             )
+
+        if "_is_mail_committed(" not in es_src:
+            violations["contract_checks_failed"].append("stage_dedup_helper_missing")
+
+        for forbidden_audit_token in (
+            "mail_commit_audit",
+            "MailCommitAudit",
+            "_write_mail_commit_audit",
+        ):
+            if forbidden_audit_token in es_src:
+                violations["contract_checks_failed"].append(
+                    f"commit_audit_forbidden:{forbidden_audit_token}"
+                )
+
+        if "read_pdf_for_classification" not in es_src:
+            violations["contract_checks_failed"].append("classification_read_pdf_not_wired")
+
+        guard_path = root / "backend/scripts/check_classification_read_pdf_guard.py"
+        if not guard_path.is_file():
+            violations["contract_checks_failed"].append("classification_read_pdf_guard_missing")
 
         summary = {
             "generated_at": datetime.now(UTC).isoformat(),

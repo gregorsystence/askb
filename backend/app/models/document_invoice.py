@@ -46,6 +46,15 @@ class DocumentInvoice(Base, TimestampMixin, SoftDeleteMixin):
     bb_last_push_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     bb_last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     bb_external_id: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    bb_present: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    bb_posting_account: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    bb_posting_account_remote: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    bb_posting_account_set: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    bb_paid: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, index=True)
+    bb_match_confidence: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    bb_last_pull_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    bb_last_action: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    bb_last_response: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
     value_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     value_net_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     value_vat_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
@@ -80,9 +89,18 @@ class DocumentInvoice(Base, TimestampMixin, SoftDeleteMixin):
     recipient_country: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     source_stage_item_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
+    source_email_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("documents_emails.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    mailbox: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    message_id_o365: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("document_id", name="uq_documents_invoices_document_id"),
         Index("ix_documents_invoices_sender_invoice_type", "sender_type", "invoice_type"),
+        Index("ix_documents_invoices_mailbox_message", "mailbox", "message_id_o365"),
     )

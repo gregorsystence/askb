@@ -78,6 +78,34 @@ def _label_in_text(text: str, labels: tuple[str, ...]) -> str | None:
     return None
 
 
+def _extract_labeled_date(text: str, labels: tuple[str, ...]) -> str | None:
+    lower = text.lower()
+    for label in labels:
+        idx = lower.find(label)
+        if idx < 0:
+            continue
+        snippet = text[idx : idx + 80]
+        match = _DATE_PATTERN.search(snippet) or _ISO_DATE_PATTERN.search(snippet)
+        if match:
+            if len(match.groups()) == 3 and len(match.group(1)) == 4:
+                return f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
+            return f"{match.group(3)}-{match.group(2)}-{match.group(1)}"
+    return None
+
+
+def _extract_reference_no(text: str) -> str | None:
+    lower = text.lower()
+    for label in _REF_NO_LABELS:
+        idx = lower.find(label)
+        if idx < 0:
+            continue
+        snippet = text[idx : idx + 60].split("\n", 1)[0]
+        cleaned = re.sub(rf"(?i){re.escape(label)}\s*", "", snippet).strip(" :.-")
+        if cleaned:
+            return cleaned[:64]
+    return None
+
+
 def _detect_cert_type(text: str) -> tuple[str | None, str | None]:
     lower = text.lower()
     for code, labels in _CERT_TYPE_LABELS:
@@ -108,6 +136,19 @@ def evaluate(ctx: InputContext) -> Decision:
     )
     if cert_type:
         decision.accepted_fields["cert_type"] = cert_type
+
+    issue_date = _extract_labeled_date(text, _VALID_FROM_LABELS)
+    expiry_date = _extract_labeled_date(text, _VALID_UNTIL_LABELS)
+    reference_no = _extract_reference_no(text)
+    if issue_date:
+        decision.accepted_fields["issue_date"] = issue_date
+        decision.accepted_fields["valid_from"] = issue_date
+    if expiry_date:
+        decision.accepted_fields["expiry_date"] = expiry_date
+        decision.accepted_fields["valid_until"] = expiry_date
+    if reference_no:
+        decision.accepted_fields["schein_number"] = reference_no
+        decision.accepted_fields["reference_no"] = reference_no
 
     valid_from_hit = _label_in_text(text, _VALID_FROM_LABELS)
     valid_until_hit = _label_in_text(text, _VALID_UNTIL_LABELS)

@@ -145,6 +145,13 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "storage_data_table": "documents_email",
     },
     {
+        "code": DocumentTypeCode.abwesenheitsnotiz.value,
+        "label_de": "Abwesenheitsnotiz",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+        "storage_data_table": "documents_email",
+    },
+    {
         "code": DocumentTypeCode.other_proof.value,
         "label_de": "Sonstiger Nachweis",
         "has_expiry": True,

@@ -9,8 +9,9 @@ from pathlib import Path
 from datetime import datetime, timezone
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
+from pydantic import ValidationError
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -18,6 +19,11 @@ from app.api.deps import get_current_user
 from app.core.config import get_settings
 from app.core.db import SessionLocal, get_db
 from app.models.document import Document
+from app.models.documents_email import (
+    DocumentsEmailAttachment,
+    DocumentsEmailMatch,
+    DocumentsEmailRecipient,
+)
 from app.models.mail_stage import MailStageAttachment, MailStageItem, MailStageRun
 from app.models.user import User
 from app.schemas.email_stage import (
@@ -49,6 +55,7 @@ from app.schemas.email_stage import (
     EmailStageItemRead,
     EmailStageListResponse,
     EmailStagePreflightResponse,
+    EmailStageQueueStatsResponse,
     EmailStageReconciliationResponse,
     EmailStageRunRead,
     EmailStageRunProgressResponse,
@@ -59,8 +66,17 @@ from app.schemas.email_stage import (
     EmailStageResearchResponse,
     MailboxFolderListResponse,
     MailboxFolderRead,
+    MailboxMessageDetailRead,
     MailboxMessageListResponse,
     MailboxMessageRead,
+    MailboxComposeUploadResponse,
+    MailboxReplyRequest,
+    MailboxReplyResponse,
+    MailboxSendRequest,
+    MailboxSendResponse,
+    MailboxAttachmentRead,
+    MailboxMatchRead,
+    MailboxRecipientRead,
     MailboxThreadDetailResponse,
     MailboxThreadListResponse,
     MailboxThreadRead,
@@ -76,6 +92,7 @@ from app.services.email_stage import (
     batch_confirm_stage_items,
     batch_commit_stage_items,
     build_stage_kpis,
+    build_queue_stats,
     build_reconciliation,
     get_cron_state,
     patch_cron_state,
@@ -104,6 +121,12 @@ from app.services.email_stage import (
     list_mailbox_messages,
     list_mailbox_threads,
     get_mailbox_thread_detail,
+    get_mailbox_message_detail,
+    build_mailbox_message_detail_response,
+    resolve_mailbox_attachment_file,
+    send_mailbox_message,
+    reply_mailbox_message,
+    store_mailbox_compose_upload,
     preflight_mailbox,
     reset_staged_items_for_mailbox,
     run_mailbox_live_read_test,
@@ -166,9 +189,19 @@ def _default_mailbox() -> str:
 
 
 def _resolve_local_file_by_hash(db: Session, *, file_hash: str | None) -> tuple[Path | None, str | None]:
+    from app.services import document_file_resolver as file_resolver
+    from app.services import document_invoices as document_invoices_service
+
     hash_value = str(file_hash or "").strip()
     if not hash_value:
         return None, None
+
+    invoice = document_invoices_service.get_invoice_by_content_hash(db, content_hash=hash_value)
+    if invoice is not None:
+        resolved = file_resolver.resolve_invoice_file(db, invoice)
+        if resolved.exists and resolved.path:
+            return resolved.path, str(invoice.document_id) if invoice.document_id else None
+
     docs = db.execute(
         select(Document)
         .where(
@@ -182,9 +215,9 @@ def _resolve_local_file_by_hash(db: Session, *, file_hash: str | None) -> tuple[
     for doc in docs:
         if fallback_doc_id is None:
             fallback_doc_id = str(doc.id)
-        candidate = Path(str(doc.file_path))
-        if candidate.exists():
-            return candidate, str(doc.id)
+        resolved = file_resolver.resolve_document_file(doc, db=db)
+        if resolved.exists and resolved.path:
+            return resolved.path, str(doc.id)
     return None, fallback_doc_id
 
 
@@ -535,9 +568,12 @@ def mailbox_messages(
     folder_id: str | None = None,
     q: str | None = None,
     classification_type: str | None = None,
+    mail_type_code: str | None = None,
+    attachment_classification_code: str | None = None,
     entity_kind: str | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
+    has_attachments: bool | None = None,
     limit: int = 200,
     offset: int = 0,
     db: Session = Depends(get_db),
@@ -550,13 +586,122 @@ def mailbox_messages(
         folder_id=folder_id,
         q=q,
         classification_type=classification_type,
+        mail_type_code=mail_type_code,
+        attachment_classification_code=attachment_classification_code,
         entity_kind=entity_kind,
         date_from=date_from,
         date_to=date_to,
+        has_attachments=has_attachments,
         limit=limit,
         offset=offset,
     )
     return MailboxMessageListResponse(total=len(rows), items=[MailboxMessageRead.model_validate(r) for r in rows])
+
+
+@router.get("/mailbox/messages/{email_id}", response_model=MailboxMessageDetailRead, summary="Get mailbox message detail")
+def mailbox_message_detail(
+    email_id: UUID,
+    mailbox: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> MailboxMessageDetailRead:
+    _ = mailbox
+    try:
+        payload = build_mailbox_message_detail_response(db, email_id=email_id, mailbox=mailbox)
+        return MailboxMessageDetailRead.model_validate(payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=f"mailbox_message_detail_invalid:{exc}") from exc
+
+
+@router.get("/mailbox/messages/{email_id}/attachments/{attachment_id}/file", summary="Download mailbox attachment")
+def mailbox_attachment_file(
+    email_id: UUID,
+    attachment_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> FileResponse:
+    try:
+        file_path, filename, mime_type = resolve_mailbox_attachment_file(
+            db,
+            email_id=email_id,
+            attachment_id=attachment_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    media_type = mime_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    return FileResponse(path=file_path, media_type=media_type, filename=filename)
+
+
+@router.post("/mailbox/compose/upload", response_model=MailboxComposeUploadResponse, summary="Upload compose attachment")
+async def mailbox_compose_upload(
+    file: UploadFile = File(...),
+    _: User = Depends(get_current_user),
+) -> MailboxComposeUploadResponse:
+    payload = await file.read()
+    try:
+        meta = store_mailbox_compose_upload(
+            filename=file.filename or "attachment.bin",
+            payload=payload,
+            mime_type=file.content_type,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return MailboxComposeUploadResponse.model_validate(meta)
+
+
+@router.post("/mailbox/send", response_model=MailboxSendResponse, summary="Send new mailbox message")
+def mailbox_send(
+    payload: MailboxSendRequest,
+    mailbox: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> MailboxSendResponse:
+    target_mailbox = (mailbox or _default_mailbox()).strip()
+    try:
+        result = send_mailbox_message(
+            db,
+            mailbox=target_mailbox,
+            to=payload.to,
+            cc=payload.cc,
+            bcc=payload.bcc,
+            subject=payload.subject,
+            body_text=payload.body_text,
+            document_type_code=payload.document_type_code,
+            entity_kind=payload.entity_kind,
+            attachment_upload_ids=payload.attachment_upload_ids,
+        )
+    except GraphMailError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return MailboxSendResponse.model_validate(result)
+
+
+@router.post("/mailbox/messages/{email_id}/reply", response_model=MailboxReplyResponse, summary="Reply to mailbox message")
+def mailbox_reply(
+    email_id: UUID,
+    payload: MailboxReplyRequest,
+    mailbox: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> MailboxReplyResponse:
+    target_mailbox = (mailbox or _default_mailbox()).strip()
+    try:
+        result = reply_mailbox_message(
+            db,
+            email_id=email_id,
+            mailbox=target_mailbox,
+            body_text=payload.body_text,
+            document_type_code=payload.document_type_code,
+            attachment_upload_ids=payload.attachment_upload_ids,
+        )
+    except GraphMailError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return MailboxReplyResponse.model_validate(result)
 
 
 @router.get("/mailbox/threads", response_model=MailboxThreadListResponse, summary="List mailbox threads")
@@ -1145,6 +1290,15 @@ def upsert_attachment_invoice(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/queue/stats", response_model=EmailStageQueueStatsResponse, summary="Mail-to-classify queue stats")
+def queue_stats(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageQueueStatsResponse:
+    mailbox = _default_mailbox()
+    return EmailStageQueueStatsResponse(**build_queue_stats(db, mailbox=mailbox))
 
 
 @router.get("/reconciliation", response_model=EmailStageReconciliationResponse, summary="Compare Graph vs Stage counts")

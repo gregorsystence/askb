@@ -27,6 +27,20 @@ function emptyContactForm() {
   }
 }
 
+function hasContactInput(contactForm) {
+  return Boolean(
+    contactForm.first_name.trim()
+    || contactForm.last_name.trim()
+    || contactForm.email.trim()
+    || contactForm.phone.trim()
+    || contactForm.position.trim(),
+  )
+}
+
+function contactSaveLabel(selectedContactId) {
+  return selectedContactId ? 'Ansprechpartner speichern' : 'Ansprechpartner anlegen'
+}
+
 function PencilIcon() {
   return (
     <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
@@ -38,10 +52,11 @@ function PencilIcon() {
   )
 }
 
+
 export function MandantsPage() {
   const qc = useQueryClient()
   const [q, setQ] = useState('')
-  const [selectedId, setSelectedId] = useState(null)
+  const [editingId, setEditingId] = useState(null)
   const [form, setForm] = useState(emptyForm)
   const [contactForm, setContactForm] = useState(emptyContactForm)
   const [selectedContactId, setSelectedContactId] = useState(null)
@@ -52,23 +67,65 @@ export function MandantsPage() {
     queryFn: () => mandantsApi.list({ q: q || undefined }),
   })
   const rows = mandantsQuery.data || []
-  const selected = useMemo(
-    () => rows.find((row) => String(row.id) === String(selectedId)) || null,
-    [rows, selectedId],
-  )
 
   const contactsQuery = useQuery({
-    queryKey: ['mandant-contacts', selected?.id],
-    queryFn: () => mandantContactsApi.list({ mandant_id: selected.id }),
-    enabled: Boolean(selected?.id),
+    queryKey: ['mandant-contacts-all'],
+    queryFn: () => mandantContactsApi.list(),
   })
-  const contacts = contactsQuery.data || []
+
+  const contactsByMandant = useMemo(() => {
+    const map = new Map()
+    for (const contact of contactsQuery.data || []) {
+      const key = String(contact.mandant_id)
+      if (!map.has(key)) map.set(key, [])
+      map.get(key).push(contact)
+    }
+    for (const list of map.values()) {
+      list.sort((a, b) => String(a.last_name || '').localeCompare(String(b.last_name || ''), 'de'))
+    }
+    return map
+  }, [contactsQuery.data])
+
+  const editingRow = useMemo(() => {
+    if (!editingId || editingId === 'new') return null
+    return rows.find((row) => String(row.id) === String(editingId)) || null
+  }, [rows, editingId])
+
+  function closeEditor() {
+    setEditingId(null)
+    setForm(emptyForm())
+    setContactForm(emptyContactForm())
+    setSelectedContactId(null)
+  }
+
+  function startEdit(row) {
+    setEditingId(row.id)
+    setSelectedContactId(null)
+    setContactForm(emptyContactForm())
+    setForm({
+      company_name: row.company_name || '',
+      street: row.street || '',
+      house_number: row.house_number || '',
+      postal_code: row.postal_code || '',
+      city: row.city || '',
+      country: row.country || 'Deutschland',
+      status: row.status || 'active',
+      notes: row.notes || '',
+    })
+  }
+
+  function startCreate() {
+    setEditingId('new')
+    setForm(emptyForm())
+    setContactForm(emptyContactForm())
+    setSelectedContactId(null)
+  }
 
   const createMutation = useMutation({
     mutationFn: (payload) => mandantsApi.create(payload),
     onSuccess: () => {
       setNotice('Mandant angelegt.')
-      setForm(emptyForm())
+      closeEditor()
       qc.invalidateQueries({ queryKey: ['mandants'] })
     },
     onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
@@ -76,8 +133,18 @@ export function MandantsPage() {
 
   const updateMutation = useMutation({
     mutationFn: ({ id, payload }) => mandantsApi.update(id, payload),
-    onSuccess: () => {
+    onSuccess: (saved) => {
       setNotice('Mandant gespeichert.')
+      setForm({
+        company_name: saved.company_name || '',
+        street: saved.street || '',
+        house_number: saved.house_number || '',
+        postal_code: saved.postal_code || '',
+        city: saved.city || '',
+        country: saved.country || 'Deutschland',
+        status: saved.status || 'active',
+        notes: saved.notes || '',
+      })
       qc.invalidateQueries({ queryKey: ['mandants'] })
     },
     onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
@@ -89,7 +156,7 @@ export function MandantsPage() {
       setNotice('Ansprechpartner angelegt.')
       setContactForm(emptyContactForm())
       setSelectedContactId(null)
-      qc.invalidateQueries({ queryKey: ['mandant-contacts', selected?.id] })
+      qc.invalidateQueries({ queryKey: ['mandant-contacts-all'] })
     },
     onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
@@ -98,10 +165,81 @@ export function MandantsPage() {
     mutationFn: ({ id, payload }) => mandantContactsApi.update(id, payload),
     onSuccess: () => {
       setNotice('Ansprechpartner gespeichert.')
-      qc.invalidateQueries({ queryKey: ['mandant-contacts', selected?.id] })
+      setContactForm(emptyContactForm())
+      setSelectedContactId(null)
+      qc.invalidateQueries({ queryKey: ['mandant-contacts-all'] })
     },
     onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
+
+  async function saveMandant() {
+    const payload = {
+      ...form,
+      company_name: form.company_name.trim(),
+      country: form.country || 'Deutschland',
+    }
+    if (!payload.company_name) {
+      setNotice('Bitte Firmenname angeben.')
+      return
+    }
+    if (editingId === 'new') {
+      createMutation.mutate(payload)
+      return
+    }
+    const mandantId = editingRow?.id
+    if (!mandantId) {
+      setNotice('Mandant nicht gefunden. Bitte Bearbeitung erneut öffnen.')
+      return
+    }
+    try {
+      await updateMutation.mutateAsync({ id: mandantId, payload })
+    } catch (err) {
+      setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
+    }
+  }
+
+  async function saveContact() {
+    if (editingId === 'new') {
+      setNotice('Bitte zuerst den Mandanten anlegen, bevor Ansprechpartner gespeichert werden.')
+      return
+    }
+    const mandantId = editingRow?.id
+    if (!mandantId) {
+      setNotice('Mandant nicht gefunden. Bitte Bearbeitung erneut öffnen.')
+      return
+    }
+    if (!hasContactInput(contactForm)) {
+      setNotice('Bitte mindestens E-Mail, Telefon, Name oder Position ausfüllen.')
+      return
+    }
+    if (!selectedContactId && !contactForm.last_name.trim()) {
+      setNotice('Bitte Nachname für neuen Ansprechpartner angeben.')
+      return
+    }
+    const payload = {
+      mandant_id: mandantId,
+      first_name: contactForm.first_name.trim() || null,
+      last_name: contactForm.last_name.trim() || null,
+      email: contactForm.email.trim() || null,
+      phone: contactForm.phone.trim() || null,
+      position: contactForm.position.trim() || null,
+      notes: contactForm.notes.trim() || null,
+      active: Boolean(contactForm.active),
+    }
+    try {
+      if (selectedContactId) {
+        await updateContactMutation.mutateAsync({ id: selectedContactId, payload })
+      } else {
+        await createContactMutation.mutateAsync(payload)
+      }
+    } catch (err) {
+      setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
+    }
+  }
+
+  const editingContacts = editingRow ? contactsByMandant.get(String(editingRow.id)) || [] : []
+  const contactSavePending = createContactMutation.isPending || updateContactMutation.isPending
+  const mandantSavePending = createMutation.isPending || updateMutation.isPending
 
   return (
     <div className="flex flex-col gap-6">
@@ -125,214 +263,269 @@ export function MandantsPage() {
           <button
             type="button"
             className="rounded border border-border-glow/60 px-3 py-2 text-xs uppercase tracking-[0.18em] text-text-muted hover:text-text-primary"
-            onClick={() => {
-              setSelectedId(null)
-              setSelectedContactId(null)
-              setForm(emptyForm())
-              setContactForm(emptyContactForm())
-            }}
+            onClick={startCreate}
           >
             Neuer Mandant
           </button>
         </div>
       </section>
 
-      <section className="askb-card p-5">
-        <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Mandanten ({rows.length})</p>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
-          {rows.map((row) => (
-            <article
-              key={row.id}
-              className={`rounded border p-4 ${String(selectedId) === String(row.id) ? 'border-accent-soft/60 bg-accent-soft/10' : 'border-border-glow/50 bg-bg-base/30'}`}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <p className="text-xs uppercase tracking-[0.2em] text-text-muted">Mandant</p>
-                  <h2 className="mt-1 text-sm text-text-primary">{row.company_name}</h2>
-                </div>
-                <button
-                  type="button"
-                  className="rounded border border-border-glow/60 p-1 text-text-muted hover:text-text-primary"
-                  onClick={() => {
-                    setSelectedId(row.id)
-                    setSelectedContactId(null)
-                    setContactForm(emptyContactForm())
-                    setForm({
-                      company_name: row.company_name || '',
-                      street: row.street || '',
-                      house_number: row.house_number || '',
-                      postal_code: row.postal_code || '',
-                      city: row.city || '',
-                      country: row.country || 'Deutschland',
-                      status: row.status || 'active',
-                      notes: row.notes || '',
-                    })
-                  }}
-                  aria-label={`Mandant ${row.company_name} bearbeiten`}
-                >
-                  <PencilIcon />
-                </button>
-              </div>
-              <div className="mt-3 space-y-1 text-xs text-text-muted">
-                <p>{[row.street, row.house_number].filter(Boolean).join(' ') || '—'}</p>
-                <p>{[row.postal_code, row.city].filter(Boolean).join(' ') || '—'}</p>
-                <p>{row.country || '—'}</p>
-                <p>Status: {row.status || '—'}</p>
-              </div>
-            </article>
-          ))}
-          {!rows.length && <p className="text-sm text-text-muted">Keine Mandanten gefunden.</p>}
-        </div>
-      </section>
-
-      <section className="askb-card p-5">
-        <p className="text-xs uppercase tracking-[0.24em] text-text-muted">
-          {selected ? `Bearbeiten: ${selected.company_name}` : 'Neuen Mandanten anlegen'}
-        </p>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <FormInput label="Firmenname" value={form.company_name} onChange={(value) => setForm((prev) => ({ ...prev, company_name: value }))} />
-          <FormInput label="Land" value={form.country} onChange={(value) => setForm((prev) => ({ ...prev, country: value }))} />
-          <FormInput label="Strasse" value={form.street} onChange={(value) => setForm((prev) => ({ ...prev, street: value }))} />
-          <FormInput label="Hausnummer" value={form.house_number} onChange={(value) => setForm((prev) => ({ ...prev, house_number: value }))} />
-          <FormInput label="PLZ" value={form.postal_code} onChange={(value) => setForm((prev) => ({ ...prev, postal_code: value }))} />
-          <FormInput label="Ort" value={form.city} onChange={(value) => setForm((prev) => ({ ...prev, city: value }))} />
-          <label className="flex flex-col gap-1">
-            <span className="text-xs uppercase tracking-[0.18em] text-text-muted">Status</span>
-            <select
-              className="askb-input"
-              value={form.status}
-              onChange={(event) => setForm((prev) => ({ ...prev, status: event.target.value }))}
-            >
-              <option value="active">active</option>
-              <option value="inactive">inactive</option>
-              <option value="unconfirmed">unconfirmed</option>
-            </select>
-          </label>
-          <label className="sm:col-span-2 flex flex-col gap-1">
-            <span className="text-xs uppercase tracking-[0.18em] text-text-muted">Notizen</span>
-            <textarea
-              className="askb-input min-h-[90px]"
-              value={form.notes}
-              onChange={(event) => setForm((prev) => ({ ...prev, notes: event.target.value }))}
-            />
-          </label>
-        </div>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <button
-            type="button"
-            className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.18em]"
-            disabled={!form.company_name.trim() || createMutation.isPending || updateMutation.isPending}
-            onClick={() => {
-              const payload = {
-                ...form,
-                company_name: form.company_name.trim(),
-                country: form.country || 'Deutschland',
-              }
-              if (selected) {
-                updateMutation.mutate({ id: selected.id, payload })
-              } else {
-                createMutation.mutate(payload)
-              }
-            }}
-          >
-            {selected ? 'Mandant speichern' : 'Mandant anlegen'}
-          </button>
-        </div>
-      </section>
-
-      {selected && (
+      {editingId === 'new' && (
         <section className="askb-card p-5">
-          <p className="text-xs uppercase tracking-[0.24em] text-text-muted">
-            Ansprechpartner — {selected.company_name}
-          </p>
-          <p className="mt-1 text-xs text-text-muted">
-            Vorname/Nachname werden bei Rechnungen als Empfänger aus der Datenbank vorbefüllt.
-          </p>
-          <div className="mt-3 grid gap-3 md:grid-cols-2">
-            {contacts.map((contact) => (
-              <button
-                key={contact.id}
-                type="button"
-                className={`rounded border p-3 text-left ${String(selectedContactId) === String(contact.id) ? 'border-accent-soft/60 bg-accent-soft/10' : 'border-border-glow/50 bg-bg-base/40 hover:bg-bg-base/60'}`}
-                onClick={() => {
-                  setSelectedContactId(contact.id)
-                  setContactForm({
-                    first_name: contact.first_name || '',
-                    last_name: contact.last_name || '',
-                    email: contact.email || '',
-                    phone: contact.phone || '',
-                    position: contact.position || '',
-                    notes: contact.notes || '',
-                    active: Boolean(contact.active),
-                  })
-                }}
-              >
-                <p className="text-sm text-text-primary">
-                  {contact.first_name || '—'} {contact.last_name}
-                </p>
-                <p className="text-xs text-text-muted">{contact.position || '—'}</p>
-                <p className="text-xs text-text-muted">{contact.email || '—'}</p>
-              </button>
-            ))}
-            {!contacts.length && <p className="text-sm text-text-muted">Noch keine Ansprechpartner.</p>}
-          </div>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
-            <FormInput label="Vorname" value={contactForm.first_name} onChange={(v) => setContactForm((p) => ({ ...p, first_name: v }))} />
-            <FormInput label="Nachname" value={contactForm.last_name} onChange={(v) => setContactForm((p) => ({ ...p, last_name: v }))} />
-            <FormInput label="E-Mail" value={contactForm.email} onChange={(v) => setContactForm((p) => ({ ...p, email: v }))} />
-            <FormInput label="Telefon" value={contactForm.phone} onChange={(v) => setContactForm((p) => ({ ...p, phone: v }))} />
-            <FormInput label="Position" value={contactForm.position} onChange={(v) => setContactForm((p) => ({ ...p, position: v }))} />
-            <label className="flex items-center gap-2 text-sm text-text-primary">
-              <input
-                type="checkbox"
-                checked={Boolean(contactForm.active)}
-                onChange={(e) => setContactForm((p) => ({ ...p, active: e.target.checked }))}
-              />
-              Aktiv
-            </label>
-          </div>
+          <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Neuen Mandanten anlegen</p>
+          <MandantForm form={form} setForm={setForm} />
           <div className="mt-4 flex flex-wrap gap-2">
             <button
               type="button"
               className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.18em]"
-              disabled={!contactForm.last_name.trim() || createContactMutation.isPending || updateContactMutation.isPending}
-              onClick={() => {
-                const payload = {
-                  mandant_id: selected.id,
-                  first_name: contactForm.first_name.trim() || null,
-                  last_name: contactForm.last_name.trim(),
-                  email: contactForm.email.trim() || null,
-                  phone: contactForm.phone.trim() || null,
-                  position: contactForm.position.trim() || null,
-                  notes: contactForm.notes.trim() || null,
-                  active: Boolean(contactForm.active),
-                }
-                if (selectedContactId) {
-                  updateContactMutation.mutate({ id: selectedContactId, payload })
-                } else {
-                  createContactMutation.mutate(payload)
-                }
-              }}
+              disabled={!form.company_name.trim() || createMutation.isPending}
+              onClick={saveMandant}
             >
-              {selectedContactId ? 'Ansprechpartner speichern' : 'Ansprechpartner anlegen'}
+              Mandant anlegen
             </button>
-            {selectedContactId && (
-              <button
-                type="button"
-                className="rounded border border-border-glow/60 px-4 py-2 text-xs uppercase tracking-[0.18em] text-text-muted"
-                onClick={() => {
-                  setSelectedContactId(null)
-                  setContactForm(emptyContactForm())
-                }}
-              >
-                Neu
-              </button>
-            )}
+            <button
+              type="button"
+              className="rounded border border-border-glow/60 px-4 py-2 text-xs uppercase tracking-[0.18em] text-text-muted"
+              onClick={closeEditor}
+            >
+              Abbrechen
+            </button>
           </div>
         </section>
       )}
 
+      <section className="askb-card p-5">
+        <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Mandanten ({rows.length})</p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {rows.map((row) => {
+            const contacts = contactsByMandant.get(String(row.id)) || []
+            const isEditing = String(editingId) === String(row.id)
+            return (
+              <article
+                key={row.id}
+                className={`rounded border p-4 ${isEditing ? 'border-accent-soft/60 bg-accent-soft/10' : 'border-border-glow/50 bg-bg-base/30'}`}
+              >
+                <div className="flex items-start justify-between gap-3">
+                  <div>
+                    <p className="text-xs uppercase tracking-[0.2em] text-text-muted">Mandant</p>
+                    <h2 className="mt-1 text-sm text-text-primary">{row.company_name}</h2>
+                  </div>
+                  {!isEditing && (
+                    <button
+                      type="button"
+                      className="rounded border border-border-glow/60 p-1 text-text-muted hover:text-text-primary"
+                      onClick={() => startEdit(row)}
+                      aria-label={`Mandant ${row.company_name} bearbeiten`}
+                    >
+                      <PencilIcon />
+                    </button>
+                  )}
+                </div>
+
+                {!isEditing && (
+                  <>
+                    <div className="mt-3 space-y-1 text-xs text-text-muted">
+                      <p>{[row.street, row.house_number].filter(Boolean).join(' ') || '—'}</p>
+                      <p>{[row.postal_code, row.city].filter(Boolean).join(' ') || '—'}</p>
+                      <p>{row.country || '—'}</p>
+                      <p>Status: {row.status || '—'}</p>
+                    </div>
+
+                    <hr className="my-4 border-border-glow/40" />
+
+                    <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Ansprechpartner</p>
+                    <ContactsTable contacts={contacts} />
+                  </>
+                )}
+
+                {isEditing && (
+                  <div className="mt-4 space-y-4">
+                    <MandantForm form={form} setForm={setForm} />
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.18em]"
+                        disabled={!form.company_name.trim() || mandantSavePending}
+                        onClick={saveMandant}
+                      >
+                        Mandant speichern
+                      </button>
+                      <button
+                        type="button"
+                        className="rounded border border-border-glow/60 px-4 py-2 text-xs uppercase tracking-[0.18em] text-text-muted"
+                        onClick={closeEditor}
+                      >
+                        Abbrechen
+                      </button>
+                    </div>
+
+                    <hr className="border-border-glow/40" />
+
+                    <div>
+                      <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Ansprechpartner</p>
+                      <ContactsTable
+                        contacts={editingContacts}
+                        selectedContactId={selectedContactId}
+                        onRowClick={(contact) => {
+                          setSelectedContactId(contact.id)
+                          setContactForm({
+                            first_name: contact.first_name || '',
+                            last_name: contact.last_name || '',
+                            email: contact.email || '',
+                            phone: contact.phone || '',
+                            position: contact.position || '',
+                            notes: contact.notes || '',
+                            active: Boolean(contact.active),
+                          })
+                        }}
+                      />
+                    </div>
+
+                    <ContactEditor
+                      contactForm={contactForm}
+                      setContactForm={setContactForm}
+                      selectedContactId={selectedContactId}
+                      onNewContact={() => {
+                        setSelectedContactId(null)
+                        setContactForm(emptyContactForm())
+                      }}
+                      onSave={saveContact}
+                      saveDisabled={
+                        (editingId !== 'new' && !hasContactInput(contactForm))
+                        || (!selectedContactId && !contactForm.last_name.trim())
+                        || contactSavePending
+                      }
+                      saveLabel={contactSaveLabel(selectedContactId)}
+                    />
+                  </div>
+                )}
+              </article>
+            )
+          })}
+          {!rows.length && <p className="text-sm text-text-muted">Keine Mandanten gefunden.</p>}
+        </div>
+      </section>
+
       {notice && <p className="text-xs text-text-muted">{notice}</p>}
+    </div>
+  )
+}
+
+function ContactsTable({ contacts, onRowClick, selectedContactId = null }) {
+  if (!contacts.length) {
+    return <p className="mt-2 text-xs text-text-muted">Keine Ansprechpartner hinterlegt.</p>
+  }
+
+  return (
+    <div className="mt-2 overflow-x-auto">
+      <table className="w-full min-w-[420px] border-collapse text-xs">
+        <thead>
+          <tr className="border-b border-border-glow/40 text-left text-[10px] uppercase tracking-[0.14em] text-text-muted">
+            <th className="px-1 py-2 font-normal">Vorname</th>
+            <th className="px-1 py-2 font-normal">Nachname</th>
+            <th className="px-1 py-2 font-normal">Telefon</th>
+            <th className="px-1 py-2 font-normal">E-Mail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {contacts.map((contact) => (
+            <tr
+              key={contact.id}
+              className={`border-b border-border-glow/20 text-text-primary ${onRowClick ? 'cursor-pointer hover:bg-bg-base/40' : ''} ${String(selectedContactId) === String(contact.id) ? 'bg-accent-soft/10' : ''}`}
+              onClick={onRowClick ? () => onRowClick(contact) : undefined}
+            >
+              <td className="px-1 py-2 align-top">{contact.first_name || '—'}</td>
+              <td className="px-1 py-2 align-top">{contact.last_name || '—'}</td>
+              <td className="px-1 py-2 align-top">{contact.phone || '—'}</td>
+              <td className="px-1 py-2 align-top break-all">{contact.email || '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function MandantForm({ form, setForm }) {
+  return (
+    <div className="mt-3 grid gap-3 sm:grid-cols-2">
+      <FormInput label="Firmenname" value={form.company_name} onChange={(value) => setForm((prev) => ({ ...prev, company_name: value }))} />
+      <FormInput label="Land" value={form.country} onChange={(value) => setForm((prev) => ({ ...prev, country: value }))} />
+      <FormInput label="Strasse" value={form.street} onChange={(value) => setForm((prev) => ({ ...prev, street: value }))} />
+      <FormInput label="Hausnummer" value={form.house_number} onChange={(value) => setForm((prev) => ({ ...prev, house_number: value }))} />
+      <FormInput label="PLZ" value={form.postal_code} onChange={(value) => setForm((prev) => ({ ...prev, postal_code: value }))} />
+      <FormInput label="Ort" value={form.city} onChange={(value) => setForm((prev) => ({ ...prev, city: value }))} />
+      <label className="flex flex-col gap-1">
+        <span className="text-xs uppercase tracking-[0.18em] text-text-muted">Status</span>
+        <select
+          className="askb-input"
+          value={form.status}
+          onChange={(event) => setForm((prev) => ({ ...prev, status: event.target.value }))}
+        >
+          <option value="active">active</option>
+          <option value="inactive">inactive</option>
+          <option value="unconfirmed">unconfirmed</option>
+        </select>
+      </label>
+      <label className="sm:col-span-2 flex flex-col gap-1">
+        <span className="text-xs uppercase tracking-[0.18em] text-text-muted">Notizen</span>
+        <textarea
+          className="askb-input min-h-[90px]"
+          value={form.notes}
+          onChange={(event) => setForm((prev) => ({ ...prev, notes: event.target.value }))}
+        />
+      </label>
+    </div>
+  )
+}
+
+function ContactEditor({
+  contactForm,
+  setContactForm,
+  selectedContactId,
+  onNewContact,
+  onSave,
+  saveDisabled,
+  saveLabel,
+}) {
+  return (
+    <div className="rounded border border-border-glow/40 bg-bg-base/20 p-3">
+      <div className="flex flex-wrap gap-2">
+        {selectedContactId && (
+          <button
+            type="button"
+            className="rounded border border-border-glow/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-muted"
+            onClick={onNewContact}
+          >
+            Neuer Ansprechpartner
+          </button>
+        )}
+      </div>
+      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+        <FormInput label="Vorname" value={contactForm.first_name} onChange={(v) => setContactForm((p) => ({ ...p, first_name: v }))} />
+        <FormInput label="Nachname" value={contactForm.last_name} onChange={(v) => setContactForm((p) => ({ ...p, last_name: v }))} />
+        <FormInput label="Telefon" value={contactForm.phone} onChange={(v) => setContactForm((p) => ({ ...p, phone: v }))} />
+        <FormInput label="E-Mail" value={contactForm.email} onChange={(v) => setContactForm((p) => ({ ...p, email: v }))} />
+        <FormInput label="Position" value={contactForm.position} onChange={(v) => setContactForm((p) => ({ ...p, position: v }))} />
+        <label className="flex items-center gap-2 text-sm text-text-primary">
+          <input
+            type="checkbox"
+            checked={Boolean(contactForm.active)}
+            onChange={(e) => setContactForm((p) => ({ ...p, active: e.target.checked }))}
+          />
+          Aktiv
+        </label>
+      </div>
+      <div className="mt-4">
+        <button
+          type="button"
+          className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.18em]"
+          disabled={saveDisabled}
+          onClick={onSave}
+        >
+          {saveLabel}
+        </button>
+      </div>
     </div>
   )
 }

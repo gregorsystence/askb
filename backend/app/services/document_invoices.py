@@ -329,14 +329,18 @@ def get_invoice_by_id(db: Session, *, invoice_id: UUID) -> DocumentInvoice | Non
     ).scalar_one_or_none()
 
 
-def soft_delete_invoice_by_id(db: Session, *, invoice_id: UUID) -> DocumentInvoice:
-    row = get_invoice_by_id(db, invoice_id=invoice_id)
-    if row is None:
-        raise ValueError("Invoice metadata not found")
-    row.deleted_at = datetime.now(UTC)
-    db.commit()
-    db.refresh(row)
-    return row
+def soft_delete_invoice_by_id(
+    db: Session,
+    *,
+    invoice_id: UUID,
+    mode: str = "db_only",
+) -> tuple[DocumentInvoice, dict[str, Any]]:
+    from app.services.invoice_file_storage import delete_invoice
+
+    normalized_mode = str(mode or "db_only").strip().lower()
+    if normalized_mode not in {"db_only", "full"}:
+        raise ValueError("Unsupported delete mode")
+    return delete_invoice(db, invoice_id=invoice_id, mode=normalized_mode)
 
 
 def _normalize_invoice_nr(value: str | None) -> str:
@@ -390,11 +394,73 @@ def get_invoice_by_content_hash(db: Session, *, content_hash: str) -> DocumentIn
     ).scalar_one_or_none()
 
 
+def enrich_invoice_from_commit_payload(
+    db: Session,
+    *,
+    row: DocumentInvoice,
+    payload: dict[str, Any],
+    source_stage_item_id: UUID | None = None,
+    source_email_id: UUID | None = None,
+) -> DocumentInvoice:
+    """Fill path/mail/mandant fields on an existing invoice row during stage commit."""
+    file_path = str(payload.get("file_path") or "").strip()
+    if file_path:
+        row.file_path = file_path
+    new_filename = str(payload.get("new_filename") or "").strip()
+    if new_filename:
+        row.new_filename = new_filename
+    original_filename = str(payload.get("original_filename") or "").strip()
+    if original_filename and not row.original_filename:
+        row.original_filename = original_filename
+    content_hash = str(payload.get("content_hash") or "").strip()
+    if content_hash:
+        row.content_hash = content_hash
+    if payload.get("mime_type"):
+        row.mime_type = str(payload.get("mime_type") or "").strip() or row.mime_type
+    if payload.get("size_bytes") is not None:
+        try:
+            row.size_bytes = int(payload.get("size_bytes"))
+        except Exception:
+            pass
+    if payload.get("storage_data_table"):
+        row.storage_data_table = str(payload.get("storage_data_table") or row.storage_data_table or "documents_invoices")
+    if source_stage_item_id is not None:
+        row.source_stage_item_id = source_stage_item_id
+    if source_email_id is not None:
+        row.source_email_id = source_email_id
+    if payload.get("mailbox") is not None:
+        row.mailbox = str(payload.get("mailbox") or "").strip() or None
+    if payload.get("message_id_o365") is not None:
+        row.message_id_o365 = str(payload.get("message_id_o365") or "").strip() or None
+    for uuid_field in ("mandant_id", "mandant_contact_id"):
+        raw = payload.get(uuid_field)
+        if raw in (None, ""):
+            continue
+        try:
+            setattr(row, uuid_field, UUID(str(raw)))
+        except Exception:
+            continue
+    if row.document_id and (not row.file_path or not row.new_filename or not row.content_hash):
+        doc = db.get(Document, row.document_id)
+        if doc and doc.deleted_at is None:
+            if not row.file_path and doc.file_path:
+                row.file_path = str(doc.file_path)
+            if not row.new_filename:
+                row.new_filename = str(doc.new_filename or Path(str(doc.file_path or "")).name or "").strip() or None
+            if not row.original_filename and doc.original_filename:
+                row.original_filename = doc.original_filename
+            if not row.content_hash and doc.content_hash:
+                row.content_hash = doc.content_hash
+    db.flush()
+    return row
+
+
 def upsert_invoice_by_storage_payload(
     db: Session,
     *,
     payload: dict[str, Any],
     source_stage_item_id: UUID | None = None,
+    source_email_id: UUID | None = None,
 ) -> DocumentInvoice:
     content_hash = str(payload.get("content_hash") or "").strip()
     if not content_hash:
@@ -419,10 +485,26 @@ def upsert_invoice_by_storage_payload(
             pass
     if source_stage_item_id is not None:
         row.source_stage_item_id = source_stage_item_id
+    if source_email_id is not None:
+        row.source_email_id = source_email_id
+    if payload.get("mailbox") is not None:
+        row.mailbox = str(payload.get("mailbox") or "").strip() or None
+    if payload.get("message_id_o365") is not None:
+        row.message_id_o365 = str(payload.get("message_id_o365") or "").strip() or None
     if "sender_type" in payload:
         row.sender_type = str(payload.get("sender_type") or "").strip() or None
     if "sender_reference_id" in payload:
         row.sender_reference_id = str(payload.get("sender_reference_id") or "").strip() or None
+    for uuid_field in ("mandant_id", "mandant_contact_id"):
+        if uuid_field in payload:
+            raw = payload.get(uuid_field)
+            if raw in (None, ""):
+                setattr(row, uuid_field, None)
+            else:
+                try:
+                    setattr(row, uuid_field, UUID(str(raw)))
+                except Exception as exc:
+                    raise ValueError(f"{uuid_field}_must_be_uuid") from exc
     for key in (
         "invoice_type",
         "paid_status",
@@ -516,8 +598,7 @@ def upsert_invoice_by_storage_payload(
         row.tax_exchange = bool(final_fields.get("tax_exchange"))
     row.policy_contract = json.loads(json.dumps(policy_contract.model_dump(), ensure_ascii=False, default=str))
     row.policy_decision_version = policy_contract.policy_version
-    db.commit()
-    db.refresh(row)
+    db.flush()
     return row
 
 
@@ -643,73 +724,15 @@ def invoice_storage_consistency(
     sample_limit: int = 200,
     verify_hash: bool = False,
 ) -> dict[str, Any]:
-    invoice_rows = db.execute(
-        select(DocumentInvoice, Document)
-        .join(Document, Document.id == DocumentInvoice.document_id)
-        .where(
-            DocumentInvoice.deleted_at.is_(None),
-            Document.deleted_at.is_(None),
-        )
-    ).all()
+    from app.services.invoice_file_storage import invoice_storage_consistency_extended
 
-    referenced_paths: set[str] = set()
-    samples: list[dict[str, Any]] = []
-    status_counts = {"ok": 0, "missing_file": 0, "missing_db_row": 0, "hash_mismatch": 0}
-
-    for invoice_row, document_row in invoice_rows:
-        path_str = str(document_row.file_path or "").strip()
-        path = Path(path_str) if path_str else None
-        if path is not None:
-            referenced_paths.add(str(path.resolve()))
-        status = "ok"
-        size_bytes = None
-        if path is None or not path.exists():
-            status = "missing_file"
-        else:
-            size_bytes = path.stat().st_size
-            if verify_hash and document_row.content_hash:
-                actual_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-                if actual_hash != str(document_row.content_hash):
-                    status = "hash_mismatch"
-
-        status_counts[status] = status_counts.get(status, 0) + 1
-        if len(samples) < max(10, min(sample_limit, 500)):
-            samples.append(
-                {
-                    "status": status,
-                    "invoice_id": str(invoice_row.id),
-                    "document_id": str(document_row.id),
-                    "invoice_nr": invoice_row.invoice_nr,
-                    "file_path": path_str or None,
-                    "document_file_name": document_row.original_filename,
-                    "content_hash": document_row.content_hash,
-                    "size_bytes": size_bytes,
-                }
-            )
-
-    invoice_files: list[str] = []
-    for root in (invoices_root, legacy_root):
-        if root.exists():
-            for file in root.rglob("*"):
-                if file.is_file():
-                    invoice_files.append(str(file.resolve()))
-    orphan_files = [path for path in invoice_files if path not in referenced_paths]
-
-    return {
-        "summary": {
-            "rows_checked": len(invoice_rows),
-            "status_counts": status_counts,
-            "referenced_files": len(referenced_paths),
-            "scanned_invoice_files": len(invoice_files),
-            "orphan_file_count": len(orphan_files),
-        },
-        "samples": samples[: max(1, min(sample_limit, 500))],
-        "orphan_files_sample": orphan_files[:100],
-        "roots": {
-            "invoices_root": str(invoices_root),
-            "legacy_root": str(legacy_root),
-        },
-    }
+    return invoice_storage_consistency_extended(
+        db,
+        invoices_root=invoices_root,
+        legacy_root=legacy_root,
+        sample_limit=sample_limit,
+        verify_hash=verify_hash,
+    )
 
 
 def upsert_invoice_by_document_id(
@@ -933,6 +956,20 @@ def upsert_invoice_by_document_id(
         sender_reference_id=row.sender_reference_id,
     )
     _apply_finalized_propagation(db, row)
+    doc = db.get(Document, document_id)
+    if doc and doc.deleted_at is None:
+        if not row.file_path and doc.file_path:
+            row.file_path = str(doc.file_path)
+        if not row.new_filename:
+            row.new_filename = str(doc.new_filename or Path(str(doc.file_path or "")).name or "").strip() or None
+        if not row.original_filename and doc.original_filename:
+            row.original_filename = doc.original_filename
+        if not row.content_hash and doc.content_hash:
+            row.content_hash = doc.content_hash
+        if not row.mime_type and doc.mime_type:
+            row.mime_type = doc.mime_type
+        if row.size_bytes is None and doc.size_bytes is not None:
+            row.size_bytes = doc.size_bytes
     if source_stage_item_id is not None:
         row.source_stage_item_id = source_stage_item_id
     if payload.get("notes") is not None:

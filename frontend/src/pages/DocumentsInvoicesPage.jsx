@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { documentsApi, mandantsApi } from '../lib/api'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { invoicesApi, mandantsApi } from '../lib/api'
 import { formatEuroDE } from '../lib/currencyFormat'
 
 const MANDANT_STORAGE_KEY = 'askb.invoices.mandantId'
@@ -39,6 +39,11 @@ function readableError(err) {
 
 function fieldKey(rowId, field) {
   return `${rowId}:${field}`
+}
+
+function invoiceFilePhysicallyOk(row) {
+  if (row?.file_exists === true) return true
+  return String(row?.file_status || '').trim() === 'ok'
 }
 
 function buildMonthOptions() {
@@ -92,7 +97,7 @@ function InvoiceRowViewer({ row }) {
 
     async function loadViewer() {
       try {
-        const { blob } = await documentsApi.invoiceFileBlob(row.id)
+        const { blob } = await invoicesApi.invoiceFileBlob(row.id)
         if (cancelled) return
         const nextUrl = URL.createObjectURL(blob)
         setBlobUrl((prev) => {
@@ -102,24 +107,6 @@ function InvoiceRowViewer({ row }) {
         setLoading(false)
       } catch (primaryErr) {
         if (cancelled) return
-        if (row.document_id && primaryErr?.response?.status === 404) {
-          try {
-            const { blob } = await documentsApi.fileBlob(row.document_id)
-            if (cancelled) return
-            const nextUrl = URL.createObjectURL(blob)
-            setBlobUrl((prev) => {
-              if (prev) URL.revokeObjectURL(prev)
-              return nextUrl
-            })
-            setLoading(false)
-            return
-          } catch (fallbackErr) {
-            if (cancelled) return
-            setError(readableError(fallbackErr))
-            setLoading(false)
-            return
-          }
-        }
         setError(readableError(primaryErr))
         setLoading(false)
       }
@@ -133,7 +120,7 @@ function InvoiceRowViewer({ row }) {
         return ''
       })
     }
-  }, [row.id, row.document_id])
+  }, [row.id])
 
   if (loading) {
     return <p className="mt-2 p-4 text-sm text-text-muted">Dokument wird geladen…</p>
@@ -161,7 +148,8 @@ export function DocumentsInvoicesPage() {
   const [invoiceMonth, setInvoiceMonth] = useState('')
   const [senderFirstname, setSenderFirstname] = useState('')
   const [senderLastname, setSenderLastname] = useState('')
-  const [mandantId, setMandantId] = useState(() => sessionStorage.getItem(MANDANT_STORAGE_KEY) || '')
+  const [mandantId, setMandantId] = useState(() => sessionStorage.getItem(MANDANT_STORAGE_KEY) ?? '')
+  const [mandantHydrated, setMandantHydrated] = useState(false)
   const [expandedRowId, setExpandedRowId] = useState(null)
   const [fieldState, setFieldState] = useState({})
   const [consistencyReport, setConsistencyReport] = useState(null)
@@ -177,25 +165,23 @@ export function DocumentsInvoicesPage() {
   )
 
   useEffect(() => {
-    if (!mandants.length) return
+    if (!mandants.length || mandantHydrated) return
     const stored = sessionStorage.getItem(MANDANT_STORAGE_KEY)
-    if (stored !== null) {
-      if (mandantId !== stored) setMandantId(stored)
-      return
-    }
-    if (!mandantId) setMandantId(String(mandants[0].id))
-  }, [mandants, mandantId])
+    setMandantId(stored ?? '')
+    setMandantHydrated(true)
+  }, [mandants.length, mandantHydrated])
 
   useEffect(() => {
-    if (mandantId) sessionStorage.setItem(MANDANT_STORAGE_KEY, mandantId)
-  }, [mandantId])
+    if (!mandantHydrated) return
+    sessionStorage.setItem(MANDANT_STORAGE_KEY, mandantId)
+  }, [mandantId, mandantHydrated])
 
   const selectedMandant = mandants.find((m) => String(m.id) === String(mandantId)) || null
 
   const invoicesQuery = useQuery({
     queryKey: ['documents-invoices-list', mandantId, senderType, invoiceMonth, senderFirstname, senderLastname],
     queryFn: () =>
-      documentsApi.listInvoices({
+      invoicesApi.list({
         limit: 1000,
         mandant_id: mandantId || undefined,
         sender_type: senderType || undefined,
@@ -203,18 +189,23 @@ export function DocumentsInvoicesPage() {
         sender_firstname: senderFirstname || undefined,
         sender_lastname: senderLastname || undefined,
       }),
-    enabled: Boolean(mandantId) || mandantsQuery.isSuccess,
+    enabled: mandantHydrated && (Boolean(mandantId) || mandantsQuery.isSuccess),
+    placeholderData: keepPreviousData,
+    refetchOnWindowFocus: true,
+    staleTime: 30_000,
   })
 
+  const initialListLoad = invoicesQuery.isLoading && !invoicesQuery.data
+
   const saveFieldMutation = useMutation({
-    mutationFn: ({ row, payload }) => documentsApi.upsertInvoiceById(row.id, payload),
+    mutationFn: ({ row, payload }) => invoicesApi.updateById(row.id, payload),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['documents-invoices-list'] })
     },
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (row) => documentsApi.deleteInvoiceById(row.id),
+    mutationFn: ({ row, mode }) => invoicesApi.deleteById(row.id, { mode }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['documents-invoices-list'] })
       setExpandedRowId(null)
@@ -222,7 +213,7 @@ export function DocumentsInvoicesPage() {
   })
 
   const consistencyMutation = useMutation({
-    mutationFn: () => documentsApi.invoiceConsistency({ sample_limit: 200, verify_hash: false }),
+    mutationFn: () => invoicesApi.consistency({ sample_limit: 200, verify_hash: false }),
     onSuccess: (data) => {
       setConsistencyReport(data)
       setConsistencyError('')
@@ -439,10 +430,14 @@ export function DocumentsInvoicesPage() {
 
       <section className="askb-card p-4">
         <p className="text-xs uppercase tracking-[0.2em] text-text-muted">Rechnungsliste (Quelle: documents_invoices)</p>
-        {invoicesQuery.isLoading && <p className="mt-3 text-sm text-text-muted">Lade Rechnungen…</p>}
+        {initialListLoad && <p className="mt-3 text-sm text-text-muted">Lade Rechnungen…</p>}
         {invoicesQuery.isError && <p className="mt-3 text-sm text-danger">Fehler beim Laden: {readableError(invoicesQuery.error)}</p>}
-        {!invoicesQuery.isLoading && !invoicesQuery.isError && (
-          <div className="mt-3 overflow-x-auto rounded border border-border-glow/40">
+        {!initialListLoad && !invoicesQuery.isError && (
+          <div
+            className={`mt-3 overflow-x-auto rounded border border-border-glow/40 transition-opacity duration-150 ${
+              invoicesQuery.isFetching ? 'opacity-80' : 'opacity-100'
+            }`}
+          >
             <table className="w-full min-w-[1200px] text-xs">
               <thead className="bg-bg-elevated/95 text-left text-text-muted">
                 <tr>
@@ -470,24 +465,57 @@ export function DocumentsInvoicesPage() {
                       >
                         <td className="px-2 py-2 text-text-primary">{clip(row.invoice_nr, 24)}</td>
                         <td className="px-2 py-2 text-text-muted">{row.invoice_date || '—'}</td>
-                        <td className="px-2 py-2 text-text-muted">{clip(row.document_stored_name || row.document_file_name, 32)}</td>
+                        <td className="px-2 py-2 text-text-muted">
+                          <div className="flex items-center gap-1">
+                            <span>{clip(row.document_stored_name || row.display_filename || row.document_file_name, 28)}</span>
+                            <span
+                              className={`rounded px-1 py-0.5 text-[9px] uppercase tracking-[0.1em] ${
+                                invoiceFilePhysicallyOk(row) ? 'text-emerald-400' : 'text-danger'
+                              }`}
+                            >
+                              {invoiceFilePhysicallyOk(row) ? 'OK' : 'Fehlt'}
+                            </span>
+                          </div>
+                        </td>
                         <td className="px-2 py-2 text-text-primary">{clip(row.sender_company || row.sender_name, 30)}</td>
                         <td className="px-2 py-2 text-text-muted">{SENDER_TYPE_LABELS[row.sender_type] || row.sender_type || '—'}</td>
                         <td className="px-2 py-2 text-text-primary">{formatEuroDE(row.value_net_euro)}</td>
                         <td className="px-2 py-2 text-text-primary">{formatEuroDE(row.value_gross_euro ?? row.value_euro)}</td>
                         <td className="px-2 py-2">
-                          <button
-                            type="button"
-                            className="rounded border border-danger/50 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-danger hover:bg-danger/10"
-                            onClick={(event) => {
-                              event.stopPropagation()
-                              if (window.confirm('Rechnung wirklich löschen?')) {
-                                deleteMutation.mutate(row)
-                              }
-                            }}
-                          >
-                            Löschen
-                          </button>
+                          <div className="flex flex-wrap gap-1">
+                            <button
+                              type="button"
+                              className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-text-muted hover:text-text-primary"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                if (
+                                  window.confirm(
+                                    'Rechnung aus der Liste entfernen? Die PDF-Datei bleibt auf dem Server erhalten.',
+                                  )
+                                ) {
+                                  deleteMutation.mutate({ row, mode: 'db_only' })
+                                }
+                              }}
+                            >
+                              Aus Liste
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded border border-danger/50 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-danger hover:bg-danger/10"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                if (
+                                  window.confirm(
+                                    'Rechnung, verknüpfte Mail-Einträge und PDF vollständig entfernen (PDF nur wenn nicht geteilt)? Danach kann die Mail neu importiert werden.',
+                                  )
+                                ) {
+                                  deleteMutation.mutate({ row, mode: 'full' })
+                                }
+                              }}
+                            >
+                              Komplett
+                            </button>
+                          </div>
                         </td>
                       </tr>
                       {isExpanded && (

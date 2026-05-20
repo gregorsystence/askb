@@ -2,7 +2,9 @@ import { createBrowserRouter, Navigate } from 'react-router-dom'
 import { AppShell } from '../layouts/AppShell'
 import { DashboardPage } from '../pages/DashboardPage'
 import { DocumentsPage } from '../pages/DocumentsPage'
+import { SuScheinePage } from '../pages/SuScheinePage'
 import { DocumentsInvoicesPage } from '../pages/DocumentsInvoicesPage'
+import { BuchhaltungsbutlerSyncWizardPage } from '../pages/BuchhaltungsbutlerSyncWizardPage'
 import { CustomerContactsPage } from '../pages/CustomerContactsPage'
 import { CustomersPage } from '../pages/CustomersPage'
 import { EmailImportWizardPage } from '../pages/EmailImportWizardPage'
@@ -61,8 +63,20 @@ export const router = createBrowserRouter([
         element: <DocumentsPage />,
       },
       {
+        path: 'dokumente/suscheine',
+        element: <SuScheinePage />,
+      },
+      {
         path: 'dokumente/rechnungen',
         element: <DocumentsInvoicesPage />,
+      },
+      {
+        path: 'dokumente/rechnungen/buchhaltungsbutlerlist',
+        element: <BuchhaltungsbutlerSyncWizardPage />,
+      },
+      {
+        path: 'dokumente/rechnungen/buchhaltungsbutlersync',
+        element: <Navigate to="/dokumente/rechnungen/buchhaltungsbutlerlist" replace />,
       },
       {
         path: 'dokumente/klassifizierung',

@@ -20,6 +20,7 @@ from app.models.documents_email import (
 from app.models.import_batch import ImportBatch, ImportItem
 from app.models.invoice_learning_memory import InvoiceLearningMemory
 from app.models.mail_stage import MailStageActionEvent, MailStageAttachment, MailStageItem, MailStageMailboxState, MailStageRun
+from app.models.mail_to_classify import MailToClassify
 from app.models.mail_storage import MailStorage, MailStorageAttachment
 from app.models.mandant import Mandant
 from app.models.mandant_contact import MandantContact
@@ -27,6 +28,7 @@ from app.models.refresh_token import RefreshToken
 from app.models.review_task import ReviewTask
 from app.models.subcontractor_invoice_entry import SubcontractorInvoiceEntry
 from app.models.supplier import Supplier
+from app.models.supplier_contact import SupplierContact
 from app.models.user import User
 
 
@@ -54,6 +56,7 @@ __all__ = [
     "ImportBatch",
     "ImportItem",
     "InvoiceLearningMemory",
+    "MailToClassify",
     "MailStageAttachment",
     "MailStageItem",
     "MailStageRun",
@@ -67,5 +70,6 @@ __all__ = [
     "ReviewTask",
     "SubcontractorInvoiceEntry",
     "Supplier",
+    "SupplierContact",
     "User",
 ]

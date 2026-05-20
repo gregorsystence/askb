@@ -1,0 +1,62 @@
+{
+  "generated_at": "2026-05-19T09:45:46.873641+00:00",
+  "gates": {
+    "generated_at": "2026-05-19T09:45:46.947061+00:00",
+    "all_gates_pass": true,
+    "gates": {
+      "G1_file_exists": {
+        "pass": true,
+        "total": 12,
+        "ok": 12,
+        "failures": []
+      },
+      "G2_source_email_id": {
+        "pass": true,
+        "total": 12,
+        "ok": 12,
+        "failures": []
+      },
+      "G3_no_zombie_stage_item_id": {
+        "pass": true,
+        "failures": []
+      },
+      "G4_rechnungseingang_orphans": {
+        "pass": true,
+        "orphan_count": 0,
+        "orphans_sample": []
+      },
+      "G5_committed_orphans_report": {
+        "orphan_count": 23,
+        "orphans_sample": [
+          "/root/askb/datastore/committed/documents/unknown/unassigned/subcontractorinvoice/2026/babcb9e05b59_Faktura_02.pdf",
+          "/root/askb/datastore/committed/documents/unknown/unassigned/subcontractorinvoice/2026/6055501f2ad5_Faktura_01.pdf",
+          "/root/askb/datastore/committed/documents/lieferant/1b47ce87990941aa9bdfe3e6a55b32fb/supplierinvoice/2026/a331afc174a1_Faktura_71-2026-ATA_-_ASKB.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/cbf4981e14f64b6d824ca4b2d94170b5/subcontractorinvoice/2026/a3299325bca7_faktura-rechnung-fv-2026-07.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/e2207f732ed4407cbbbad8e8974a5dc5/subcontractorinvoice/2026/4a69e267c4f1_FS_7_2026.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/93f0d34827dd450a86cf312dc9bfceb7/subcontractorinvoice/2026/ab5899af574c_ASKB-ANLAGENSERVICE-Kai-Bischoff_2026-04-7_2026-04-30-d85109e58e00e1ad.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/2f2198c2d80d42cfa52c6ebebb1db088/supplierinvoice/2026/a3d27bc2c990_260402_askb_webdesign_editorial_korrektur_I.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/5b328ffa6a434b9e865a85f10ccb6c38/taxcertificate/2026/072e92a83a7a_VAT5UE.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/5b328ffa6a434b9e865a85f10ccb6c38/subcontractorinvoice/2026/6b0cafede04f_faktura-6-03-2026.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/c2edbcc6d9a2439595fd925ee2038843/subcontractorinvoice/2026/dffad34d5408_Beleg_2025-10-11_170718_Ronny.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/c2edbcc6d9a2439595fd925ee2038843/subcontractorinvoice/2026/cef1a2639ae1_Beleg_2025-10-11_170718_Ronny.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/2917e6c363044de693874017117f9996/subcontractorinvoice/2026/ae5c640e6b2f_2026_04_02.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/53345778545e41f6bbe62759886b4aa4/subcontractorinvoice/2026/13f1e85eb12a_Faktura_6-2026_-_IASP_1_.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/8ff62c0b355b477189d9bae702455db5/subcontractorinvoice/2026/92e8d5d84f42_2026-05-01_gadzina_piotr._-_4.921_00_1_.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/0a09725bbd93456fa4ba94ceb3c2e627/subcontractorinvoice/2026/04a9b43529c6_FS_9_P_05_2026.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/e1718aa0d451478e9b8eb44f0de96b20/subcontractorinvoice/2026/25aac2939386_FV_202.04.08_.Kami_ski_1_.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/e1718aa0d451478e9b8eb44f0de96b20/subcontractorinvoice/2026/6cc24f283320_FV_2026.05.009_.Kami_ski.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/8f6ccb0e795e4ab69007d56bcea06340/subcontractorinvoice/2026/9ba2b6ba0249_faktura-14-2026.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/8f6ccb0e795e4ab69007d56bcea06340/subcontractorinvoice/2026/0c03bde2d42e_faktura-15-2026.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/432479a92f2a448b90c51af32e8a74bc/subcontractorinvoice/2026/18d9ceab6ed2_Faktura_2-05-2026.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/432479a92f2a448b90c51af32e8a74bc/subcontractorinvoice/2026/1bd012ce7185_Faktura_1-05-2026.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/dea58ea606ad4e589b343de1464107a3/subcontractorinvoice/2026/8864b91f095c_faktura-06-2026.pdf",
+          "/root/askb/datastore/committed/documents/subunternehmer/4b5757c7ed174ef3ad01577d7c39b593/subcontractorinvoice/2026/224153028145_faktura-rechnung-2026-04-06.pdf"
+        ]
+      }
+    },
+    "summary": {
+      "active_invoices": 12,
+      "strict_resolver": true
+    }
+  }
+}

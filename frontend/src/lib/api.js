@@ -123,7 +123,8 @@ export const documentsApi = {
   upsertInvoice: (documentId, payload) => api.put(`/documents/${documentId}/invoice`, payload).then((r) => r.data),
   upsertInvoiceById: (invoiceId, payload) =>
     api.put(`/documents/invoices/${invoiceId}`, payload).then((r) => r.data),
-  deleteInvoiceById: (invoiceId) => api.delete(`/documents/invoices/${invoiceId}`).then((r) => r.data),
+  deleteInvoiceById: (invoiceId, { mode = 'db_only' } = {}) =>
+    api.delete(`/documents/invoices/${invoiceId}`, { params: { mode } }).then((r) => r.data),
   hydrateInvoice: (documentId) => api.post(`/documents/${documentId}/invoice/hydrate-missing`, {}).then((r) => r.data),
   pushInvoice: (documentId, payload = {}) =>
     api.post(`/documents/${documentId}/invoice/push`, payload).then((r) => r.data),
@@ -145,6 +146,33 @@ export const documentsApi = {
         blob: r.data,
         contentType: r.headers?.['content-type'] || '',
       })),
+}
+
+export const documentsOverviewApi = {
+  list: (params = {}) => api.get('/documents/overview', { params }).then((r) => r.data),
+}
+
+export const invoicesApi = {
+  list: (params = {}) => api.get('/documents-invoices', { params }).then((r) => r.data),
+  getById: (invoiceId) => api.get(`/documents-invoices/${invoiceId}`).then((r) => r.data),
+  updateById: (invoiceId, payload) =>
+    api.put(`/documents-invoices/${invoiceId}`, payload).then((r) => r.data),
+  deleteById: (invoiceId, { mode = 'db_only' } = {}) =>
+    api.delete(`/documents-invoices/${invoiceId}`, { params: { mode } }).then((r) => r.data),
+  invoiceFileBlob: (invoiceId) =>
+    api
+      .get(`/documents-invoices/${invoiceId}/file`, { responseType: 'blob' })
+      .then((r) => ({
+        blob: r.data,
+        contentType: r.headers?.['content-type'] || '',
+      })),
+  consistency: (params = {}) => api.get('/documents-invoices/consistency', { params }).then((r) => r.data),
+  getByDocumentId: (documentId) =>
+    api.get(`/documents-invoices/by-document/${documentId}`).then((r) => r.data),
+  upsertByDocumentId: (documentId, payload) =>
+    api.put(`/documents-invoices/by-document/${documentId}`, payload).then((r) => r.data),
+  pushByDocumentId: (documentId, payload = {}) =>
+    api.post(`/documents-invoices/by-document/${documentId}/push`, payload).then((r) => r.data),
 }
 
 export const importApi = {
@@ -232,6 +260,12 @@ export const suppliersApi = {
   update: (id, payload) => api.put(`/suppliers/${id}`, payload).then((r) => r.data),
 }
 
+export const supplierContactsApi = {
+  list: (params = {}) => api.get('/supplier-contacts', { params }).then((r) => r.data),
+  create: (payload) => api.post('/supplier-contacts', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/supplier-contacts/${id}`, payload).then((r) => r.data),
+}
+
 export const emailStageApi = {
   preflight: () => api.post('/mail-stage/preflight', {}).then((r) => r.data),
   liveReadTest: (params = {}) => api.get('/mail-stage/live-read-test', { params }).then((r) => r.data),
@@ -240,6 +274,7 @@ export const emailStageApi = {
       .post('/mail-stage/scan', payload, { timeout: 180000 })
       .then((r) => r.data),
   startRun: (payload = {}) => api.post('/mail-stage/runs/start', payload).then((r) => r.data),
+  queueStats: () => api.get('/mail-stage/queue/stats').then((r) => r.data),
   activeRun: () => api.get('/mail-stage/runs/active').then((r) => r.data),
   getRun: (runId) => api.get(`/mail-stage/runs/${runId}`).then((r) => r.data),
   getRunProgress: (runId) => api.get(`/mail-stage/runs/${runId}/progress`).then((r) => r.data),
@@ -254,6 +289,26 @@ export const emailStageApi = {
   listArchive: (params = {}) => api.get('/mail-stage/archive', { params }).then((r) => r.data),
   mailboxFolders: (params = {}) => api.get('/mail-stage/mailbox/folders', { params }).then((r) => r.data),
   mailboxMessages: (params = {}) => api.get('/mail-stage/mailbox/messages', { params }).then((r) => r.data),
+  mailboxMessageDetail: (emailId, params = {}) =>
+    api.get(`/mail-stage/mailbox/messages/${emailId}`, { params }).then((r) => r.data),
+  mailboxAttachmentFileBlob: async (emailId, attachmentId) => {
+    const response = await api.get(
+      `/mail-stage/mailbox/messages/${emailId}/attachments/${attachmentId}/file`,
+      { responseType: 'blob' },
+    )
+    return response.data
+  },
+  mailboxComposeUpload: (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post('/mail-stage/mailbox/compose/upload', form, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    }).then((r) => r.data)
+  },
+  mailboxSend: (payload, params = {}) =>
+    api.post('/mail-stage/mailbox/send', payload, { params }).then((r) => r.data),
+  mailboxReply: (emailId, payload, params = {}) =>
+    api.post(`/mail-stage/mailbox/messages/${emailId}/reply`, payload, { params }).then((r) => r.data),
   mailboxThreads: (params = {}) => api.get('/mail-stage/mailbox/threads', { params }).then((r) => r.data),
   mailboxThreadDetail: (threadKey, params = {}) =>
     api.get(`/mail-stage/mailbox/threads/${encodeURIComponent(threadKey)}`, { params }).then((r) => r.data),
@@ -313,4 +368,20 @@ export const emailStageApi = {
   upsertAttachmentInvoice: (attachmentId, payload) =>
     api.put(`/mail-stage/attachments/${attachmentId}/invoice`, payload).then((r) => r.data),
   timesheetDomainConcept: () => api.get('/mail-stage/timesheet-domain-concept').then((r) => r.data),
+}
+
+export const buchhaltungsbutlerSyncApi = {
+  preflight: () => api.get('/buchhaltungsbutler-sync/preflight').then((r) => r.data),
+  listInvoices: (params = {}) =>
+    api.get('/buchhaltungsbutler-sync/invoices', { params }).then((r) => r.data),
+  updateBbConfig: (invoiceId, payload) =>
+    api.patch(`/buchhaltungsbutler-sync/invoices/${invoiceId}/bb-config`, payload).then((r) => r.data),
+  checkPresent: (invoiceId) =>
+    api.post(`/buchhaltungsbutler-sync/invoices/${invoiceId}/check-present`).then((r) => r.data),
+  pullStatus: (invoiceId) =>
+    api.post(`/buchhaltungsbutler-sync/invoices/${invoiceId}/pull-status`).then((r) => r.data),
+  validateAccount: (invoiceId) =>
+    api.post(`/buchhaltungsbutler-sync/invoices/${invoiceId}/validate-account`).then((r) => r.data),
+  upload: (invoiceId, payload = { dry_run: true }) =>
+    api.post(`/buchhaltungsbutler-sync/invoices/${invoiceId}/upload`, payload).then((r) => r.data),
 }

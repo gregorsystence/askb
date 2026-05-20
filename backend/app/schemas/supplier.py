@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class SupplierBase(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
+    name: str | None = Field(default=None, max_length=255)
     company: str | None = Field(default=None, max_length=255)
     first_name: str | None = Field(default=None, max_length=255)
     category: str | None = Field(default=None, max_length=128)
@@ -54,5 +54,39 @@ class SupplierRead(SupplierBase):
 
     id: UUID
     name_normalized: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class SupplierContactBase(BaseModel):
+    supplier_id: UUID
+    first_name: str | None = Field(default=None, max_length=255)
+    last_name: str | None = Field(default=None, max_length=255)
+    email: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=64)
+    position: str | None = Field(default=None, max_length=255)
+    notes: str | None = Field(default=None, max_length=10000)
+    active: bool = True
+
+
+class SupplierContactCreate(SupplierContactBase):
+    pass
+
+
+class SupplierContactUpdate(BaseModel):
+    supplier_id: UUID | None = None
+    first_name: str | None = Field(default=None, max_length=255)
+    last_name: str | None = Field(default=None, max_length=255)
+    email: str | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=64)
+    position: str | None = Field(default=None, max_length=255)
+    notes: str | None = Field(default=None, max_length=10000)
+    active: bool | None = None
+
+
+class SupplierContactRead(SupplierContactBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
     created_at: datetime
     updated_at: datetime

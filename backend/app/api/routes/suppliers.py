@@ -59,20 +59,30 @@ def list_suppliers(
     return [SupplierRead.model_validate(r) for r in rows]
 
 
+def _resolve_supplier_name(*, name: str | None, company: str | None, first_name: str | None) -> str:
+    for candidate in (name, company, first_name):
+        value = _trim_or_none(candidate)
+        if value:
+            return value[:255]
+    raise HTTPException(status_code=400, detail="company_or_name_required")
+
+
 @router.post("", response_model=SupplierRead, status_code=201, summary="Create supplier")
 def create_supplier(
     payload: SupplierCreate,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> SupplierRead:
-    name = payload.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="name required")
+    name = _resolve_supplier_name(
+        name=payload.name,
+        company=payload.company,
+        first_name=payload.first_name,
+    )
     normalized = _normalize_name(name)
     if not normalized:
         raise HTTPException(status_code=400, detail="name not normalizable")
     row = Supplier(
-        name=name[:255],
+        name=name,
         name_normalized=normalized[:255],
         company=_trim_or_none(payload.company),
         first_name=_trim_or_none(payload.first_name),
@@ -108,12 +118,22 @@ def update_supplier(
         raise HTTPException(status_code=404, detail="Supplier not found")
 
     data = payload.model_dump(exclude_unset=True)
-    if "name" in data and data["name"] is not None:
-        name = str(data["name"]).strip()
-        if not name:
-            raise HTTPException(status_code=400, detail="name must not be empty")
-        row.name = name[:255]
-        row.name_normalized = _normalize_name(name)[:255]
+    if "name" in data:
+        resolved = _resolve_supplier_name(
+            name=data.get("name"),
+            company=data.get("company", row.company),
+            first_name=data.get("first_name", row.first_name),
+        )
+        row.name = resolved
+        row.name_normalized = _normalize_name(resolved)[:255]
+    elif "company" in data or "first_name" in data:
+        resolved = _resolve_supplier_name(
+            name=row.name,
+            company=data.get("company", row.company),
+            first_name=data.get("first_name", row.first_name),
+        )
+        row.name = resolved
+        row.name_normalized = _normalize_name(resolved)[:255]
     if "category" in data:
         row.category = _trim_or_none(data["category"])
     if "company" in data:

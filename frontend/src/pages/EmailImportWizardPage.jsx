@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { authApi, contractorsApi, customersApi, documentsApi, emailStageApi, mandantsApi, suppliersApi } from '../lib/api'
+import { authApi, contractorsApi, customerContactsApi, customersApi, documentsApi, emailStageApi, mandantsApi, supplierContactsApi, suppliersApi } from '../lib/api'
 import { useBatchStatus } from '../app/BatchStatusContext'
 import { ClassificationWorkspace } from './email_import/ClassificationWorkspace'
 
@@ -8,8 +8,10 @@ const ENTITY_OPTIONS = [
   { value: 'unknown', label: 'Unbekannt' },
   { value: 'subunternehmer', label: 'Subunternehmer' },
   { value: 'kunde', label: 'Kunde' },
+  { value: 'kundenkontakt', label: 'Kundenkontakt' },
   { value: 'mandant', label: 'Mandant' },
   { value: 'lieferant', label: 'Lieferant' },
+  { value: 'lieferantenkontakt', label: 'Lieferantenkontakt' },
 ]
 const MATCHING_STATUS_OPTIONS = [
   { value: 'needs_review', label: 'Pruefen' },
@@ -43,10 +45,10 @@ function actionButtonsForClassification(classification) {
     return ['mark_schein_processed', 'link_entity', 'create_subunternehmer']
   }
   if (classification === 'subcontractor_invoice' || classification === 'eingangsrechnung_subunternehmer') {
-    return ['create_eingangsrechnung', 'link_entity', 'create_subunternehmer', 'create_lieferant']
+    return ['create_eingangsrechnung', 'link_entity', 'create_subunternehmer', 'create_lieferant', 'create_lieferantenkontakt']
   }
   if (classification === 'supplier_invoice' || classification === 'eingangsrechnung_lieferant') {
-    return ['link_entity', 'create_lieferant']
+    return ['link_entity', 'create_lieferant', 'create_lieferantenkontakt']
   }
   if (classification === 'mahnungseingang') {
     return ['mark_mahnung', 'link_entity']
@@ -58,9 +60,9 @@ function actionButtonsForClassification(classification) {
     return ['link_entity', 'create_kunde', 'create_mandant', 'create_kundenkontakt']
   }
   if (classification === 'contract') {
-    return ['link_entity', 'create_kunde', 'create_mandant', 'create_lieferant', 'create_kundenkontakt']
+    return ['link_entity', 'create_kunde', 'create_mandant', 'create_lieferant', 'create_kundenkontakt', 'create_lieferantenkontakt']
   }
-  return ['link_entity', 'create_subunternehmer', 'create_kunde', 'create_mandant', 'create_lieferant']
+  return ['link_entity', 'create_subunternehmer', 'create_kunde', 'create_mandant', 'create_lieferant', 'create_kundenkontakt', 'create_lieferantenkontakt']
 }
 
 function isInvoiceClassification(classification, targetTable) {
@@ -194,7 +196,20 @@ const USER_EDIT_FIELDS = [
   'matching_status',
 ]
 
+function rowHasAttachments(row) {
+  if (typeof row?.has_attachments === 'boolean') return row.has_attachments
+  return Number(row?.attachment_count || 0) > 0
+}
+
+function stageRowAttachmentLabel(row) {
+  const count = Number(row?.attachment_count || 0)
+  if (count > 0) return `${count} Anhänge`
+  if (rowHasAttachments(row)) return 'mit Anhängen'
+  return '0 Anhänge'
+}
+
 function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
+  if (String(liveItem?.mail_state || '') === 'already_committed') return null
   const stageItemId = String(liveItem?.stage_item_id || '').trim()
   if (!stageItemId) return null
   const sender = String(liveItem?.sender || '').trim()
@@ -217,8 +232,17 @@ function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
     matching_status: liveItem.matching_status || hydrated.matching_status || 'needs_review',
     matching_quality: liveItem.matching_quality || hydrated.matching_quality,
     processing_state: liveItem.processing_state || hydrated.processing_state || 'staged',
-    attachment_count: Number(liveItem.attachment_count ?? hydrated.attachment_count ?? 0),
-    has_attachments: Boolean(liveItem.has_attachments ?? hydrated.has_attachments),
+    attachment_count: Math.max(
+      Number(liveItem.attachment_count ?? 0),
+      Number(hydrated.attachment_count ?? 0),
+    ),
+    has_attachments: rowHasAttachments({
+      has_attachments: liveItem.has_attachments ?? hydrated.has_attachments,
+      attachment_count: Math.max(
+        Number(liveItem.attachment_count ?? 0),
+        Number(hydrated.attachment_count ?? 0),
+      ),
+    }),
     ocr_ready: Boolean(liveItem.ocr_ready ?? hydrated.ocr_ready),
     is_ready_for_stage_list: Boolean(liveItem.is_ready_for_stage_list ?? hydrated.is_ready_for_stage_list),
     source_folder_id: liveItem.source_folder_id || hydrated.source_folder_id,
@@ -308,33 +332,68 @@ const CREATE_ENTITY_FIELD_LABELS = {
   sendercity: 'Ort',
   sendercountry: 'Land',
   senderemail: 'E-Mail',
-  customer_id: 'Kunde-ID',
+  customer_id: 'Kunde',
+  supplier_id: 'Lieferant',
   first_name: 'Kontakt Vorname',
   last_name: 'Kontakt Nachname',
+  phone: 'Telefon',
+  position: 'Position',
 }
-// Stage-1 UI list contract (Run-Live only):
-//   The classification table is fed exclusively from the active run live-log
-//   (mail-by-mail during scan). Reload starts with an empty list until a new
-//   run is started. Staging DB rows are never bootstrapped into the table on
-//   mount. Optional run_id reconnect is allowed only when live-log is empty.
 
-function orderedCreateEntityFields(action, values) {
-  const order = action === 'create_kundenkontakt'
-    ? ['customer_id', 'first_name', 'last_name', 'senderemail']
-    : [
-      'contractor_first_name',
-      'contractor_name',
-      'sendercompany',
-      'senderstreet',
-      'senderhausnr',
-      'senderplz',
-      'sendercity',
-      'sendercountry',
-      'senderemail',
-    ]
-  return order
-    .filter((key) => Object.prototype.hasOwnProperty.call(values || {}, key))
-    .map((key) => ({ key, label: CREATE_ENTITY_FIELD_LABELS[key] || key }))
+function formatContactLabel(contact, parentName) {
+  const person = `${contact.last_name || ''}${contact.first_name ? `, ${contact.first_name}` : ''}`.trim()
+  if (parentName) return `${person} (${parentName})`
+  return person || contact.email || contact.id
+}
+
+function formatSupplierLabel(s) {
+  const company = String(s?.company || '').trim()
+  if (company) return company
+  const person = `${s?.first_name || ''} ${s?.name || ''}`.trim()
+  return person || String(s?.name || '').trim() || String(s?.id || '')
+}
+
+function formatCustomerLabel(c) {
+  return String(c?.company_name || '').trim() || String(c?.id || '')
+}
+
+function prematchDisplayLabel(row, entityOptionsByKindMap) {
+  const entityId = String(row?.prematch_entity_id || '').trim()
+  if (!entityId) return row?.prematch_label || '—'
+  const choices = entityOptionsByKindMap[row?.entity_kind] || []
+  const hit = choices.find((opt) => String(opt.id) === entityId)
+  return hit?.label || row?.prematch_label || '—'
+}
+
+function orderedCreateEntityFields(action) {
+  if (action === 'create_kundenkontakt') {
+    return ['customer_id', 'first_name', 'last_name', 'senderemail', 'phone', 'position']
+  }
+  if (action === 'create_lieferantenkontakt') {
+    return ['supplier_id', 'first_name', 'last_name', 'senderemail', 'phone', 'position']
+  }
+  return [
+    'contractor_first_name',
+    'contractor_name',
+    'sendercompany',
+    'senderstreet',
+    'senderhausnr',
+    'senderplz',
+    'sendercity',
+    'sendercountry',
+    'senderemail',
+  ]
+}
+
+
+function createEntityModalTitle(action) {
+  if (action === 'create_subunternehmer') return 'Dienstleister anlegen'
+  if (action === 'create_lieferant') return 'Lieferant anlegen'
+  if (action === 'create_kundenkontakt') return 'Kundenkontakt anlegen'
+  if (action === 'create_lieferantenkontakt') return 'Lieferantenkontakt anlegen'
+  if (action === 'create_kunde') return 'Kunde anlegen'
+  if (action === 'create_mandant') return 'Mandant anlegen'
+  return action || 'Übernahmeformular'
 }
 
 export function EmailImportWizardPage() {
@@ -343,6 +402,7 @@ export function EmailImportWizardPage() {
   const [classificationType, setClassificationType] = useState('')
   const [entityKind, setEntityKind] = useState('')
   const [matchingStatus, setMatchingStatus] = useState('')
+  const [attachmentFilter, setAttachmentFilter] = useState('')
   const [sourceFolderId, setSourceFolderId] = useState('')
   const [stageViewMode, setStageViewMode] = useState('all')
   const { open: batchStatusOpen, setSummary: setBatchStatusSummary } = useBatchStatus()
@@ -392,6 +452,11 @@ export function EmailImportWizardPage() {
     qc.invalidateQueries({ queryKey: ['email-stage-run-reconnect', runId] })
   }, [qc, runId])
 
+  const invalidatePostCommitDomainQueries = useCallback(() => {
+    qc.invalidateQueries({ queryKey: ['documents-invoices-list'] })
+    qc.invalidateQueries({ queryKey: ['documents-invoices-sub-list'] })
+  }, [qc])
+
   const contractorsQuery = useQuery({
     queryKey: ['contractors-for-email-prematch'],
     queryFn: contractorsApi.list,
@@ -408,6 +473,14 @@ export function EmailImportWizardPage() {
     queryKey: ['suppliers-for-email-prematch'],
     queryFn: () => suppliersApi.list({}),
   })
+  const customerContactsQuery = useQuery({
+    queryKey: ['customer-contacts-for-email-prematch'],
+    queryFn: () => customerContactsApi.list({}),
+  })
+  const supplierContactsQuery = useQuery({
+    queryKey: ['supplier-contacts-for-email-prematch'],
+    queryFn: () => supplierContactsApi.list({}),
+  })
   const documentTypesQuery = useQuery({
     queryKey: ['document-types-for-email-stage'],
     queryFn: documentsApi.documentTypes,
@@ -418,18 +491,9 @@ export function EmailImportWizardPage() {
     onSuccess: (data) => setNotice(`Preflight OK: ${data.mailbox}`),
     onError: (err) => setNotice(`Preflight Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
-  const liveReadTestMutation = useMutation({
-    mutationFn: () => emailStageApi.liveReadTest({ top: 25 }),
-    onSuccess: (data) =>
-      setNotice(
-        `Live-Test: ${data.messages_read} Mails in ${data.duration_ms}ms gelesen (mit Anhängen: ${data.with_attachments})`,
-      ),
-    onError: (err) => setNotice(`Live-Test Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
-  })
-
   const startRunMutation = useMutation({
-    // Outage hardening: do not wipe staged rows by default when starting runs.
-    mutationFn: () => emailStageApi.startRun({ mode: 'full', top: 50, reset_stage: false }),
+    // Queue mode: process pending mail_to_classify entries (not full Graph scan).
+    mutationFn: () => emailStageApi.startRun({ mode: 'queue', top: 50, reset_stage: false }),
     onMutate: () => {
       setSelectedIds(new Set())
       setExpandedId(null)
@@ -442,7 +506,8 @@ export function EmailImportWizardPage() {
     },
     onSuccess: (data) => {
       setRunId(data.id)
-      setNotice(`Full-Scan gestartet: Run ${data.id}`)
+      setNotice(`Queue-Run gestartet: Run ${data.id}`)
+      qc.invalidateQueries({ queryKey: ['email-stage-queue-stats'] })
     },
     onError: async (err) => {
       const detail = err?.response?.data?.detail || err?.message || 'unbekannt'
@@ -549,10 +614,10 @@ export function EmailImportWizardPage() {
     onError: (err) => setNotice(`Run-Cleanup Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
 
-  const reconciliationQuery = useQuery({
-    queryKey: ['email-stage-reconciliation'],
-    queryFn: () => emailStageApi.reconciliation({ top: 200 }),
-    refetchInterval: runQuery.data?.status === 'running' ? 5000 : false,
+  const queueStatsQuery = useQuery({
+    queryKey: ['email-stage-queue-stats'],
+    queryFn: emailStageApi.queueStats,
+    refetchInterval: runQuery.data?.status === 'running' ? 5000 : 15000,
   })
 
   const cronStateQuery = useQuery({
@@ -591,10 +656,6 @@ export function EmailImportWizardPage() {
     },
   })
 
-  const archiveQuery = useQuery({
-    queryKey: ['email-stage-archive'],
-    queryFn: () => emailStageApi.listArchive({ limit: 100 }),
-  })
 
   const patchMutation = useMutation({
     mutationFn: ({ id, payload }) => emailStageApi.patchItem(id, payload),
@@ -657,12 +718,33 @@ export function EmailImportWizardPage() {
 
   const applyActionMutation = useMutation({
     mutationFn: ({ id, action_type, payload }) => emailStageApi.applyAction(id, { action_type, payload }),
-    onSuccess: () => {
+    onSuccess: (response, variables) => {
       invalidateRunLiveQueries()
       qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
       qc.invalidateQueries({ queryKey: ['email-stage-research', expandedId] })
       qc.invalidateQueries({ queryKey: ['email-stage-action-events', expandedId] })
       qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
+      qc.invalidateQueries({ queryKey: ['contractors-for-email-prematch'] })
+      qc.invalidateQueries({ queryKey: ['customers-for-email-prematch'] })
+      qc.invalidateQueries({ queryKey: ['suppliers-for-email-prematch'] })
+      qc.invalidateQueries({ queryKey: ['customer-contacts-for-email-prematch'] })
+      qc.invalidateQueries({ queryKey: ['supplier-contacts-for-email-prematch'] })
+      const item = response?.item
+      const idKey = String(variables?.id || item?.id || '')
+      if (idKey && item) {
+        setUserEditsById((prev) => ({
+          ...prev,
+          [idKey]: {
+            fields: {
+              ...(prev[idKey]?.fields || {}),
+              entity_kind: item.entity_kind,
+              prematch_entity_id: item.prematch_entity_id,
+              prematch_label: item.prematch_label,
+              matching_status: item.matching_status,
+            },
+          },
+        }))
+      }
     },
     onError: (err) => setNotice(`Übernahme Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
@@ -741,7 +823,7 @@ export function EmailImportWizardPage() {
       )
       invalidateRunLiveQueries()
       qc.invalidateQueries({ queryKey: ['email-stage-attachments'] })
-      qc.invalidateQueries({ queryKey: ['email-stage-reconciliation'] })
+      qc.invalidateQueries({ queryKey: ['email-stage-queue-stats'] })
     },
     onError: (err) => setNotice(`Repair Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
@@ -909,8 +991,13 @@ export function EmailImportWizardPage() {
     if (matchingStatus) {
       rows = rows.filter((row) => String(row.matching_status || '') === matchingStatus)
     }
+    if (attachmentFilter === 'with') {
+      rows = rows.filter((row) => rowHasAttachments(row))
+    } else if (attachmentFilter === 'without') {
+      rows = rows.filter((row) => !rowHasAttachments(row))
+    }
     return rows
-  }, [stageAllRows, stageViewMode, matchingStatus])
+  }, [stageAllRows, stageViewMode, matchingStatus, attachmentFilter])
   const commitLocked = commitInFlight || Boolean(commitProgress?.open)
 
   const runSequentialCommit = useCallback(
@@ -1042,13 +1129,14 @@ export function EmailImportWizardPage() {
         })
       }
       invalidateRunLiveQueries()
+      invalidatePostCommitDomainQueries()
       qc.invalidateQueries({ queryKey: ['email-stage-archive'] })
       qc.invalidateQueries({ queryKey: ['email-stage-kpis'] })
 
       commitInFlightRef.current = false
       setCommitInFlight(false)
     },
-    [invalidateRunLiveQueries, qc, setNotice, stageAllRows],
+    [invalidatePostCommitDomainQueries, invalidateRunLiveQueries, qc, setNotice, stageAllRows],
   )
 
   const closeCommitProgress = useCallback(() => {
@@ -1057,7 +1145,7 @@ export function EmailImportWizardPage() {
     setCommitInFlight(false)
   }, [])
 
-  const hasClientSideNarrowing = stageViewMode === 'ready' || Boolean(matchingStatus)
+  const hasClientSideNarrowing = stageViewMode === 'ready' || Boolean(matchingStatus) || Boolean(attachmentFilter)
   const documentTypes = documentTypesQuery.data || []
   const classificationOptions = useMemo(() => {
     const byValue = new Map()
@@ -1075,15 +1163,35 @@ export function EmailImportWizardPage() {
   const customers = customersQuery.data || []
   const mandants = mandantsQuery.data || []
   const suppliers = suppliersQuery.data || []
+  const customerContacts = customerContactsQuery.data || []
+  const supplierContacts = supplierContactsQuery.data || []
+  const customerById = useMemo(() => {
+    const map = new Map()
+    for (const c of customers) map.set(String(c.id), c)
+    return map
+  }, [customers])
+  const supplierById = useMemo(() => {
+    const map = new Map()
+    for (const s of suppliers) map.set(String(s.id), s)
+    return map
+  }, [suppliers])
   const entityOptionsByKind = useMemo(() => {
     return {
       subunternehmer: contractors.map((c) => ({ id: c.id, label: `${c.contractor_name} ${c.contractor_first_name || ''}`.trim() })),
-      kunde: customers.map((c) => ({ id: c.id, label: c.company_name })),
+      kunde: customers.map((c) => ({ id: c.id, label: formatCustomerLabel(c) })),
+      kundenkontakt: customerContacts.map((cc) => ({
+        id: cc.id,
+        label: formatContactLabel(cc, formatCustomerLabel(customerById.get(String(cc.customer_id)))),
+      })),
       mandant: mandants.map((m) => ({ id: m.id, label: m.company_name })),
-      lieferant: suppliers.map((s) => ({ id: s.id, label: s.name })),
+      lieferant: suppliers.map((s) => ({ id: s.id, label: formatSupplierLabel(s) })),
+      lieferantenkontakt: supplierContacts.map((sc) => ({
+        id: sc.id,
+        label: formatContactLabel(sc, formatSupplierLabel(supplierById.get(String(sc.supplier_id)))),
+      })),
       unknown: [],
     }
-  }, [contractors, customers, mandants, suppliers])
+  }, [contractors, customers, mandants, suppliers, customerContacts, supplierContacts, customerById, supplierById])
   const contractorById = useMemo(() => {
     const map = new Map()
     for (const c of contractors) map.set(String(c.id), c)
@@ -1103,7 +1211,7 @@ export function EmailImportWizardPage() {
   const run = runQuery.data
   const runProgress = runProgressQuery.data
   const runLiveLog = runLiveLogQuery.data
-  const recon = reconciliationQuery.data
+  const queueStats = queueStatsQuery.data
   const cronState = cronStateQuery.data
   const kpis = kpiQuery.data
   const tracking = trackingQuery.data
@@ -1145,7 +1253,7 @@ export function EmailImportWizardPage() {
     return map
   }, [liveItems])
 
-  const archiveItems = archiveQuery.data?.items || []
+
   const currentAttachment = useMemo(() => {
     if (!selectedAttachment) return null
     const match = (attachmentsQuery.data || []).find((a) => a.id === selectedAttachment.id)
@@ -1173,11 +1281,31 @@ export function EmailImportWizardPage() {
     // No UI-click-driven auto-analysis; backend enrichment queue is authoritative.
   }, [])
 
-  function openCreateForm(row, action, suggestion = {}) {
+  function openCreateForm(row, action, suggestion = {}, research = null) {
     const fallbackName = row.sender_name || row.prematch_label || ''
     const [first, ...rest] = String(fallbackName).trim().split(/\s+/)
     const firstName = suggestion.sender_firstname || (rest.length ? first : '')
     const lastName = suggestion.sender_name || (rest.length ? rest.join(' ') : fallbackName)
+    const bestCustomerHit = research?.best?.kunde?.[0]
+    const bestSupplierHit = research?.best?.lieferant?.[0]
+    let customerId = ''
+    if (row.entity_kind === 'kunde' || row.entity_kind === 'mandant') {
+      customerId = row.prematch_entity_id || ''
+    } else if (row.entity_kind === 'kundenkontakt' && row.prematch_entity_id) {
+      const linked = customerContacts.find((cc) => String(cc.id) === String(row.prematch_entity_id))
+      customerId = linked?.customer_id || ''
+    } else if (bestCustomerHit?.entity_id) {
+      customerId = bestCustomerHit.entity_id
+    }
+    let supplierId = ''
+    if (row.entity_kind === 'lieferant') {
+      supplierId = row.prematch_entity_id || ''
+    } else if (row.entity_kind === 'lieferantenkontakt' && row.prematch_entity_id) {
+      const linked = supplierContacts.find((sc) => String(sc.id) === String(row.prematch_entity_id))
+      supplierId = linked?.supplier_id || ''
+    } else if (bestSupplierHit?.entity_id) {
+      supplierId = bestSupplierHit.entity_id
+    }
     setCreateEntityForm({
       rowId: row.id,
       action,
@@ -1191,9 +1319,12 @@ export function EmailImportWizardPage() {
         sendercity: suggestion.sender_city || '',
         sendercountry: suggestion.sender_country || 'Deutschland',
         senderemail: suggestion.sender_email || row.sender_email || '',
-        customer_id: row.entity_kind === 'kunde' || row.entity_kind === 'mandant' ? row.prematch_entity_id || '' : '',
+        customer_id: customerId,
+        supplier_id: supplierId,
         first_name: firstName || '',
         last_name: lastName || fallbackName || '',
+        phone: suggestion.sender_phone || '',
+        position: '',
       },
     })
   }
@@ -1201,13 +1332,16 @@ export function EmailImportWizardPage() {
   function submitCreateEntityForm() {
     if (!createEntityForm) return
     const row = items.find((it) => it.id === createEntityForm.rowId)
-    if (!row) return
+    if (!row) {
+      setNotice('Übernahmeformular: Stage-Zeile nicht gefunden. Bitte Zeile erneut öffnen.')
+      return
+    }
     const v = createEntityForm.values
     if (createEntityForm.action === 'create_kundenkontakt') {
       const customerId = String(v.customer_id || row.prematch_entity_id || '').trim()
       const lastName = String(v.last_name || row.sender_name || '').trim()
       if (!customerId || !lastName) {
-        setNotice('Für create_kundenkontakt sind customer_id und last_name erforderlich.')
+        setNotice('Für Kundenkontakt sind Kunde und Nachname erforderlich.')
         return
       }
       applyActionMutation.mutate({
@@ -1218,8 +1352,28 @@ export function EmailImportWizardPage() {
           first_name: String(v.first_name || '').trim() || null,
           last_name: lastName,
           email: v.senderemail || row.sender_email || '',
-          phone: '',
-          position: '',
+          phone: String(v.phone || '').trim() || null,
+          position: String(v.position || '').trim() || null,
+          notes: `source=mail_stage row=${row.id}`,
+        },
+      })
+    } else if (createEntityForm.action === 'create_lieferantenkontakt') {
+      const supplierId = String(v.supplier_id || '').trim()
+      const lastName = String(v.last_name || row.sender_name || '').trim()
+      if (!supplierId || !lastName) {
+        setNotice('Für Lieferantenkontakt sind Lieferant und Nachname erforderlich.')
+        return
+      }
+      applyActionMutation.mutate({
+        id: row.id,
+        action_type: createEntityForm.action,
+        payload: {
+          supplier_id: supplierId,
+          first_name: String(v.first_name || '').trim() || null,
+          last_name: lastName,
+          email: v.senderemail || row.sender_email || '',
+          phone: String(v.phone || '').trim() || null,
+          position: String(v.position || '').trim() || null,
           notes: `source=mail_stage row=${row.id}`,
         },
       })
@@ -1511,11 +1665,11 @@ export function EmailImportWizardPage() {
             </div>
           )}
 
-          {recon && (
+          {queueStats && (
             <div className="mt-3 rounded border border-accent-soft/40 bg-accent-soft/10 p-3 text-xs">
-              <p className="text-text-primary">No-loss Check</p>
+              <p className="text-text-primary">Queue (mail_to_classify)</p>
               <p className="text-text-muted">
-                Graph (mit Anhängen): {recon.graph_messages_with_attachments} | Stage Items: {recon.stage_total_items} | Fehlend: {recon.missing_messages_with_attachments}
+                Pending: {queueStats.pending} | Staging: {queueStats.staging} | Staged: {queueStats.staged} | Fehler: {queueStats.error}
               </p>
             </div>
           )}
@@ -1537,7 +1691,7 @@ export function EmailImportWizardPage() {
 
           {tracking && (
             <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3 text-xs text-text-muted">
-              <p>Tracking: Stage {tracking.total_stage} | Archiv {tracking.total_archived}</p>
+              <p>Tracking: Stage {tracking.total_stage} | Queue pending {queueStats?.pending ?? '—'} | committed {kpis?.total_committed ?? '—'}</p>
               <p>OCR failed: {tracking.ocr_failed} | Fehlende Dateien: {tracking.missing_files}</p>
               <p className={tracking.stale_running_runs > 0 || (tracking.running_runs || 0) > 1 ? 'text-warning' : 'text-text-muted'}>
                 Running Runs: {tracking.running_runs || 0} | Stale Runs: {tracking.stale_running_runs || 0}
@@ -1582,19 +1736,11 @@ export function EmailImportWizardPage() {
           </button>
           <button
             type="button"
-            className="rounded border border-accent-soft/70 px-4 py-2 text-xs uppercase tracking-[0.18em] text-accent-soft"
-            onClick={() => liveReadTestMutation.mutate()}
-            disabled={liveReadTestMutation.isPending}
-          >
-            {liveReadTestMutation.isPending ? 'Test läuft …' : 'Live-Test Mail-Read'}
-          </button>
-          <button
-            type="button"
             className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.18em]"
             onClick={() => startRunMutation.mutate()}
             disabled={startRunMutation.isPending || run?.status === 'running'}
           >
-            {startRunMutation.isPending ? 'Startet …' : 'Full-Scan starten'}
+            {startRunMutation.isPending ? 'Startet …' : 'Queue verarbeiten (50)'}
           </button>
           <button
             type="button"
@@ -1707,6 +1853,11 @@ export function EmailImportWizardPage() {
             {MATCHING_STATUS_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
+          </select>
+          <select className="askb-input" value={attachmentFilter} onChange={(e) => setAttachmentFilter(e.target.value)}>
+            <option value="">Anhang: alle</option>
+            <option value="with">Mit Anhang</option>
+            <option value="without">Kein Anhang</option>
           </select>
           <select className="askb-input" value={sourceFolderId} onChange={(e) => setSourceFolderId(e.target.value)}>
             <option value="">Ordner: alle</option>
@@ -2008,6 +2159,7 @@ export function EmailImportWizardPage() {
                             <option key={opt.id} value={opt.id}>{opt.label}</option>
                           ))}
                         </select>
+                        <p className="mt-1 text-[10px] text-text-muted">{prematchDisplayLabel(row, entityOptionsByKind)}</p>
                       </td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
                         <select
@@ -2034,7 +2186,7 @@ export function EmailImportWizardPage() {
                         )}
                       </td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
-                        <span className="text-text-primary">{row.attachment_count} Anhänge</span>
+                        <span className="text-text-primary">{stageRowAttachmentLabel(row)}</span>
                       </td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
                         <button
@@ -2053,6 +2205,15 @@ export function EmailImportWizardPage() {
                     {expanded && (
                       <tr className="border-b border-border-glow/20 bg-bg-base/20">
                         <td colSpan={12} className="px-3 py-3 text-xs">
+                          <div className="mb-2 rounded border border-border-glow/40 bg-bg-base/30 p-2">
+                            <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Mail-Inhalt</p>
+                            <p className="mt-1 text-text-muted">Betreff</p>
+                            <p className="text-text-primary break-words">{row.subject || '—'}</p>
+                            <p className="mt-2 text-text-muted">Mailtext</p>
+                            <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs text-text-primary">
+                              {[row.body_preview, row.signature_text].filter(Boolean).join('\n\n') || '—'}
+                            </pre>
+                          </div>
                           {(() => {
                             const emailFirst = row?.matching_reasons?.email_first_cache || {}
                             const sender = emailFirst?.sender || {}
@@ -2095,11 +2256,7 @@ export function EmailImportWizardPage() {
                               </div>
                             </div>
                           )}
-                          {row.signature_text && (
-                            <div className="mt-2 rounded border border-border-glow/40 p-2 text-text-muted">
-                              Signatur: {row.signature_text}
-                            </div>
-                          )}
+
                           {researchQuery.data && expandedId === row.id && (
                             <div className="mt-3 grid gap-2 rounded border border-accent-soft/40 bg-bg-base/20 p-2 md:grid-cols-2">
                               <div>
@@ -2108,6 +2265,7 @@ export function EmailImportWizardPage() {
                                 <p className="text-text-primary">Kunden: {(researchQuery.data.best.kunde || []).map((h) => h.label).join(' | ') || '—'}</p>
                                 <p className="text-text-primary">Kontakte: {(researchQuery.data.best.kundenkontakt || []).map((h) => h.label).join(' | ') || '—'}</p>
                                 <p className="text-text-primary">Lieferanten: {(researchQuery.data.best.lieferant || []).map((h) => h.label).join(' | ') || '—'}</p>
+                                <p className="text-text-primary">Lieferantenkontakte: {(researchQuery.data.best.lieferantenkontakt || []).map((h) => h.label).join(' | ') || '—'}</p>
                               </div>
                               <div>
                                 <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Datei-Hash Bestand</p>
@@ -2145,7 +2303,7 @@ export function EmailImportWizardPage() {
                                     className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-bg-base/40"
                                     onClick={() => {
                                       if (action.startsWith('create_')) {
-                                        openCreateForm(row, action, researchQuery.data?.takeover_suggestion || {})
+                                        openCreateForm(row, action, researchQuery.data?.takeover_suggestion || {}, researchQuery.data)
                                         return
                                       }
                                       applyActionMutation.mutate({
@@ -2177,11 +2335,8 @@ export function EmailImportWizardPage() {
                               itemId={row.id}
                               classificationType={row.classification_type}
                               onCreateEntity={({ kind }) => {
-                                setCreateEntityForm({
-                                  itemId: row.id,
-                                  action: kind === 'lieferant' ? 'create_lieferant' : 'create_subunternehmer',
-                                  values: {},
-                                })
+                                const action = kind === 'lieferant' ? 'create_lieferant' : 'create_subunternehmer'
+                                openCreateForm(row, action, researchQuery.data?.takeover_suggestion || {}, researchQuery.data)
                               }}
                             />
                           )}
@@ -2665,6 +2820,7 @@ export function EmailImportWizardPage() {
                         onClick={() => {
                           setStageViewMode('all')
                           setMatchingStatus('')
+                          setAttachmentFilter('')
                         }}
                       >
                         Filter zurücksetzen
@@ -2678,65 +2834,76 @@ export function EmailImportWizardPage() {
         </div>
       </section>
 
-      <section className="askb-card w-full p-5">
-        <p className="text-xs uppercase tracking-[0.24em] text-text-muted">
-          E-Mail-Liste / Archiv ({archiveQuery.data?.total || 0})
-        </p>
-        <div className="mt-3 max-h-72 overflow-auto rounded border border-border-glow/40">
-          <table className="w-full border-collapse text-xs">
-            <thead className="bg-bg-base/30 text-text-muted uppercase tracking-[0.16em]">
-              <tr>
-                <th className="px-2 py-2 text-left">Datum</th>
-                <th className="px-2 py-2 text-left">Absender</th>
-                <th className="px-2 py-2 text-left">Betreff</th>
-                <th className="px-2 py-2 text-left">Klassifizierung</th>
-                <th className="px-2 py-2 text-left">Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {archiveItems.map((row) => (
-                <tr key={row.id} className="border-t border-border-glow/20">
-                  <td className="px-2 py-2 text-text-muted">{formatDate(row.committed_at || row.created_at)}</td>
-                  <td className="px-2 py-2 text-text-primary">{clip(row.message_sender_name || row.message_sender_email || '—', 40)}</td>
-                  <td className="px-2 py-2 text-text-muted">{clip(row.message_subject, 60)}</td>
-                  <td className="px-2 py-2 text-text-primary">{row.classification_type || '—'}</td>
-                  <td className="px-2 py-2 text-text-muted">{row.processing_state}</td>
-                </tr>
-              ))}
-              {!archiveItems.length && (
-                <tr>
-                  <td colSpan={5} className="px-2 py-3 text-sm text-text-muted">
-                    Keine archivierten E-Mails.
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
-
       {createEntityForm && (
         <div className="fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4">
           <section className="askb-card w-full max-w-3xl p-5" onClick={(event) => event.stopPropagation()}>
             <p className="text-xs uppercase tracking-[0.24em] text-text-muted">
-              Übernahmeformular: {createEntityForm.action}
+              {createEntityModalTitle(createEntityForm.action)}
             </p>
             <div className="mt-3 grid gap-3 md:grid-cols-2">
-              {orderedCreateEntityFields(createEntityForm.action, createEntityForm.values).map(({ key, label }) => (
-                <label key={key} className="flex flex-col gap-1">
-                  <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{label}</span>
-                  <input
-                    className="askb-input"
-                    value={createEntityForm.values?.[key] || ''}
-                    onChange={(e) =>
-                      setCreateEntityForm((prev) => ({
-                        ...prev,
-                        values: { ...prev.values, [key]: e.target.value },
-                      }))
-                    }
-                  />
-                </label>
-              ))}
+              {orderedCreateEntityFields(createEntityForm.action).map((key) => {
+                const label = CREATE_ENTITY_FIELD_LABELS[key] || key
+                const value = createEntityForm.values?.[key] || ''
+                if (key === 'customer_id') {
+                  return (
+                    <label key={key} className="flex flex-col gap-1 md:col-span-2">
+                      <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{label}</span>
+                      <select
+                        className="askb-input"
+                        value={value}
+                        onChange={(e) =>
+                          setCreateEntityForm((prev) => ({
+                            ...prev,
+                            values: { ...prev.values, customer_id: e.target.value },
+                          }))
+                        }
+                      >
+                        <option value="">— Kunde wählen —</option>
+                        {customers.map((customer) => (
+                          <option key={customer.id} value={customer.id}>{customer.company_name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )
+                }
+                if (key === 'supplier_id') {
+                  return (
+                    <label key={key} className="flex flex-col gap-1 md:col-span-2">
+                      <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{label}</span>
+                      <select
+                        className="askb-input"
+                        value={value}
+                        onChange={(e) =>
+                          setCreateEntityForm((prev) => ({
+                            ...prev,
+                            values: { ...prev.values, supplier_id: e.target.value },
+                          }))
+                        }
+                      >
+                        <option value="">— Lieferant wählen —</option>
+                        {suppliers.map((supplier) => (
+                          <option key={supplier.id} value={supplier.id}>{supplier.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )
+                }
+                return (
+                  <label key={key} className="flex flex-col gap-1">
+                    <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{label}</span>
+                    <input
+                      className="askb-input"
+                      value={value}
+                      onChange={(e) =>
+                        setCreateEntityForm((prev) => ({
+                          ...prev,
+                          values: { ...prev.values, [key]: e.target.value },
+                        }))
+                      }
+                    />
+                  </label>
+                )
+              })}
             </div>
             <div className="mt-4 flex gap-2">
               <button type="button" className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.16em]" onClick={submitCreateEntityForm}>

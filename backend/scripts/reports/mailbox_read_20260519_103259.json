@@ -1,0 +1,13 @@
+{
+  "mailbox": "kai@askb.eu",
+  "apply": false,
+  "full": true,
+  "since": null,
+  "graph_messages_seen": 1960,
+  "committed_skipped": 17,
+  "pending_upserted": 1943,
+  "pending_updated": 0,
+  "queue_removed_committed": 0,
+  "stage_reuse_backfilled": 41,
+  "errors": []
+}

@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import requests
 from sqlalchemy import and_, bindparam, delete, exists, func, or_, select, text
@@ -32,6 +32,7 @@ from app.models.documents_email import (
     DocumentsEmailAttachment,
     DocumentsEmailFolder,
     DocumentsEmailMatch,
+    DocumentsEmailRecipient,
     DocumentsEmailThread,
 )
 from app.models.mail_stage import (
@@ -41,13 +42,14 @@ from app.models.mail_stage import (
     MailStageMailboxState,
     MailStageRun,
 )
+from app.models.mail_to_classify import MailToClassify
 from app.models.mail_storage import MailStorage, MailStorageAttachment
 from app.models.mandant import Mandant
 from app.models.mandant_contact import MandantContact
 from app.models.subcontractor_invoice_entry import SubcontractorInvoiceEntry
 from app.models.supplier import Supplier
 from app.models._base import DocumentSource, DocumentStatus, OwnerKind, ReviewStatus
-from app.services.graph_mail import GraphMailClient
+from app.services.graph_mail import GraphMailClient, GraphMessage
 from app.services.sharepoint import SharePointClient, SharePointError
 from app.services.text_extraction import (
     detect_document_type_with_llm,
@@ -1830,6 +1832,59 @@ def _incoming_invoice_document_path(
         idx += 1
 
 
+def _invoice_notes_dict(row: DocumentInvoice) -> dict[str, Any]:
+    raw = str(row.notes or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {"legacy_notes": raw}
+    except json.JSONDecodeError:
+        return {"legacy_notes": raw}
+
+
+def _invoice_notes_write(row: DocumentInvoice, patch: dict[str, Any]) -> None:
+    meta = _invoice_notes_dict(row)
+    for key, value in patch.items():
+        if value is None:
+            meta.pop(key, None)
+        else:
+            meta[key] = value
+    row.notes = json.dumps(meta, ensure_ascii=False)
+
+
+def _invoice_sharepoint_status(row: DocumentInvoice) -> str:
+    return str(_invoice_notes_dict(row).get("sharepoint_copy_status") or "pending")
+
+
+def _invoice_sharepoint_retry_due(row: DocumentInvoice, *, now: datetime) -> bool:
+    meta = _invoice_notes_dict(row)
+    next_retry_raw = meta.get("sharepoint_copy_next_retry_at")
+    if not next_retry_raw:
+        return True
+    try:
+        next_retry = datetime.fromisoformat(str(next_retry_raw).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if next_retry.tzinfo is None:
+        next_retry = next_retry.replace(tzinfo=UTC)
+    return next_retry <= now
+
+
+def _mark_invoice_sharepoint_pending(row: DocumentInvoice) -> None:
+    meta = _invoice_notes_dict(row)
+    if str(meta.get("sharepoint_copy_status") or "") == "done" and str(meta.get("sharepoint_item_id") or "").strip():
+        return
+    _invoice_notes_write(
+        row,
+        {
+            "sharepoint_copy_status": "pending",
+            "sharepoint_copy_next_retry_at": None,
+            "sharepoint_copy_last_error": None,
+        },
+    )
+
+
 def _sharepoint_invoice_archive_target(
     *,
     year: int,
@@ -1910,13 +1965,101 @@ def _try_sharepoint_copy_for_invoice_document(
         return False
 
 
+def _try_sharepoint_copy_for_invoice_row(
+    db: Session,
+    *,
+    invoice: DocumentInvoice,
+    year: int,
+) -> bool:
+    path = Path(str(invoice.file_path or ""))
+    meta = _invoice_notes_dict(invoice)
+    if str(meta.get("sharepoint_copy_status") or "") == "done" and str(meta.get("sharepoint_item_id") or "").strip():
+        return True
+    if not path.exists():
+        attempts = int(meta.get("sharepoint_copy_attempts") or 0) + 1
+        _invoice_notes_write(
+            invoice,
+            {
+                "sharepoint_copy_status": "failed",
+                "sharepoint_copy_last_error": "local_file_missing",
+                "sharepoint_copy_last_attempt_at": datetime.now(UTC).isoformat(),
+                "sharepoint_copy_next_retry_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+                "sharepoint_copy_attempts": attempts,
+            },
+        )
+        return False
+    file_name = str(invoice.new_filename or invoice.original_filename or path.name).strip() or path.name
+    local_size = path.stat().st_size
+    content_hash_short = str(invoice.content_hash or "").strip()[:8]
+    try:
+        drive_id, folder_id = _sharepoint_invoice_archive_target(year=year)
+        client = SharePointClient()
+        existing = client.find_child_by_name(drive_id, folder_id, file_name)
+        if existing is not None and not existing.is_folder:
+            if existing.size is None or int(existing.size) == int(local_size):
+                attempts = int(meta.get("sharepoint_copy_attempts") or 0) + 1
+                _invoice_notes_write(
+                    invoice,
+                    {
+                        "sharepoint_item_id": existing.id,
+                        "sharepoint_copy_status": "done",
+                        "sharepoint_copy_last_error": None,
+                        "sharepoint_copy_last_attempt_at": datetime.now(UTC).isoformat(),
+                        "sharepoint_copy_next_retry_at": None,
+                        "sharepoint_copy_attempts": attempts,
+                        "sharepoint_web_url": getattr(existing, "web_url", None),
+                    },
+                )
+                return True
+            stem = Path(file_name).stem
+            suffix = Path(file_name).suffix or ".pdf"
+            collision_name = f"{stem}_{content_hash_short or 'hash'}{suffix}"
+            file_name = collision_name
+            invoice.new_filename = collision_name
+        uploaded = client.upload_file_to_folder(
+            drive_id=drive_id,
+            parent_item_id=folder_id,
+            file_name=file_name,
+            content=path.read_bytes(),
+        )
+        attempts = int(meta.get("sharepoint_copy_attempts") or 0) + 1
+        _invoice_notes_write(
+            invoice,
+            {
+                "sharepoint_item_id": uploaded.id,
+                "sharepoint_copy_status": "done",
+                "sharepoint_copy_last_error": None,
+                "sharepoint_copy_last_attempt_at": datetime.now(UTC).isoformat(),
+                "sharepoint_copy_next_retry_at": None,
+                "sharepoint_copy_attempts": attempts,
+                "sharepoint_web_url": getattr(uploaded, "web_url", None),
+            },
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        attempts = int(meta.get("sharepoint_copy_attempts") or 0) + 1
+        _invoice_notes_write(
+            invoice,
+            {
+                "sharepoint_copy_status": "failed",
+                "sharepoint_copy_last_error": str(exc)[:600],
+                "sharepoint_copy_last_attempt_at": datetime.now(UTC).isoformat(),
+                "sharepoint_copy_next_retry_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+                "sharepoint_copy_attempts": attempts,
+            },
+        )
+        logger.warning("sharepoint invoice copy failed invoice_id=%s reason=%s", str(invoice.id), str(exc)[:240])
+        return False
+
+
 def process_pending_sharepoint_invoice_copies(
     db: Session,
     *,
     limit: int = 25,
 ) -> dict[str, int]:
     now = datetime.now(UTC)
-    rows = db.execute(
+    per_source_limit = max(1, min(int(limit), 200))
+    doc_rows = db.execute(
         select(Document)
         .join(DocumentInvoice, DocumentInvoice.document_id == Document.id)
         .where(
@@ -1926,11 +2069,23 @@ def process_pending_sharepoint_invoice_copies(
             or_(Document.sharepoint_copy_next_retry_at.is_(None), Document.sharepoint_copy_next_retry_at <= now),
         )
         .order_by(Document.updated_at.asc())
-        .limit(max(1, min(int(limit), 200)))
+        .limit(per_source_limit)
+    ).scalars().all()
+    invoice_rows = db.execute(
+        select(DocumentInvoice)
+        .where(
+            DocumentInvoice.deleted_at.is_(None),
+            DocumentInvoice.document_id.is_(None),
+            DocumentInvoice.file_path.is_not(None),
+        )
+        .order_by(DocumentInvoice.updated_at.asc())
+        .limit(per_source_limit * 3)
     ).scalars().all()
     processed = 0
     failed = 0
-    for doc in rows:
+    queued = 0
+    for doc in doc_rows:
+        queued += 1
         invoice_row = db.execute(
             select(DocumentInvoice)
             .where(
@@ -1946,11 +2101,66 @@ def process_pending_sharepoint_invoice_copies(
             processed += 1
         else:
             failed += 1
-    return {"processed": int(processed), "failed": int(failed), "queued": int(len(rows))}
+    invoice_attempts = 0
+    for invoice_row in invoice_rows:
+        if invoice_attempts >= per_source_limit:
+            break
+        status = _invoice_sharepoint_status(invoice_row)
+        if status == "done":
+            continue
+        if status not in {"pending", "failed", ""}:
+            continue
+        if not _invoice_sharepoint_retry_due(invoice_row, now=now):
+            continue
+        queued += 1
+        invoice_attempts += 1
+        year = datetime.now(UTC).year
+        if invoice_row.invoice_date:
+            year = int(invoice_row.invoice_date.year)
+        if _try_sharepoint_copy_for_invoice_row(db, invoice=invoice_row, year=year):
+            processed += 1
+        else:
+            failed += 1
+    return {"processed": int(processed), "failed": int(failed), "queued": int(queued)}
 
 
 def _file_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def _graph_non_inline_attachment_count(attachment_meta: list[Any] | None) -> int:
+    return len([row for row in (attachment_meta or []) if not getattr(row, "is_inline", False)])
+
+
+def _stage_item_attachment_display(
+    db: Session,
+    *,
+    item: MailStageItem,
+) -> tuple[int, bool]:
+    """Return (display_count, has_attachments) with Graph SoT on the stage item."""
+    persisted_count = _attachment_row_count(db, item_id=item.id)
+    graph_count = int(item.attachment_count or 0)
+    has_attachments = bool(item.has_attachments or persisted_count > 0 or graph_count > 0)
+    if bool(item.has_attachments):
+        display_count = max(graph_count, persisted_count)
+    else:
+        display_count = persisted_count
+    return display_count, has_attachments
+
+
+def _apply_graph_attachment_truth_on_item(
+    db: Session,
+    item: MailStageItem,
+    *,
+    graph_has_attachments: bool,
+    attachment_meta: list[Any] | None,
+) -> None:
+    """Graph metadata is the attachment SoT; persisted rows must not contradict it."""
+    graph_count = _graph_non_inline_attachment_count(attachment_meta)
+    has_graph = bool(graph_has_attachments) or graph_count > 0
+    persisted_count = _attachment_row_count(db, item_id=item.id)
+    item.has_attachments = has_graph
+    item.attachment_count = max(graph_count, persisted_count) if has_graph else persisted_count
 
 
 def _attachment_row_count(db: Session, *, item_id: UUID) -> int:
@@ -2190,9 +2400,8 @@ def _ingest_stage_item_attachments(
         existing_hashes.add(sha)
         downloaded += 1
 
-    item.attachment_count = len(existing_hashes)
-    item.has_attachments = item.attachment_count > 0
-    if item.attachment_count == 0 and meta_rows:
+    persisted_count = len(existing_hashes)
+    if persisted_count == 0 and meta_rows:
         logger.warning(
             "mail-stage item has graph attachment metadata but no persisted files mailbox=%s message_id=%s",
             item.mailbox,
@@ -2334,7 +2543,7 @@ def _prematch_entity(
                 best = c
                 score = min(local, 0.99)
         if best and score >= 0.45:
-            return str(best.id), best.company_name, score, "sql-company-token-match", "matched"
+            return str(best.id), _format_customer_display_label(best), score, "sql-company-token-match", "matched"
         return None, None, None, "no_kunde_match", "unmatched"
 
     if entity_kind == "mandant":
@@ -2359,7 +2568,12 @@ def _prematch_entity(
         best = None
         score = 0.0
         for s in rows:
-            keys = [_normalize(s.name), _normalize(s.name_normalized), _normalize(s.email)]
+            keys = [
+                _normalize(s.company),
+                _normalize(s.name),
+                _normalize(s.name_normalized),
+                _normalize(s.email),
+            ]
             local = 0.0
             for k in keys:
                 if k and k in token_blob:
@@ -2368,7 +2582,7 @@ def _prematch_entity(
                 best = s
                 score = min(local, 0.99)
         if best and score >= 0.4:
-            return str(best.id), best.name, score, "sql-supplier-token-match", "matched"
+            return str(best.id), _format_supplier_display_label(best), score, "sql-supplier-token-match", "matched"
         return None, None, None, "no_lieferant_match", "unmatched"
 
     return None, None, None, "entity_kind_unknown", "needs_review"
@@ -2540,9 +2754,10 @@ def _live_mail_sync_from_item(
     item: MailStageItem,
 ) -> None:
     """Push persisted stage-item fields into the in-memory run live log for UI rows."""
-    attachment_count = _attachment_row_count(db, item_id=item.id)
+    persisted_count = _attachment_row_count(db, item_id=item.id)
+    display_count, has_attachments = _stage_item_attachment_display(db, item=item)
     counters = _attachment_ocr_counters(db, item_id=item.id)
-    ocr_ready = attachment_count == 0 or (
+    ocr_ready = persisted_count == 0 or (
         counters["total"] > 0
         and counters["done"] == counters["total"]
         and counters["failed"] == 0
@@ -2562,7 +2777,7 @@ def _live_mail_sync_from_item(
                 invoice_finalize_complete = True
                 break
     is_ready = bool(
-        (attachment_count > 0 or not item.has_attachments)
+        (persisted_count > 0 or not has_attachments)
         and ocr_ready
         and classification_ready
         and matching_ready
@@ -2602,8 +2817,8 @@ def _live_mail_sync_from_item(
         row["prematch_entity_id"] = item.prematch_entity_id
         row["matching_status"] = item.matching_status
         row["matching_quality"] = item.matching_quality
-        row["attachment_count"] = int(attachment_count)
-        row["has_attachments"] = bool(item.has_attachments)
+        row["attachment_count"] = int(display_count)
+        row["has_attachments"] = bool(has_attachments)
         row["ocr_ready"] = bool(ocr_ready)
         row["is_ready_for_stage_list"] = bool(is_ready)
         row["processing_state"] = item.processing_state
@@ -2653,7 +2868,539 @@ def _resolve_stage_item_for_ingest(
     return None
 
 
-def create_stage_run(db: Session, *, mailbox: str, mode: str = "full") -> MailStageRun:
+def _format_supplier_display_label(s: Supplier) -> str:
+    company = str(s.company or "").strip()
+    if company:
+        return company
+    person = f"{s.first_name or ''} {s.name or ''}".strip()
+    return person or str(s.name or "").strip() or str(s.id)
+
+
+def _format_customer_display_label(c: Customer) -> str:
+    return str(c.company_name or "").strip() or str(c.id)
+
+
+def _cleanup_mail_to_classify_on_commit(db: Session, *, mailbox: str, message_id: str) -> None:
+    if not mailbox or not message_id:
+        return
+    db.execute(
+        delete(MailToClassify).where(
+            MailToClassify.mailbox == mailbox,
+            MailToClassify.message_id_o365 == message_id,
+        )
+    )
+
+
+_COMMITTED_EMAIL_STATES = ("committed", "matched_confirmed")
+
+
+def _is_mail_committed(db: Session, *, mailbox: str, message_id: str) -> bool:
+    if not str(mailbox or "").strip() or not str(message_id or "").strip():
+        return False
+    row = db.execute(
+        select(DocumentsEmail.id).where(
+            DocumentsEmail.mailbox == mailbox,
+            DocumentsEmail.message_id_o365 == message_id,
+            DocumentsEmail.deleted_at.is_(None),
+            DocumentsEmail.processing_state.in_(_COMMITTED_EMAIL_STATES),
+        ).limit(1)
+    ).scalar_one_or_none()
+    return row is not None
+
+
+def _count_committed_documents_emails(db: Session, *, mailbox: str) -> int:
+    return int(
+        db.execute(
+            select(func.count(DocumentsEmail.id)).where(
+                DocumentsEmail.mailbox == mailbox,
+                DocumentsEmail.deleted_at.is_(None),
+                DocumentsEmail.processing_state.in_(_COMMITTED_EMAIL_STATES),
+            )
+        ).scalar_one()
+        or 0
+    )
+
+
+def _active_staging_queue_row_ids(db: Session, *, mailbox: str) -> set[UUID]:
+    """Queue rows actively ingesting (status=staging + stage_item on a running run)."""
+    running_run_ids = db.execute(
+        select(MailStageRun.id).where(
+            MailStageRun.mailbox == mailbox,
+            MailStageRun.status == "running",
+            MailStageRun.deleted_at.is_(None),
+        )
+    ).scalars().all()
+    if not running_run_ids:
+        return set()
+    rows = db.execute(
+        select(MailToClassify.id)
+        .join(MailStageItem, MailToClassify.stage_item_id == MailStageItem.id)
+        .where(
+            MailToClassify.mailbox == mailbox,
+            MailToClassify.status == "staging",
+            MailToClassify.stage_item_id.is_not(None),
+            MailStageItem.deleted_at.is_(None),
+            MailStageItem.run_id.in_(running_run_ids),
+        )
+    ).scalars().all()
+    return {row for row in rows}
+
+
+def _reconcile_queue_against_documents_emails(
+    db: Session,
+    *,
+    mailbox: str,
+    apply: bool = False,
+) -> dict[str, Any]:
+    """Reverse pass: align mail_to_classify with documents_emails committed SoT."""
+    active_staging_ids = _active_staging_queue_row_ids(db, mailbox=mailbox)
+    queue_rows = db.execute(
+        select(MailToClassify).where(MailToClassify.mailbox == mailbox)
+    ).scalars().all()
+    stats: dict[str, Any] = {
+        "queue_committed_removed": 0,
+        "queue_reset_to_pending": 0,
+        "queue_already_pending": 0,
+        "queue_staging_preserved": 0,
+    }
+    reset_statuses = {"staged", "staging", "committed", "skipped", "error"}
+
+    for queue_row in queue_rows:
+        message_id = str(queue_row.message_id_o365 or "").strip()
+        if not message_id:
+            continue
+        if _is_mail_committed(db, mailbox=mailbox, message_id=message_id):
+            if apply:
+                db.delete(queue_row)
+            stats["queue_committed_removed"] = int(stats["queue_committed_removed"]) + 1
+            continue
+        if str(queue_row.status or "") == "pending":
+            stats["queue_already_pending"] = int(stats["queue_already_pending"]) + 1
+            continue
+        if queue_row.id in active_staging_ids and str(queue_row.status or "") == "staging":
+            stats["queue_staging_preserved"] = int(stats["queue_staging_preserved"]) + 1
+            continue
+        if str(queue_row.status or "") in reset_statuses:
+            if apply:
+                prior_status = str(queue_row.status or "")
+                queue_row.status = "pending"
+                queue_row.last_error = None
+                if prior_status != "staging":
+                    queue_row.stage_item_id = None
+            stats["queue_reset_to_pending"] = int(stats["queue_reset_to_pending"]) + 1
+
+    if apply:
+        db.flush()
+    remaining_committed_in_queue = 0
+    for queue_row in db.execute(select(MailToClassify).where(MailToClassify.mailbox == mailbox)).scalars().all():
+        message_id = str(queue_row.message_id_o365 or "").strip()
+        if message_id and _is_mail_committed(db, mailbox=mailbox, message_id=message_id):
+            remaining_committed_in_queue += 1
+    stats["reconciliation_ok"] = remaining_committed_in_queue == 0
+    return stats
+
+
+def build_queue_stats(db: Session, *, mailbox: str) -> dict[str, Any]:
+    rows = db.execute(
+        select(MailToClassify.status, func.count(MailToClassify.id))
+        .where(MailToClassify.mailbox == mailbox)
+        .group_by(MailToClassify.status)
+    ).all()
+    counts = {str(status or "unknown"): int(count or 0) for status, count in rows}
+    pending = int(counts.get("pending", 0))
+    staging = int(counts.get("staging", 0))
+    staged = int(counts.get("staged", 0))
+    error = int(counts.get("error", 0))
+    return {
+        "mailbox": mailbox,
+        "pending": pending,
+        "staging": staging,
+        "staged": staged,
+        "error": error,
+        "total": pending + staging + staged + error + int(counts.get("skipped", 0)) + int(counts.get("committed", 0)),
+    }
+
+
+def _committed_message_ids(db: Session, *, mailbox: str) -> set[str]:
+    rows = db.execute(
+        select(DocumentsEmail.message_id_o365).where(
+            DocumentsEmail.mailbox == mailbox,
+            DocumentsEmail.deleted_at.is_(None),
+            DocumentsEmail.processing_state.in_(_COMMITTED_EMAIL_STATES),
+            DocumentsEmail.message_id_o365.is_not(None),
+        )
+    ).scalars().all()
+    return {str(row).strip() for row in rows if str(row or "").strip()}
+
+
+def _backfill_queue_from_stage_item(db: Session, *, queue_row: MailToClassify, item: MailStageItem) -> None:
+    attachments = db.execute(
+        select(MailStageAttachment).where(
+            MailStageAttachment.mail_stage_item_id == item.id,
+            MailStageAttachment.deleted_at.is_(None),
+        )
+    ).scalars().all()
+    if attachments:
+        queue_row.known_storage_paths = {
+            str(att.id): str(att.storage_path or "")
+            for att in attachments
+            if str(att.storage_path or "").strip()
+        }
+        queue_row.known_attachment_hashes = {
+            str(att.id): str(att.file_hash or "")
+            for att in attachments
+            if str(att.file_hash or "").strip()
+        }
+    queue_row.stage_item_id = item.id
+    if item.processing_state == "staged":
+        queue_row.status = "staged"
+
+
+def sync_mailbox_to_classify_queue(
+    db: Session,
+    *,
+    mailbox: str,
+    client: GraphMailClient,
+    apply: bool = False,
+    full: bool = True,
+    since: datetime | None = None,
+) -> dict[str, Any]:
+    """Metadata-only mailbox scan; diff vs documents_emails; UPSERT mail_to_classify."""
+    now = datetime.now(UTC)
+    allowed_folder_ids, folder_paths = _allowed_folder_scope(client, mailbox)
+    committed_ids = _committed_message_ids(db, mailbox=mailbox)
+    report: dict[str, Any] = {
+        "mailbox": mailbox,
+        "apply": bool(apply),
+        "full": bool(full),
+        "since": since.isoformat() if since else None,
+        "graph_messages_seen": 0,
+        "committed_skipped": 0,
+        "pending_upserted": 0,
+        "pending_updated": 0,
+        "queue_removed_committed": 0,
+        "queue_stale_staged_fixed": 0,
+        "stage_reuse_backfilled": 0,
+        "documents_emails_committed_count": _count_committed_documents_emails(db, mailbox=mailbox),
+        "errors": [],
+    }
+
+    for folder_id in allowed_folder_ids:
+        folder_path = folder_paths.get(folder_id) or folder_id
+        next_link: str | None = None
+        while True:
+            page = client.list_folder_messages_page(
+                mailbox,
+                folder_id=folder_id,
+                top=50,
+                next_link=next_link,
+            )
+            for msg in page.messages or []:
+                report["graph_messages_seen"] = int(report["graph_messages_seen"]) + 1
+                msg_id = str(msg.id or "").strip()
+                if not msg_id:
+                    continue
+                msg_received = _parse_received(msg.received_at)
+                if since and msg_received and msg_received <= since:
+                    continue
+                if msg_id in committed_ids:
+                    report["committed_skipped"] = int(report["committed_skipped"]) + 1
+                    if apply:
+                        deleted = db.execute(
+                            delete(MailToClassify).where(
+                                MailToClassify.mailbox == mailbox,
+                                MailToClassify.message_id_o365 == msg_id,
+                            )
+                        )
+                        if deleted.rowcount:
+                            report["queue_removed_committed"] = int(report["queue_removed_committed"]) + int(deleted.rowcount or 0)
+                    continue
+
+                existing_queue = db.execute(
+                    select(MailToClassify).where(
+                        MailToClassify.mailbox == mailbox,
+                        MailToClassify.message_id_o365 == msg_id,
+                    )
+                ).scalar_one_or_none()
+
+                stage_item = db.execute(
+                    select(MailStageItem)
+                    .where(
+                        MailStageItem.mailbox == mailbox,
+                        MailStageItem.message_id == msg_id,
+                        MailStageItem.deleted_at.is_(None),
+                    )
+                    .order_by(MailStageItem.created_at.desc())
+                    .limit(1)
+                ).scalar_one_or_none()
+
+                if not apply:
+                    if existing_queue is None:
+                        report["pending_upserted"] = int(report["pending_upserted"]) + 1
+                    else:
+                        report["pending_updated"] = int(report["pending_updated"]) + 1
+                    if stage_item is not None:
+                        report["stage_reuse_backfilled"] = int(report["stage_reuse_backfilled"]) + 1
+                    continue
+
+                if existing_queue is None:
+                    queue_row = MailToClassify(
+                        mailbox=mailbox,
+                        message_id_o365=msg_id,
+                        internet_message_id=msg.internet_message_id,
+                        subject=msg.subject,
+                        sender_email=msg.sender_email,
+                        sender_name=msg.sender_name,
+                        received_at=msg_received,
+                        has_attachments=bool(msg.has_attachments),
+                        source_folder_id=folder_id,
+                        source_folder_path=folder_path,
+                        status="pending",
+                        last_mailbox_scan_at=now,
+                    )
+                    db.add(queue_row)
+                    report["pending_upserted"] = int(report["pending_upserted"]) + 1
+                else:
+                    queue_row = existing_queue
+                    prior_status = str(queue_row.status or "")
+                    if prior_status in {"committed", "skipped", "staged", "error"}:
+                        queue_row.status = "pending"
+                        if prior_status == "staged":
+                            report["queue_stale_staged_fixed"] = int(report["queue_stale_staged_fixed"]) + 1
+                    queue_row.internet_message_id = msg.internet_message_id
+                    queue_row.subject = msg.subject
+                    queue_row.sender_email = msg.sender_email
+                    queue_row.sender_name = msg.sender_name
+                    queue_row.received_at = msg_received
+                    queue_row.has_attachments = bool(msg.has_attachments)
+                    queue_row.source_folder_id = folder_id
+                    queue_row.source_folder_path = folder_path
+                    queue_row.last_mailbox_scan_at = now
+                    queue_row.last_error = None
+                    report["pending_updated"] = int(report["pending_updated"]) + 1
+
+                if stage_item is not None:
+                    _backfill_queue_from_stage_item(db, queue_row=queue_row, item=stage_item)
+                    report["stage_reuse_backfilled"] = int(report["stage_reuse_backfilled"]) + 1
+                    if not _is_mail_committed(db, mailbox=mailbox, message_id=msg_id):
+                        queue_row.status = "pending"
+
+            next_link = page.next_link
+            if not next_link:
+                break
+
+    reverse_stats = _reconcile_queue_against_documents_emails(db, mailbox=mailbox, apply=apply)
+    report.update(reverse_stats)
+    report["documents_emails_committed_count"] = _count_committed_documents_emails(db, mailbox=mailbox)
+
+    if apply:
+        db.commit()
+    return report
+
+
+def _finalize_stage_run_after_ingest(db: Session, *, run_id: UUID) -> MailStageRun:
+    run = get_stage_run(db, run_id)
+    barrier_round = 0
+    max_barrier_rounds = 240
+    no_progress_rounds = 0
+    last_pending_for_run: int | None = None
+    while barrier_round < max_barrier_rounds:
+        barrier_round += 1
+        pending_for_run = int(
+            db.execute(
+                select(func.count(MailStageAttachment.id))
+                .join(MailStageItem, MailStageAttachment.mail_stage_item_id == MailStageItem.id)
+                .where(
+                    MailStageItem.run_id == run.id,
+                    MailStageItem.deleted_at.is_(None),
+                    MailStageAttachment.deleted_at.is_(None),
+                    MailStageAttachment.ocr_status.in_(["queued", "processing", "failed"]),
+                )
+            ).scalar_one()
+            or 0
+        )
+        if pending_for_run <= 0:
+            staged_run_items = db.execute(
+                select(MailStageItem)
+                .where(
+                    MailStageItem.run_id == run.id,
+                    MailStageItem.deleted_at.is_(None),
+                    MailStageItem.processing_state == "staged",
+                )
+                .order_by(MailStageItem.created_at.asc())
+            ).scalars().all()
+            for stage_item in staged_run_items:
+                _recompute_item_matching(db, stage_item)
+            db.commit()
+            break
+        stats = process_pending_attachment_enrichment(db, mailbox=run.mailbox, limit=200)
+        staged_run_items = db.execute(
+            select(MailStageItem)
+            .where(
+                MailStageItem.run_id == run.id,
+                MailStageItem.deleted_at.is_(None),
+                MailStageItem.processing_state == "staged",
+            )
+            .order_by(MailStageItem.created_at.asc())
+        ).scalars().all()
+        for stage_item in staged_run_items:
+            _recompute_item_matching(db, stage_item)
+        processed_now = int((stats or {}).get("processed") or 0)
+        failed_now = int((stats or {}).get("failed") or 0)
+        if last_pending_for_run is not None and pending_for_run >= last_pending_for_run and processed_now == 0 and failed_now == 0:
+            no_progress_rounds += 1
+        else:
+            no_progress_rounds = 0
+        last_pending_for_run = pending_for_run
+        db.commit()
+        if no_progress_rounds >= 20:
+            logger.warning(
+                "mail-stage completion barrier stopped with pending rows run_id=%s pending=%s rounds=%s",
+                str(run.id),
+                int(pending_for_run),
+                int(barrier_round),
+            )
+            break
+    try:
+        run_bulk_reclassification(db, limit=1000, only_staged=True, full_scan=True)
+    except ValueError:
+        staged_run_items = db.execute(
+            select(MailStageItem)
+            .where(
+                MailStageItem.run_id == run.id,
+                MailStageItem.deleted_at.is_(None),
+                MailStageItem.processing_state == "staged",
+            )
+            .order_by(MailStageItem.created_at.asc())
+        ).scalars().all()
+        for stage_item in staged_run_items:
+            _recompute_item_matching(db, stage_item)
+    db.commit()
+    run = get_stage_run(db, run_id)
+    run.status = "done"
+    run.finished_at = datetime.now(UTC)
+    run.next_link = None
+    mailbox_state = get_or_create_mailbox_state(db, mailbox=run.mailbox)
+    if run.last_message_received_at:
+        previous_dt = _parse_received(mailbox_state.last_seen_received_at)
+        current_dt = _parse_received(run.last_message_received_at)
+        if current_dt and (not previous_dt or current_dt > previous_dt):
+            mailbox_state.last_seen_received_at = run.last_message_received_at
+    mailbox_state.last_run_finished_at = datetime.now(UTC)
+    mailbox_state.last_run_status = "done"
+    mailbox_state.last_run_error = None
+    if mailbox_state.cron_enabled:
+        mailbox_state.next_run_at = datetime.now(UTC) + timedelta(minutes=max(1, mailbox_state.cron_interval_minutes))
+    db.commit()
+    db.refresh(run)
+    _live_finish_run(run_id=run.id, mailbox=run.mailbox, reason="done")
+    return run
+
+
+def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> MailStageRun:
+    max_messages = max(1, min(int(top), 200))
+    run = get_stage_run(db, run_id)
+    client = GraphMailClient()
+    _live_phase_reason(run_id=run.id, mailbox=run.mailbox, reason="queue_ingest_start")
+    pending_rows = db.execute(
+        select(MailToClassify)
+        .where(
+            MailToClassify.mailbox == run.mailbox,
+            MailToClassify.status == "pending",
+        )
+        .order_by(MailToClassify.received_at.desc().nullslast(), MailToClassify.created_at.desc())
+        .limit(max_messages)
+    ).scalars().all()
+
+    try:
+        for queue_row in pending_rows:
+            run = get_stage_run(db, run_id)
+            if run.status in {"paused", "cancelled"}:
+                _live_finish_run(run_id=run.id, mailbox=run.mailbox, reason=f"run_{run.status}")
+                return run
+
+            message_id = str(queue_row.message_id_o365 or "").strip()
+            if not message_id:
+                continue
+
+            queue_row.status = "staging"
+            queue_row.last_error = None
+            db.commit()
+
+            if _is_mail_committed(db, mailbox=run.mailbox, message_id=message_id):
+                db.execute(
+                    delete(MailToClassify).where(MailToClassify.id == queue_row.id)
+                )
+                db.commit()
+                _live_mail_upsert(
+                    run_id=run.id,
+                    mailbox=run.mailbox,
+                    message_id=message_id,
+                    subject=queue_row.subject,
+                    sender=queue_row.sender_email or queue_row.sender_name,
+                    received_at=queue_row.received_at.isoformat() if queue_row.received_at else None,
+                    mail_state="already_committed",
+                    in_stage=False,
+                    stage_item_id=None,
+                    stage_match_reason="documents_email_committed",
+                )
+                continue
+
+            run.total_messages_seen += 1
+            if queue_row.has_attachments:
+                run.total_messages_with_attachments += 1
+            if queue_row.received_at:
+                run.last_message_received_at = queue_row.received_at.isoformat()
+
+            _live_mail_upsert(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=message_id,
+                subject=queue_row.subject,
+                sender=queue_row.sender_email or queue_row.sender_name,
+                received_at=run.last_message_received_at,
+                mail_state="email_read",
+            )
+
+            try:
+                msg = client.get_message(run.mailbox, message_id)
+            except Exception as exc:  # noqa: BLE001
+                queue_row.status = "error"
+                queue_row.last_error = str(exc)[:2000]
+                run.total_failed += 1
+                db.commit()
+                continue
+
+            folder_id = str(queue_row.source_folder_id or msg.parent_folder_id or "")
+            folder_path = str(queue_row.source_folder_path or folder_id)
+            _ingest_single_mail_into_stage(
+                db,
+                run_id=run_id,
+                client=client,
+                msg=msg,
+                folder_id=folder_id,
+                folder_path=folder_path,
+                queue_row=queue_row,
+            )
+            db.commit()
+
+        return _finalize_stage_run_after_ingest(db, run_id=run_id)
+    except Exception as exc:  # noqa: BLE001
+        run = get_stage_run(db, run_id)
+        run.status = "failed"
+        run.last_error = str(exc)[:2000]
+        run.finished_at = datetime.now(UTC)
+        mailbox_state = get_or_create_mailbox_state(db, mailbox=run.mailbox)
+        mailbox_state.last_run_finished_at = datetime.now(UTC)
+        mailbox_state.last_run_status = "failed"
+        mailbox_state.last_run_error = str(exc)[:2000]
+        db.commit()
+        db.refresh(run)
+        _live_finish_run(run_id=run.id, mailbox=run.mailbox, reason="failed")
+        return run
+
+
+def create_stage_run(db: Session, *, mailbox: str, mode: str = "queue") -> MailStageRun:
     run = MailStageRun(mailbox=mailbox, status="queued", mode=mode)
     db.add(run)
     db.commit()
@@ -3069,6 +3816,481 @@ def update_run_status(db: Session, *, run_id: UUID, status: str) -> MailStageRun
     return run
 
 
+def _ingest_single_mail_into_stage(
+    db: Session,
+    *,
+    run_id: UUID,
+    client: GraphMailClient,
+    msg: Any,
+    folder_id: str,
+    folder_path: str,
+    queue_row: Any | None = None,
+) -> None:
+    run = get_stage_run(db, run_id)
+    try:
+        # === UNIFIED SCAN PIPELINE ===
+        # Every mail goes through the same steps. Dedup happens
+        # at file level (local-first), text level (text-first OCR)
+        # and entity level via content_hash inside the matchers.
+        # `manual_override` on the row protects user-selected
+        # fields (classification, entity, prematch, status) from
+        # being overwritten by the auto pipeline.
+
+        # Step 1: Stage lookup (find or prepare to create row)
+        _live_mail_check_update(
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            check_name="stage_lookup",
+            status="running",
+            percent=15,
+            detail="checking_stage_by_mailbox_and_message_id",
+        )
+        existing = _resolve_stage_item_for_ingest(
+            db,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+        )
+        row_reused = existing is not None
+        lookup_reason = "row_reused" if row_reused else "row_created"
+        _live_mail_upsert(
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            subject=msg.subject,
+            sender=msg.sender_email or msg.sender_name,
+            received_at=msg.received_at,
+            mail_state="stage_checked",
+            in_stage=row_reused,
+            stage_item_id=str(existing.id) if existing else None,
+            stage_match_reason=lookup_reason,
+        )
+        _live_mail_check_update(
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            check_name="stage_lookup",
+            status="done",
+            percent=100,
+            detail=lookup_reason,
+        )
+
+        # Step 2: Attachment metadata from Graph
+        raw_attachment_meta: list[Any] = []
+        non_inline_attachment_meta: list[Any] = []
+        if msg.has_attachments:
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="attachment_fetch",
+                status="running",
+                percent=30,
+                detail="loading_attachments_from_graph",
+            )
+            raw_attachment_meta = client.list_attachments(run.mailbox, msg.id)
+            non_inline_attachment_meta = [a for a in raw_attachment_meta if not a.is_inline]
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="attachment_fetch",
+                status="done",
+                percent=100,
+                detail=f"attachments_loaded:{len(non_inline_attachment_meta)}",
+            )
+        else:
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="attachment_fetch",
+                status="skipped",
+                percent=100,
+                detail="attachments_loaded:0_no_attachments",
+            )
+
+        # Step 3: Row create or metadata refresh (never overwrites user-protected fields)
+        signature = _extract_signature(msg.body_preview)
+        folder_name = folder_path.split("/")[-1] if folder_path else folder_id
+        if existing is None:
+            item = MailStageItem(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                internet_message_id=msg.internet_message_id,
+                source_folder_id=folder_id,
+                source_folder_name=folder_name,
+                source_folder_path=folder_path,
+                graph_parent_folder_id=msg.parent_folder_id or folder_id,
+                subject=msg.subject,
+                sender_name=msg.sender_name,
+                sender_email=msg.sender_email,
+                received_at=msg.received_at,
+                sent_at=msg.sent_at,
+                body_preview=msg.body_preview,
+                signature_text=signature,
+                classification_type="other",
+                entity_kind="unknown",
+                matching_status="needs_review",
+                has_attachments=bool(msg.has_attachments),
+                attachment_count=_graph_non_inline_attachment_count(raw_attachment_meta),
+                processing_state="staged",
+            )
+            db.add(item)
+            db.flush()
+            run.total_inserted += 1
+        else:
+            item = existing
+            previous_processing_state = str(item.processing_state or "")
+            if item.processing_state != "staged":
+                item.processing_state = "staged"
+                item.committed_at = None
+                _live_mail_upsert(
+                    run_id=run.id,
+                    mailbox=run.mailbox,
+                    message_id=msg.id,
+                    subject=msg.subject,
+                    sender=msg.sender_email or msg.sender_name,
+                    received_at=msg.received_at,
+                    mail_state="reopened_for_reclassification",
+                    in_stage=True,
+                    stage_item_id=str(item.id),
+                    stage_match_reason=f"reopened_from:{previous_processing_state}",
+                )
+            item.run_id = run.id
+            item.source_folder_id = folder_id
+            item.source_folder_path = folder_path
+            item.source_folder_name = folder_name
+            item.graph_parent_folder_id = msg.parent_folder_id or folder_id
+            item.subject = msg.subject
+            item.sender_name = msg.sender_name
+            item.sender_email = msg.sender_email
+            item.received_at = msg.received_at
+            item.sent_at = msg.sent_at
+            item.body_preview = msg.body_preview
+            item.signature_text = signature
+            run.total_already_present += 1
+
+        # Step 4: Persist attachments (local-first skip inside helper)
+        _live_mail_check_update(
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            check_name="persist",
+            status="running",
+            percent=55,
+            detail="persisting_stage_item",
+        )
+        if non_inline_attachment_meta:
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="ocr",
+                status="running",
+                percent=70,
+                detail="storing_attachment_payloads",
+            )
+            ingest_stats = _ingest_stage_item_attachments(
+                db,
+                client=client,
+                item=item,
+                attachment_meta=raw_attachment_meta,
+            )
+            run.total_failed += int(ingest_stats.get("failed") or 0)
+            _apply_graph_attachment_truth_on_item(
+                db,
+                item,
+                graph_has_attachments=bool(msg.has_attachments),
+                attachment_meta=raw_attachment_meta,
+            )
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="ocr",
+                status="done",
+                percent=100,
+                detail=f"attachments_stored:{int(ingest_stats.get('stored') or 0)}",
+            )
+        else:
+            _apply_graph_attachment_truth_on_item(
+                db,
+                item,
+                graph_has_attachments=bool(msg.has_attachments),
+                attachment_meta=raw_attachment_meta,
+            )
+            persisted_count = int(item.attachment_count or 0)
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="ocr",
+                status="skipped" if persisted_count == 0 else "done",
+                percent=100,
+                detail=f"attachments_stored:{persisted_count}",
+            )
+
+        # Step 5: Classification + identity (auto path skips user-locked fields)
+        attachment_names = [a.name for a in non_inline_attachment_meta if a.name]
+        recipient_hints = _extract_recipient_hints(msg.body_preview)
+        email_first_cache = _build_email_first_stage_cache(
+            sender_email=msg.sender_email,
+            sender_name=msg.sender_name,
+            subject=msg.subject,
+            body_preview=msg.body_preview,
+            attachment_names=attachment_names,
+            recipient_hints=recipient_hints,
+        )
+        has_user_override = _has_manual_override(item)
+        if has_user_override:
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="doc_classification",
+                status="skipped",
+                percent=100,
+                detail="manual_override_locked",
+            )
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="entity_match",
+                status="skipped",
+                percent=100,
+                detail="manual_override_locked",
+            )
+            reasons_payload = dict(item.matching_reasons or {})
+            reasons_payload["email_first_cache"] = email_first_cache
+            item.matching_reasons = reasons_payload
+        else:
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="doc_classification",
+                status="running",
+                percent=50,
+                detail="classifying_message",
+            )
+            # Reset prior auto-prematch only when no user override.
+            item.prematch_entity_id = None
+            item.prematch_label = None
+            item.prematch_confidence = None
+            item.prematch_reason = None
+            item.matching_status = "needs_review"
+            item.matching_score = None
+            item.matching_quality = None
+
+            identity_result = _apply_identity_first_resolution(
+                db,
+                item=item,
+                sender_email=msg.sender_email,
+                sender_name=msg.sender_name,
+                subject=msg.subject,
+                body_preview=msg.body_preview,
+                signature_text=signature,
+                attachment_names=attachment_names,
+                recipient_hints=recipient_hints,
+            )
+            classification, cls_source = _resolve_message_classification(
+                db,
+                subject=msg.subject,
+                sender_email=msg.sender_email,
+                sender_name=msg.sender_name,
+                body_preview=msg.body_preview,
+                attachment_names=attachment_names,
+                locked_entity_kind=identity_result.get("identity_kind"),
+            )
+            item.classification_type = classification
+            if identity_result.get("state") != "resolved":
+                item.entity_kind = _entity_from_classification(classification)
+            if identity_result.get("identity_kind") in {"subunternehmer", "lieferant"} and classification in {
+                "subcontractor_invoice",
+                "supplier_invoice",
+            }:
+                classification = (
+                    "subcontractor_invoice"
+                    if identity_result.get("identity_kind") == "subunternehmer"
+                    else "supplier_invoice"
+                )
+                item.classification_type = classification
+                cls_source = f"{cls_source}+identity_lock"
+            reasons_payload = dict(item.matching_reasons or {})
+            reasons_payload["classification_source"] = cls_source
+            reasons_payload["email_first_cache"] = email_first_cache
+            item.matching_reasons = reasons_payload
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="doc_classification",
+                status="done",
+                percent=100,
+                detail=f"classification:{classification} ({cls_source})",
+            )
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name="entity_match",
+                status="done",
+                percent=100,
+                detail=item.prematch_reason or item.matching_status,
+            )
+
+        # Step 6: OCR enrichment (text-first rule inside helper)
+        _live_mail_check_update(
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            check_name="ocr_enrichment",
+            status="running",
+            percent=80,
+            detail="processing_attachment_ocr",
+        )
+        enrich_stats = _run_item_attachment_enrichment(db, item=item, force=False)
+        _live_mail_check_update(
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            check_name="ocr_enrichment",
+            status="done" if enrich_stats["ready"] else "running",
+            percent=100 if enrich_stats["ready"] else 85,
+            detail=f"done={enrich_stats['done']}/{enrich_stats['total']} failed={enrich_stats['failed']}",
+        )
+
+        # Step 7: Final matching recompute (early-returns under manual_override)
+        _recompute_item_matching(db, item)
+
+        # Step 8: Sync DB truth into in-memory run live log
+        _live_mail_check_update(
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            check_name="persist",
+            status="done",
+            percent=100,
+            detail=f"stage_item_id:{item.id}",
+        )
+        _live_mail_sync_from_item(
+            db,
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            item=item,
+        )
+        mail_state, mail_state_reason = _mail_state_from_enrichment_stats(
+            stats=enrich_stats,
+            has_attachments=bool(item.has_attachments),
+        )
+        _live_mail_upsert(
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            subject=msg.subject,
+            sender=msg.sender_email or msg.sender_name,
+            received_at=msg.received_at,
+            mail_state=mail_state,
+            in_stage=True,
+            stage_item_id=str(item.id),
+            stage_match_reason=mail_state_reason,
+        )
+        if queue_row is not None:
+            queue_row.status = "staged"
+            queue_row.stage_item_id = item.id
+            queue_row.last_error = None
+    except IntegrityError:
+        db.rollback()
+        run = get_stage_run(db, run_id)
+        run.total_messages_seen += 1
+        if msg.has_attachments:
+            run.total_messages_with_attachments += 1
+        if queue_row is not None:
+            queue_row.status = "error"
+            queue_row.last_error = "integrity_conflict"
+        recovered = _resolve_stage_item_for_ingest(db, mailbox=run.mailbox, message_id=msg.id)
+        if recovered is None:
+            recovered = db.execute(
+                select(MailStageItem)
+                .where(
+                    MailStageItem.mailbox == run.mailbox,
+                    MailStageItem.message_id == msg.id,
+                    MailStageItem.deleted_at.is_(None),
+                )
+                .order_by(MailStageItem.created_at.desc())
+                .limit(1)
+            ).scalar_one_or_none()
+        if recovered is not None:
+            if queue_row is not None:
+                queue_row.status = "staged"
+                queue_row.stage_item_id = recovered.id
+                queue_row.last_error = None
+            _live_mail_sync_from_item(db, run_id=run.id, mailbox=run.mailbox, message_id=msg.id, item=recovered)
+            _live_mail_upsert(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                subject=msg.subject,
+                sender=msg.sender_email or msg.sender_name,
+                received_at=msg.received_at,
+                mail_state="reprocessed_after_conflict",
+                in_stage=True,
+                stage_item_id=str(recovered.id),
+                stage_match_reason="integrity_conflict_recovered",
+            )
+        else:
+            run.total_failed += 1
+            run.last_error = "integrity_conflict_no_row_recovered"[:2000]
+            _live_mail_upsert(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                subject=msg.subject,
+                sender=msg.sender_email or msg.sender_name,
+                received_at=msg.received_at,
+                mail_state="failed",
+                stage_match_reason="integrity_conflict_no_row",
+            )
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        run = get_stage_run(db, run_id)
+        run.total_messages_seen += 1
+        if msg.has_attachments:
+            run.total_messages_with_attachments += 1
+        run.total_failed += 1
+        run.last_error = str(exc)[:2000]
+        if queue_row is not None:
+            queue_row.status = "error"
+            queue_row.last_error = str(exc)[:2000]
+        _live_mail_upsert(
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            subject=msg.subject,
+            sender=msg.sender_email or msg.sender_name,
+            received_at=msg.received_at,
+            mail_state="failed",
+        )
+        for check_name in LIVE_CHECK_ORDER:
+            _live_mail_check_update(
+                run_id=run.id,
+                mailbox=run.mailbox,
+                message_id=msg.id,
+                check_name=check_name,
+                status="failed",
+                percent=100 if check_name in {"stage_lookup", "attachment_fetch"} else 0,
+                detail=str(exc)[:300],
+            )
+        db.commit()
+    else:
+        db.commit()
+
+
 def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> MailStageRun:
     max_messages = max(1, min(int(top), 200))
     page_size = max(1, min(max_messages, 50))
@@ -3082,6 +4304,9 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
     db.commit()
     _ensure_run_live_state(run_id=run.id, mailbox=run.mailbox, started_at=run.started_at)
     _live_phase_reason(run_id=run.id, mailbox=run.mailbox, reason="starting_ingest")
+
+    if run.mode == "queue":
+        return _run_stage_ingestion_from_queue(db, run_id=run_id, top=max_messages)
 
     client = GraphMailClient()
     mailbox_state = get_or_create_mailbox_state(db, mailbox=run.mailbox)
@@ -3207,457 +4432,14 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
                     if msg.has_attachments:
                         run.total_messages_with_attachments += 1
 
-                    try:
-                        # === UNIFIED SCAN PIPELINE ===
-                        # Every mail goes through the same steps. Dedup happens
-                        # at file level (local-first), text level (text-first OCR)
-                        # and entity level via content_hash inside the matchers.
-                        # `manual_override` on the row protects user-selected
-                        # fields (classification, entity, prematch, status) from
-                        # being overwritten by the auto pipeline.
-
-                        # Step 1: Stage lookup (find or prepare to create row)
-                        _live_mail_check_update(
-                            run_id=run.id,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                            check_name="stage_lookup",
-                            status="running",
-                            percent=15,
-                            detail="checking_stage_by_mailbox_and_message_id",
-                        )
-                        existing = _resolve_stage_item_for_ingest(
-                            db,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                        )
-                        row_reused = existing is not None
-                        lookup_reason = "row_reused" if row_reused else "row_created"
-                        _live_mail_upsert(
-                            run_id=run.id,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                            subject=msg.subject,
-                            sender=msg.sender_email or msg.sender_name,
-                            received_at=msg.received_at,
-                            mail_state="stage_checked",
-                            in_stage=row_reused,
-                            stage_item_id=str(existing.id) if existing else None,
-                            stage_match_reason=lookup_reason,
-                        )
-                        _live_mail_check_update(
-                            run_id=run.id,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                            check_name="stage_lookup",
-                            status="done",
-                            percent=100,
-                            detail=lookup_reason,
-                        )
-
-                        # Step 2: Attachment metadata from Graph
-                        raw_attachment_meta: list[Any] = []
-                        non_inline_attachment_meta: list[Any] = []
-                        if msg.has_attachments:
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="attachment_fetch",
-                                status="running",
-                                percent=30,
-                                detail="loading_attachments_from_graph",
-                            )
-                            raw_attachment_meta = client.list_attachments(run.mailbox, msg.id)
-                            non_inline_attachment_meta = [a for a in raw_attachment_meta if not a.is_inline]
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="attachment_fetch",
-                                status="done",
-                                percent=100,
-                                detail=f"attachments_loaded:{len(non_inline_attachment_meta)}",
-                            )
-                        else:
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="attachment_fetch",
-                                status="skipped",
-                                percent=100,
-                                detail="attachments_loaded:0_no_attachments",
-                            )
-
-                        # Step 3: Row create or metadata refresh (never overwrites user-protected fields)
-                        signature = _extract_signature(msg.body_preview)
-                        folder_name = folder_path.split("/")[-1] if folder_path else folder_id
-                        if existing is None:
-                            item = MailStageItem(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                internet_message_id=msg.internet_message_id,
-                                source_folder_id=folder_id,
-                                source_folder_name=folder_name,
-                                source_folder_path=folder_path,
-                                graph_parent_folder_id=msg.parent_folder_id or folder_id,
-                                subject=msg.subject,
-                                sender_name=msg.sender_name,
-                                sender_email=msg.sender_email,
-                                received_at=msg.received_at,
-                                sent_at=msg.sent_at,
-                                body_preview=msg.body_preview,
-                                signature_text=signature,
-                                classification_type="other",
-                                entity_kind="unknown",
-                                matching_status="needs_review",
-                                has_attachments=False,
-                                attachment_count=0,
-                                processing_state="staged",
-                            )
-                            db.add(item)
-                            db.flush()
-                            run.total_inserted += 1
-                        else:
-                            item = existing
-                            previous_processing_state = str(item.processing_state or "")
-                            if item.processing_state != "staged":
-                                item.processing_state = "staged"
-                                item.committed_at = None
-                                _live_mail_upsert(
-                                    run_id=run.id,
-                                    mailbox=run.mailbox,
-                                    message_id=msg.id,
-                                    subject=msg.subject,
-                                    sender=msg.sender_email or msg.sender_name,
-                                    received_at=msg.received_at,
-                                    mail_state="reopened_for_reclassification",
-                                    in_stage=True,
-                                    stage_item_id=str(item.id),
-                                    stage_match_reason=f"reopened_from:{previous_processing_state}",
-                                )
-                            item.run_id = run.id
-                            item.source_folder_id = folder_id
-                            item.source_folder_path = folder_path
-                            item.source_folder_name = folder_name
-                            item.graph_parent_folder_id = msg.parent_folder_id or folder_id
-                            item.subject = msg.subject
-                            item.sender_name = msg.sender_name
-                            item.sender_email = msg.sender_email
-                            item.received_at = msg.received_at
-                            item.sent_at = msg.sent_at
-                            item.body_preview = msg.body_preview
-                            item.signature_text = signature
-                            run.total_already_present += 1
-
-                        # Step 4: Persist attachments (local-first skip inside helper)
-                        _live_mail_check_update(
-                            run_id=run.id,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                            check_name="persist",
-                            status="running",
-                            percent=55,
-                            detail="persisting_stage_item",
-                        )
-                        if non_inline_attachment_meta:
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="ocr",
-                                status="running",
-                                percent=70,
-                                detail="storing_attachment_payloads",
-                            )
-                            ingest_stats = _ingest_stage_item_attachments(
-                                db,
-                                client=client,
-                                item=item,
-                                attachment_meta=raw_attachment_meta,
-                            )
-                            run.total_failed += int(ingest_stats.get("failed") or 0)
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="ocr",
-                                status="done",
-                                percent=100,
-                                detail=f"attachments_stored:{int(ingest_stats.get('stored') or 0)}",
-                            )
-                        else:
-                            persisted_count = _attachment_row_count(db, item_id=item.id)
-                            item.attachment_count = persisted_count
-                            item.has_attachments = persisted_count > 0
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="ocr",
-                                status="skipped" if persisted_count == 0 else "done",
-                                percent=100,
-                                detail=f"attachments_stored:{persisted_count}",
-                            )
-
-                        # Step 5: Classification + identity (auto path skips user-locked fields)
-                        attachment_names = [a.name for a in non_inline_attachment_meta if a.name]
-                        recipient_hints = _extract_recipient_hints(msg.body_preview)
-                        email_first_cache = _build_email_first_stage_cache(
-                            sender_email=msg.sender_email,
-                            sender_name=msg.sender_name,
-                            subject=msg.subject,
-                            body_preview=msg.body_preview,
-                            attachment_names=attachment_names,
-                            recipient_hints=recipient_hints,
-                        )
-                        has_user_override = _has_manual_override(item)
-                        if has_user_override:
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="doc_classification",
-                                status="skipped",
-                                percent=100,
-                                detail="manual_override_locked",
-                            )
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="entity_match",
-                                status="skipped",
-                                percent=100,
-                                detail="manual_override_locked",
-                            )
-                            reasons_payload = dict(item.matching_reasons or {})
-                            reasons_payload["email_first_cache"] = email_first_cache
-                            item.matching_reasons = reasons_payload
-                        else:
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="doc_classification",
-                                status="running",
-                                percent=50,
-                                detail="classifying_message",
-                            )
-                            # Reset prior auto-prematch only when no user override.
-                            item.prematch_entity_id = None
-                            item.prematch_label = None
-                            item.prematch_confidence = None
-                            item.prematch_reason = None
-                            item.matching_status = "needs_review"
-                            item.matching_score = None
-                            item.matching_quality = None
-
-                            identity_result = _apply_identity_first_resolution(
-                                db,
-                                item=item,
-                                sender_email=msg.sender_email,
-                                sender_name=msg.sender_name,
-                                subject=msg.subject,
-                                body_preview=msg.body_preview,
-                                signature_text=signature,
-                                attachment_names=attachment_names,
-                                recipient_hints=recipient_hints,
-                            )
-                            classification, cls_source = _resolve_message_classification(
-                                db,
-                                subject=msg.subject,
-                                sender_email=msg.sender_email,
-                                sender_name=msg.sender_name,
-                                body_preview=msg.body_preview,
-                                attachment_names=attachment_names,
-                                locked_entity_kind=identity_result.get("identity_kind"),
-                            )
-                            item.classification_type = classification
-                            if identity_result.get("state") != "resolved":
-                                item.entity_kind = _entity_from_classification(classification)
-                            if identity_result.get("identity_kind") in {"subunternehmer", "lieferant"} and classification in {
-                                "subcontractor_invoice",
-                                "supplier_invoice",
-                            }:
-                                classification = (
-                                    "subcontractor_invoice"
-                                    if identity_result.get("identity_kind") == "subunternehmer"
-                                    else "supplier_invoice"
-                                )
-                                item.classification_type = classification
-                                cls_source = f"{cls_source}+identity_lock"
-                            reasons_payload = dict(item.matching_reasons or {})
-                            reasons_payload["classification_source"] = cls_source
-                            reasons_payload["email_first_cache"] = email_first_cache
-                            item.matching_reasons = reasons_payload
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="doc_classification",
-                                status="done",
-                                percent=100,
-                                detail=f"classification:{classification} ({cls_source})",
-                            )
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name="entity_match",
-                                status="done",
-                                percent=100,
-                                detail=item.prematch_reason or item.matching_status,
-                            )
-
-                        # Step 6: OCR enrichment (text-first rule inside helper)
-                        _live_mail_check_update(
-                            run_id=run.id,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                            check_name="ocr_enrichment",
-                            status="running",
-                            percent=80,
-                            detail="processing_attachment_ocr",
-                        )
-                        enrich_stats = _run_item_attachment_enrichment(db, item=item, force=False)
-                        _live_mail_check_update(
-                            run_id=run.id,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                            check_name="ocr_enrichment",
-                            status="done" if enrich_stats["ready"] else "running",
-                            percent=100 if enrich_stats["ready"] else 85,
-                            detail=f"done={enrich_stats['done']}/{enrich_stats['total']} failed={enrich_stats['failed']}",
-                        )
-
-                        # Step 7: Final matching recompute (early-returns under manual_override)
-                        _recompute_item_matching(db, item)
-
-                        # Step 8: Sync DB truth into in-memory run live log
-                        _live_mail_check_update(
-                            run_id=run.id,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                            check_name="persist",
-                            status="done",
-                            percent=100,
-                            detail=f"stage_item_id:{item.id}",
-                        )
-                        _live_mail_sync_from_item(
-                            db,
-                            run_id=run.id,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                            item=item,
-                        )
-                        mail_state, mail_state_reason = _mail_state_from_enrichment_stats(
-                            stats=enrich_stats,
-                            has_attachments=bool(item.has_attachments),
-                        )
-                        _live_mail_upsert(
-                            run_id=run.id,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                            subject=msg.subject,
-                            sender=msg.sender_email or msg.sender_name,
-                            received_at=msg.received_at,
-                            mail_state=mail_state,
-                            in_stage=True,
-                            stage_item_id=str(item.id),
-                            stage_match_reason=mail_state_reason,
-                        )
-                    except IntegrityError:
-                        db.rollback()
-                        run = get_stage_run(db, run_id)
-                        run.total_messages_seen += 1
-                        if msg.has_attachments:
-                            run.total_messages_with_attachments += 1
-                        recovered = _resolve_stage_item_for_ingest(
-                            db,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                        )
-                        if recovered is None:
-                            recovered = db.execute(
-                                select(MailStageItem)
-                                .where(
-                                    MailStageItem.mailbox == run.mailbox,
-                                    MailStageItem.message_id == msg.id,
-                                    MailStageItem.deleted_at.is_(None),
-                                )
-                                .order_by(MailStageItem.created_at.desc())
-                                .limit(1)
-                            ).scalar_one_or_none()
-                        if recovered is not None:
-                            _live_mail_sync_from_item(
-                                db,
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                item=recovered,
-                            )
-                            _live_mail_upsert(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                subject=msg.subject,
-                                sender=msg.sender_email or msg.sender_name,
-                                received_at=msg.received_at,
-                                mail_state="reprocessed_after_conflict",
-                                in_stage=True,
-                                stage_item_id=str(recovered.id),
-                                stage_match_reason="integrity_conflict_recovered",
-                            )
-                        else:
-                            # Unique-constraint collision but no row found after
-                            # rollback. Mark as failed (do not silently skip),
-                            # so the user can see something needs investigation.
-                            run.total_failed += 1
-                            run.last_error = "integrity_conflict_no_row_recovered"[:2000]
-                            _live_mail_upsert(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                subject=msg.subject,
-                                sender=msg.sender_email or msg.sender_name,
-                                received_at=msg.received_at,
-                                mail_state="failed",
-                                stage_match_reason="integrity_conflict_no_row",
-                            )
-                        db.commit()
-                    except Exception as exc:  # noqa: BLE001
-                        db.rollback()
-                        run = get_stage_run(db, run_id)
-                        run.total_messages_seen += 1
-                        if msg.has_attachments:
-                            run.total_messages_with_attachments += 1
-                        run.total_failed += 1
-                        run.last_error = str(exc)[:2000]
-                        _live_mail_upsert(
-                            run_id=run.id,
-                            mailbox=run.mailbox,
-                            message_id=msg.id,
-                            subject=msg.subject,
-                            sender=msg.sender_email or msg.sender_name,
-                            received_at=msg.received_at,
-                            mail_state="failed",
-                        )
-                        for check_name in LIVE_CHECK_ORDER:
-                            _live_mail_check_update(
-                                run_id=run.id,
-                                mailbox=run.mailbox,
-                                message_id=msg.id,
-                                check_name=check_name,
-                                status="failed",
-                                percent=100 if check_name in {"stage_lookup", "attachment_fetch"} else 0,
-                                detail=str(exc)[:300],
-                            )
-                        db.commit()
-                    else:
-                        db.commit()
+                    _ingest_single_mail_into_stage(
+                        db,
+                        run_id=run_id,
+                        client=client,
+                        msg=msg,
+                        folder_id=folder_id,
+                        folder_path=folder_path,
+                    )
 
                 next_link = page.next_link
                 if int(run.total_messages_seen or 0) >= max_messages:
@@ -3674,112 +4456,8 @@ def run_stage_ingestion_full(db: Session, *, run_id: UUID, top: int = 100) -> Ma
             run.processed_folders = max(run.processed_folders, idx + 1)
             db.commit()
 
-        # Completion barrier: do not finalize run until run-scoped attachments
-        # have no pending OCR/classification work left.
-        barrier_round = 0
-        max_barrier_rounds = 240
-        no_progress_rounds = 0
-        last_pending_for_run: int | None = None
-        while barrier_round < max_barrier_rounds:
-            barrier_round += 1
-            pending_for_run = int(
-                db.execute(
-                    select(func.count(MailStageAttachment.id))
-                    .join(MailStageItem, MailStageAttachment.mail_stage_item_id == MailStageItem.id)
-                    .where(
-                        MailStageItem.run_id == run.id,
-                        MailStageItem.deleted_at.is_(None),
-                        MailStageAttachment.deleted_at.is_(None),
-                        MailStageAttachment.ocr_status.in_(["queued", "processing", "failed"]),
-                    )
-                ).scalar_one()
-                or 0
-            )
-            if pending_for_run <= 0:
-                staged_run_items = db.execute(
-                    select(MailStageItem)
-                    .where(
-                        MailStageItem.run_id == run.id,
-                        MailStageItem.deleted_at.is_(None),
-                        MailStageItem.processing_state == "staged",
-                    )
-                    .order_by(MailStageItem.created_at.asc())
-                ).scalars().all()
-                for stage_item in staged_run_items:
-                    _recompute_item_matching(db, stage_item)
-                db.commit()
-                break
-            stats = process_pending_attachment_enrichment(
-                db,
-                mailbox=run.mailbox,
-                limit=200,
-            )
-            staged_run_items = db.execute(
-                select(MailStageItem)
-                .where(
-                    MailStageItem.run_id == run.id,
-                    MailStageItem.deleted_at.is_(None),
-                    MailStageItem.processing_state == "staged",
-                )
-                .order_by(MailStageItem.created_at.asc())
-            ).scalars().all()
-            for stage_item in staged_run_items:
-                _recompute_item_matching(db, stage_item)
-            processed_now = int((stats or {}).get("processed") or 0)
-            failed_now = int((stats or {}).get("failed") or 0)
-            if last_pending_for_run is not None and pending_for_run >= last_pending_for_run and processed_now == 0 and failed_now == 0:
-                no_progress_rounds += 1
-            else:
-                no_progress_rounds = 0
-            last_pending_for_run = pending_for_run
-            db.commit()
-            if no_progress_rounds >= 20:
-                logger.warning(
-                    "mail-stage completion barrier stopped with pending rows run_id=%s pending=%s rounds=%s",
-                    str(run.id),
-                    int(pending_for_run),
-                    int(barrier_round),
-                )
-                break
-        # Deterministic flow: always run linear reclassification from cache-backed stage files.
-        try:
-            run_bulk_reclassification(
-                db,
-                limit=1000,
-                only_staged=True,
-                full_scan=True,
-            )
-        except ValueError:
-            staged_run_items = db.execute(
-                select(MailStageItem)
-                .where(
-                    MailStageItem.run_id == run.id,
-                    MailStageItem.deleted_at.is_(None),
-                    MailStageItem.processing_state == "staged",
-                )
-                .order_by(MailStageItem.created_at.asc())
-            ).scalars().all()
-            for stage_item in staged_run_items:
-                _recompute_item_matching(db, stage_item)
-        db.commit()
-        run.status = "done"
-        run.finished_at = datetime.now(UTC)
-        run.next_link = None
-        if run.last_message_received_at:
-            mailbox_state = get_or_create_mailbox_state(db, mailbox=run.mailbox)
-            previous_dt = _parse_received(mailbox_state.last_seen_received_at)
-            current_dt = _parse_received(run.last_message_received_at)
-            if current_dt and (not previous_dt or current_dt > previous_dt):
-                mailbox_state.last_seen_received_at = run.last_message_received_at
-            mailbox_state.last_run_finished_at = datetime.now(UTC)
-            mailbox_state.last_run_status = "done"
-            mailbox_state.last_run_error = None
-            if mailbox_state.cron_enabled:
-                mailbox_state.next_run_at = datetime.now(UTC) + timedelta(minutes=max(1, mailbox_state.cron_interval_minutes))
-        db.commit()
-        db.refresh(run)
-        _live_finish_run(run_id=run.id, mailbox=run.mailbox, reason="done")
-        return run
+        # Completion barrier + finalize (shared with queue mode).
+        return _finalize_stage_run_after_ingest(db, run_id=run_id)
     except Exception as exc:  # noqa: BLE001
         run = get_stage_run(db, run_id)
         run.status = "failed"
@@ -5635,7 +6313,7 @@ def _upsert_documents_email_projection(
     row.message_date = message_date
     row.received_at = _parse_dt(item.received_at)
     row.sent_at = _parse_dt(item.sent_at)
-    row.has_attachments = bool(attachments)
+    row.has_attachments = bool(item.has_attachments)
     row.classification_type = item.classification_type
     row.entity_kind = item.entity_kind
     row.matching_score = item.matching_score
@@ -5772,6 +6450,7 @@ def _upsert_documents_email_projection(
 
 
 def _persist_stage_item_to_storage(db: Session, *, item: MailStageItem) -> MailStorage:
+    """DEPRECATED: mail_storage write path — replaced by documents_emails projection on commit."""
     attachments = db.execute(
         select(MailStageAttachment).where(
             MailStageAttachment.mail_stage_item_id == item.id,
@@ -5948,6 +6627,50 @@ def _valid_document_type_codes(db: Session) -> set[str]:
     return {str(code) for code in rows if str(code or "").strip()}
 
 
+def _default_commit_mandant_id(db: Session) -> UUID | None:
+    return db.execute(
+        select(Mandant.id).where(
+            Mandant.deleted_at.is_(None),
+            Mandant.company_name_normalized == "askb_anlagenservice",
+        ).limit(1)
+    ).scalar_one_or_none()
+
+
+def _resolve_commit_mandant_id(
+    db: Session,
+    *,
+    item: MailStageItem,
+    suggestion: dict[str, Any],
+    attachments: list[MailStageAttachment],
+) -> UUID | None:
+    raw = str(suggestion.get("mandant_id") or "").strip()
+    if raw and re.fullmatch(r"[0-9a-fA-F-]{36}", raw):
+        return UUID(raw)
+    if item.entity_kind == "mandant":
+        prematch_id = str(item.prematch_entity_id or "").strip()
+        if prematch_id and re.fullmatch(r"[0-9a-fA-F-]{36}", prematch_id):
+            return UUID(prematch_id)
+    message_text = _build_message_text(item, attachments) or ""
+    matched_mandant, _meta = _find_best_mandant_recipient_match(
+        item=item,
+        text_for_parsing=message_text,
+        prefill=suggestion,
+    )
+    if matched_mandant is not None:
+        return matched_mandant.id
+    return _default_commit_mandant_id(db)
+
+
+def _lookup_documents_email_id(db: Session, *, mailbox: str, message_id: str) -> UUID | None:
+    return db.execute(
+        select(DocumentsEmail.id).where(
+            DocumentsEmail.mailbox == mailbox,
+            DocumentsEmail.message_id_o365 == message_id,
+            DocumentsEmail.deleted_at.is_(None),
+        )
+    ).scalar_one_or_none()
+
+
 def _sync_invoice_documents_from_stage_item(
     db: Session,
     *,
@@ -5968,6 +6691,8 @@ def _sync_invoice_documents_from_stage_item(
     if storage_table != "documents_invoices":
         return duplicate_skips
     suggestion = _build_takeover_suggestion(db, item, attachments)
+    mandant_id = _resolve_commit_mandant_id(db, item=item, suggestion=suggestion, attachments=attachments)
+    source_email_id = _lookup_documents_email_id(db, mailbox=item.mailbox, message_id=item.message_id)
     sender_type = (
         "lieferant"
         if item.entity_kind == "lieferant"
@@ -5990,11 +6715,15 @@ def _sync_invoice_documents_from_stage_item(
             "content_hash": att.file_hash,
             "sender_type": sender_type,
             "sender_reference_id": sender_reference_id,
-            "mandant_id": suggestion.get("mandant_id") or (
-                item.prematch_entity_id
-                if item.entity_kind == "mandant" and sender_reference_id
-                else None
+            "mandant_id": str(mandant_id) if mandant_id else (
+                suggestion.get("mandant_id") or (
+                    item.prematch_entity_id
+                    if item.entity_kind == "mandant" and sender_reference_id
+                    else None
+                )
             ),
+            "mailbox": item.mailbox,
+            "message_id_o365": item.message_id,
             "invoice_type": "incoming",
             "paid_status": "open",
             "classification_status": "not_finalized",
@@ -6045,16 +6774,14 @@ def _sync_invoice_documents_from_stage_item(
             content_hash=default_payload.get("content_hash"),
         )
         if existing_duplicate is not None:
-            duplicate_skips.append(
-                {
-                    "existing_invoice_id": str(existing_duplicate.id),
-                    "invoice_nr": existing_duplicate.invoice_nr,
-                    "message": (
-                        f"Rechnung {existing_duplicate.invoice_nr or '—'} bereits in Rechnungsliste "
-                        f"(ID {existing_duplicate.id}) — kein zweiter Eintrag"
-                    ),
-                }
+            document_invoices.enrich_invoice_from_commit_payload(
+                db,
+                row=existing_duplicate,
+                payload=default_payload,
+                source_stage_item_id=item.id,
+                source_email_id=source_email_id,
             )
+            _mark_invoice_sharepoint_pending(existing_duplicate)
             continue
         target_path = _incoming_invoice_document_path(item, att, suggestion=suggestion)
         shutil.copy2(source_path, target_path)
@@ -6064,7 +6791,9 @@ def _sync_invoice_documents_from_stage_item(
             db,
             payload=default_payload,
             source_stage_item_id=item.id,
+            source_email_id=source_email_id,
         )
+        _mark_invoice_sharepoint_pending(invoice_row)
         _ = invoice_row
     return duplicate_skips
 
@@ -6364,6 +7093,12 @@ def repair_stage_items_missing_attachments(
                 db,
                 client=client,
                 item=item,
+                attachment_meta=meta_rows,
+            )
+            _apply_graph_attachment_truth_on_item(
+                db,
+                item,
+                graph_has_attachments=bool(meta_rows),
                 attachment_meta=meta_rows,
             )
             failed_attachment_downloads += int(stats["failed"])
@@ -7036,6 +7771,7 @@ def _commit_stage_item_strict(
     duplicate_skips = _sync_invoice_documents_from_stage_item(db, item=item, attachments=attachments)
     _sync_non_invoice_documents_from_stage_item(db, item=item, attachments=attachments)
     process_pending_sharepoint_invoice_copies(db, limit=10)
+    _cleanup_mail_to_classify_on_commit(db, mailbox=item.mailbox, message_id=item.message_id)
     stage_paths = _collect_stage_attachment_paths(db, item_id=item.id)
     _hard_delete_stage_runtime_data(db, item_id=item.id)
     _cleanup_stage_files(stage_paths)
@@ -7288,6 +8024,64 @@ def list_mailbox_folders(
     return db.execute(stmt).scalars().all()
 
 
+def _documents_email_attachment_count(db: Session, *, email_id: UUID) -> int:
+    return int(
+        db.execute(
+            select(func.count(DocumentsEmailAttachment.id)).where(
+                DocumentsEmailAttachment.email_id == email_id,
+                DocumentsEmailAttachment.deleted_at.is_(None),
+            )
+        ).scalar_one()
+        or 0
+    )
+
+
+def _mailbox_message_has_attachments(db: Session, email: DocumentsEmail) -> bool:
+    attachment_count = _documents_email_attachment_count(db, email_id=email.id)
+    return bool(attachment_count > 0 or email.has_attachments)
+
+
+def _mailbox_messages_with_attachment_classification(
+    db: Session,
+    *,
+    code: str,
+) -> Any:
+    normalized = _effective_doc_type_code(code)
+    aliases = _classification_aliases(normalized)
+    doc_type_ids = db.execute(
+        select(DocumentType.id).where(
+            DocumentType.code.in_(aliases),
+            DocumentType.deleted_at.is_(None),
+        )
+    ).scalars().all()
+    if not doc_type_ids:
+        return select(DocumentsEmail.id).where(False)
+    via_document = (
+        select(DocumentsEmailAttachment.email_id)
+        .join(Document, Document.id == DocumentsEmailAttachment.document_id)
+        .where(
+            DocumentsEmailAttachment.deleted_at.is_(None),
+            Document.deleted_at.is_(None),
+            Document.document_type_id.in_(doc_type_ids),
+        )
+    )
+    via_invoice_hash = (
+        select(DocumentsEmailAttachment.email_id)
+        .join(
+            DocumentInvoice,
+            DocumentInvoice.content_hash == DocumentsEmailAttachment.file_hash,
+        )
+        .join(Document, Document.id == DocumentInvoice.document_id)
+        .where(
+            DocumentsEmailAttachment.deleted_at.is_(None),
+            DocumentInvoice.deleted_at.is_(None),
+            Document.deleted_at.is_(None),
+            Document.document_type_id.in_(doc_type_ids),
+        )
+    )
+    return via_document.union(via_invoice_hash)
+
+
 def list_mailbox_messages(
     db: Session,
     *,
@@ -7295,9 +8089,12 @@ def list_mailbox_messages(
     folder_id: str | None = None,
     q: str | None = None,
     classification_type: str | None = None,
+    mail_type_code: str | None = None,
+    attachment_classification_code: str | None = None,
     entity_kind: str | None = None,
     date_from: datetime | None = None,
     date_to: datetime | None = None,
+    has_attachments: bool | None = None,
     limit: int = 200,
     offset: int = 0,
 ) -> list[DocumentsEmail]:
@@ -7309,16 +8106,43 @@ def list_mailbox_messages(
         stmt = stmt.where(DocumentsEmail.mailbox == mailbox)
     if folder_id:
         stmt = stmt.where(DocumentsEmail.folder_id_o365 == folder_id)
-    if classification_type:
-        normalized = _effective_doc_type_code(classification_type)
+    effective_classification = classification_type or mail_type_code
+    if effective_classification:
+        normalized = _effective_doc_type_code(effective_classification)
         aliases = _classification_aliases(normalized)
         stmt = stmt.where(DocumentsEmail.classification_type.in_(aliases))
+    if attachment_classification_code:
+        attachment_email_ids = _mailbox_messages_with_attachment_classification(
+            db,
+            code=attachment_classification_code,
+        )
+        stmt = stmt.where(DocumentsEmail.id.in_(attachment_email_ids))
     if entity_kind:
         stmt = stmt.where(DocumentsEmail.entity_kind == entity_kind)
     if date_from:
         stmt = stmt.where(DocumentsEmail.message_date >= date_from)
     if date_to:
         stmt = stmt.where(DocumentsEmail.message_date <= date_to)
+    if has_attachments is True:
+        attachment_exists = (
+            select(DocumentsEmailAttachment.id)
+            .where(
+                DocumentsEmailAttachment.email_id == DocumentsEmail.id,
+                DocumentsEmailAttachment.deleted_at.is_(None),
+            )
+            .exists()
+        )
+        stmt = stmt.where(or_(DocumentsEmail.has_attachments.is_(True), attachment_exists))
+    elif has_attachments is False:
+        attachment_exists = (
+            select(DocumentsEmailAttachment.id)
+            .where(
+                DocumentsEmailAttachment.email_id == DocumentsEmail.id,
+                DocumentsEmailAttachment.deleted_at.is_(None),
+            )
+            .exists()
+        )
+        stmt = stmt.where(DocumentsEmail.has_attachments.is_(False), ~attachment_exists)
     if q and q.strip():
         needle = f"%{q.strip()}%"
         stmt = stmt.where(
@@ -7331,7 +8155,10 @@ def list_mailbox_messages(
         )
     stmt = stmt.order_by(DocumentsEmail.message_date.desc(), DocumentsEmail.created_at.desc())
     stmt = stmt.limit(max(1, min(limit, 1000))).offset(max(0, int(offset)))
-    return db.execute(stmt).scalars().all()
+    rows = db.execute(stmt).scalars().all()
+    for row in rows:
+        row.has_attachments = _mailbox_message_has_attachments(db, row)
+    return rows
 
 
 def list_mailbox_threads(
@@ -7407,6 +8234,317 @@ def get_mailbox_thread_detail(
         msg_stmt.order_by(DocumentsEmail.message_date.asc(), DocumentsEmail.created_at.asc())
     ).scalars().all()
     return thread, messages
+
+
+_MAILBOX_COMPOSE_ROOT = Path(get_settings().documents_storage_root).parent / "mailbox-compose"
+_MAILBOX_COMPOSE_MAX_BYTES = 25 * 1024 * 1024
+
+
+def _normalize_email_list(values: list[str] | None) -> list[str]:
+    out: list[str] = []
+    for raw in values or []:
+        email = str(raw or "").strip()
+        if email and email not in out:
+            out.append(email)
+    return out
+
+
+def get_mailbox_message_detail(
+    db: Session,
+    *,
+    email_id: UUID,
+    mailbox: str | None = None,
+) -> DocumentsEmail:
+    stmt = select(DocumentsEmail).where(
+        DocumentsEmail.id == email_id,
+        DocumentsEmail.deleted_at.is_(None),
+    )
+    if mailbox:
+        stmt = stmt.where(DocumentsEmail.mailbox == mailbox)
+    row = db.execute(stmt).scalar_one_or_none()
+    if row is None:
+        raise ValueError("message_not_found")
+    return row
+
+
+def resolve_mailbox_attachment_target(
+    db: Session,
+    att: DocumentsEmailAttachment,
+    *,
+    email_classification: str | None = None,
+) -> dict[str, Any]:
+    document: Document | None = None
+    invoice: DocumentInvoice | None = None
+    classification_type: str | None = _effective_doc_type_code(email_classification) or None
+    if att.file_hash:
+        invoice = document_invoices.get_invoice_by_content_hash(db, content_hash=att.file_hash)
+    if att.document_id:
+        document = db.get(Document, att.document_id)
+    if document is None and att.file_hash:
+        document = db.execute(
+            select(Document)
+            .where(
+                Document.content_hash == att.file_hash,
+                Document.deleted_at.is_(None),
+            )
+            .order_by(Document.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+    viewer_kind = "invoice" if invoice else "document" if document else "raw"
+    storage_data_table = "documents_invoices" if invoice else "documents" if document else None
+    storage_ref_id = invoice.id if invoice else document.id if document else None
+    return {
+        "viewer_kind": viewer_kind,
+        "storage_data_table": storage_data_table,
+        "storage_ref_id": storage_ref_id,
+        "document_id": document.id if document else att.document_id,
+        "classification_type": classification_type,
+        "invoice_row": invoice,
+        "document_row": document,
+    }
+
+
+def enrich_mailbox_attachment_read(
+    db: Session,
+    att: DocumentsEmailAttachment,
+    *,
+    email_classification: str | None = None,
+) -> dict[str, Any]:
+    target = resolve_mailbox_attachment_target(
+        db,
+        att,
+        email_classification=email_classification,
+    )
+    return {
+        "id": att.id,
+        "attachment_name": att.attachment_name,
+        "mime_type": att.mime_type,
+        "size_bytes": att.size_bytes,
+        "file_hash": att.file_hash,
+        "document_id": target.get("document_id"),
+        "storage_data_table": target.get("storage_data_table"),
+        "storage_ref_id": target.get("storage_ref_id"),
+        "classification_type": target.get("classification_type"),
+        "viewer_kind": target.get("viewer_kind"),
+    }
+
+
+def build_mailbox_message_detail_response(
+    db: Session,
+    *,
+    email_id: UUID,
+    mailbox: str | None = None,
+) -> dict[str, Any]:
+    email = get_mailbox_message_detail(db, email_id=email_id, mailbox=mailbox)
+    attachments = db.execute(
+        select(DocumentsEmailAttachment)
+        .where(
+            DocumentsEmailAttachment.email_id == email.id,
+            DocumentsEmailAttachment.deleted_at.is_(None),
+        )
+        .order_by(DocumentsEmailAttachment.created_at.asc())
+    ).scalars().all()
+    matches = db.execute(
+        select(DocumentsEmailMatch)
+        .where(
+            DocumentsEmailMatch.email_id == email.id,
+            DocumentsEmailMatch.deleted_at.is_(None),
+        )
+        .order_by(DocumentsEmailMatch.is_primary.desc(), DocumentsEmailMatch.created_at.asc())
+    ).scalars().all()
+    recipients = db.execute(
+        select(DocumentsEmailRecipient)
+        .where(
+            DocumentsEmailRecipient.email_id == email.id,
+            DocumentsEmailRecipient.deleted_at.is_(None),
+        )
+        .order_by(DocumentsEmailRecipient.recipient_type.asc())
+    ).scalars().all()
+    return {
+        "id": email.id,
+        "mailbox": email.mailbox,
+        "message_id_o365": email.message_id_o365,
+        "internet_message_id": email.internet_message_id,
+        "conversation_id": email.conversation_id,
+        "thread_key": email.thread_key,
+        "folder_id_o365": email.folder_id_o365,
+        "folder_path": email.folder_path,
+        "direction": email.direction,
+        "sender_email": email.sender_email,
+        "sender_name": email.sender_name,
+        "subject": email.subject,
+        "message_date": email.message_date,
+        "has_attachments": bool(email.has_attachments),
+        "classification_type": email.classification_type,
+        "entity_kind": email.entity_kind,
+        "matching_score": email.matching_score,
+        "processing_state": email.processing_state,
+        "body_text": email.body_text,
+        "received_at": email.received_at,
+        "sent_at": email.sent_at,
+        "attachments": [
+            enrich_mailbox_attachment_read(db, att, email_classification=email.classification_type)
+            for att in attachments
+        ],
+        "matches": [
+            {
+                "id": match.id,
+                "entity_type": match.entity_type,
+                "entity_id": match.entity_id,
+                "confidence": match.confidence,
+                "reason": match.reason,
+                "is_primary": bool(match.is_primary),
+            }
+            for match in matches
+        ],
+        "recipients": [
+            {
+                "id": recipient.id,
+                "recipient_type": recipient.recipient_type,
+                "recipient_email": recipient.recipient_email,
+                "recipient_name": recipient.recipient_name,
+            }
+            for recipient in recipients
+        ],
+    }
+
+
+def resolve_mailbox_attachment_file(
+    db: Session,
+    *,
+    email_id: UUID,
+    attachment_id: UUID,
+) -> tuple[str, str, str | None]:
+    from app.services.document_file_resolver import resolve_mailbox_attachment_file as _resolve_att
+
+    email = get_mailbox_message_detail(db, email_id=email_id)
+    att = db.get(DocumentsEmailAttachment, attachment_id)
+    if att is None or att.deleted_at is not None or att.email_id != email.id:
+        raise ValueError("attachment_not_found")
+    target = resolve_mailbox_attachment_target(
+        db,
+        att,
+        email_classification=email.classification_type,
+    )
+    resolved = _resolve_att(
+        db,
+        att,
+        viewer_kind=str(target.get("viewer_kind") or "raw"),
+        storage_ref_id=target.get("storage_ref_id"),
+        document_id=target.get("document_id"),
+        invoice_row=target.get("invoice_row"),
+        document_row=target.get("document_row"),
+    )
+    if not resolved.path or not resolved.exists:
+        raise ValueError("attachment_file_missing")
+    return str(resolved.path), resolved.display_filename, resolved.mime_type
+
+
+def store_mailbox_compose_upload(
+    *,
+    filename: str,
+    payload: bytes,
+    mime_type: str | None = None,
+) -> dict[str, Any]:
+    if len(payload) > _MAILBOX_COMPOSE_MAX_BYTES:
+        raise ValueError("compose_upload_too_large")
+    upload_id = str(uuid4())
+    safe_name = Path(str(filename or "attachment.bin")).name
+    target_dir = _MAILBOX_COMPOSE_ROOT / upload_id
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target_path = target_dir / safe_name
+    target_path.write_bytes(payload)
+    return {
+        "upload_id": upload_id,
+        "filename": safe_name,
+        "mime_type": mime_type,
+        "size_bytes": len(payload),
+    }
+
+
+def _load_mailbox_compose_attachment(upload_id: str) -> tuple[Path, str, str | None]:
+    upload_dir = _MAILBOX_COMPOSE_ROOT / str(upload_id or "").strip()
+    if not upload_dir.is_dir():
+        raise ValueError("compose_upload_not_found")
+    files = [p for p in upload_dir.iterdir() if p.is_file()]
+    if not files:
+        raise ValueError("compose_upload_not_found")
+    path = files[0]
+    return path, path.name, None
+
+
+def send_mailbox_message(
+    db: Session,
+    *,
+    mailbox: str,
+    to: list[str],
+    cc: list[str] | None = None,
+    bcc: list[str] | None = None,
+    subject: str,
+    body_text: str,
+    document_type_code: str,
+    entity_kind: str | None = None,
+    attachment_upload_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    del db, document_type_code, entity_kind
+    to_addrs = _normalize_email_list(to)
+    if not to_addrs:
+        raise ValueError("send_to_required")
+    attachments: list[dict[str, Any]] = []
+    for upload_id in attachment_upload_ids or []:
+        path, name, _mime = _load_mailbox_compose_attachment(upload_id)
+        attachments.append(
+            {
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": name,
+                "contentBytes": path.read_bytes(),
+            }
+        )
+    message: dict[str, Any] = {
+        "subject": subject,
+        "body": {"contentType": "Text", "content": body_text or ""},
+        "toRecipients": [{"emailAddress": {"address": addr}} for addr in to_addrs],
+    }
+    cc_addrs = _normalize_email_list(cc)
+    if cc_addrs:
+        message["ccRecipients"] = [{"emailAddress": {"address": addr}} for addr in cc_addrs]
+    bcc_addrs = _normalize_email_list(bcc)
+    if bcc_addrs:
+        message["bccRecipients"] = [{"emailAddress": {"address": addr}} for addr in bcc_addrs]
+    if attachments:
+        message["attachments"] = attachments
+    GraphMailClient().send_mail(mailbox, message=message)
+    return {"status": "sent", "email_id": None, "message": None}
+
+
+def reply_mailbox_message(
+    db: Session,
+    *,
+    email_id: UUID,
+    mailbox: str,
+    body_text: str,
+    document_type_code: str | None = None,
+    attachment_upload_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    del document_type_code
+    email = get_mailbox_message_detail(db, email_id=email_id, mailbox=mailbox)
+    attachments: list[dict[str, Any]] = []
+    for upload_id in attachment_upload_ids or []:
+        path, name, _mime = _load_mailbox_compose_attachment(upload_id)
+        attachments.append(
+            {
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": name,
+                "contentBytes": path.read_bytes(),
+            }
+        )
+    GraphMailClient().reply_to_message(
+        mailbox,
+        email.message_id_o365,
+        comment=body_text or "",
+        attachments=attachments or None,
+    )
+    return {"status": "sent", "email_id": email.id, "message": None}
 
 
 def upsert_invoice_for_stage_attachment(

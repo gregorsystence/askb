@@ -260,8 +260,17 @@ class EmailStageLiveReadTestResponse(BaseModel):
 
 class EmailStageRunStartRequest(BaseModel):
     top: int = Field(default=50, ge=1, le=200)
-    mode: str = Field(default="full", max_length=24)
+    mode: str = Field(default="queue", max_length=24)
     reset_stage: bool = False
+
+
+class EmailStageQueueStatsResponse(BaseModel):
+    mailbox: str
+    pending: int = 0
+    staging: int = 0
+    staged: int = 0
+    error: int = 0
+    total: int = 0
 
 
 class EmailStageReconciliationResponse(BaseModel):
@@ -632,3 +641,85 @@ class MailboxThreadListResponse(BaseModel):
 class MailboxThreadDetailResponse(BaseModel):
     thread: MailboxThreadRead
     messages: list[MailboxMessageRead]
+
+
+class MailboxAttachmentRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    attachment_name: str
+    mime_type: str | None = None
+    size_bytes: int | None = None
+    file_hash: str
+    document_id: UUID | None = None
+    storage_data_table: str | None = None
+    storage_ref_id: UUID | None = None
+    classification_type: str | None = None
+    viewer_kind: str | None = None
+
+
+class MailboxMatchRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    entity_type: str
+    entity_id: str | None = None
+    confidence: float | None = None
+    reason: str | None = None
+    is_primary: bool
+
+
+class MailboxRecipientRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    recipient_type: str
+    recipient_email: str
+    recipient_name: str | None = None
+
+
+class MailboxMessageDetailRead(MailboxMessageRead):
+    folder_path: str | None = None
+    direction: str | None = None
+    body_text: str | None = None
+    received_at: datetime | None = None
+    sent_at: datetime | None = None
+    attachments: list[MailboxAttachmentRead] = Field(default_factory=list)
+    matches: list[MailboxMatchRead] = Field(default_factory=list)
+    recipients: list[MailboxRecipientRead] = Field(default_factory=list)
+
+
+class MailboxComposeUploadResponse(BaseModel):
+    upload_id: str
+    filename: str
+    mime_type: str | None = None
+    size_bytes: int
+
+
+class MailboxSendRequest(BaseModel):
+    to: list[str] = Field(default_factory=list)
+    cc: list[str] = Field(default_factory=list)
+    bcc: list[str] = Field(default_factory=list)
+    subject: str
+    body_text: str
+    document_type_code: str
+    entity_kind: str | None = None
+    attachment_upload_ids: list[str] = Field(default_factory=list)
+
+
+class MailboxSendResponse(BaseModel):
+    status: str
+    email_id: UUID | None = None
+    message: str | None = None
+
+
+class MailboxReplyRequest(BaseModel):
+    body_text: str
+    document_type_code: str | None = None
+    attachment_upload_ids: list[str] = Field(default_factory=list)
+
+
+class MailboxReplyResponse(BaseModel):
+    status: str
+    email_id: UUID | None = None
+    message: str | None = None

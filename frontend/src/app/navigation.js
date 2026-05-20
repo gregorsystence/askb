@@ -18,8 +18,10 @@ export const NAV_ITEMS = [
     label: 'Dokumente',
     icon: 'documents',
     children: [
-      { to: '/dokumente', label: 'Nachweise SU' },
+      { to: '/dokumente', label: 'Gesamtliste' },
+      { to: '/dokumente/suscheine', label: 'Nachweise SU' },
       { to: '/dokumente/rechnungen', label: 'Rechnungen' },
+      { to: '/dokumente/rechnungen/buchhaltungsbutlerlist', label: 'Buchhaltungsbutler' },
       { to: '/dokumente/klassifizierung', label: 'Klassifizierung' },
     ],
   },

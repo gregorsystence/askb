@@ -9,6 +9,7 @@ This repository uses strict scope control.
 - If a needed fix crosses scope boundaries, stop and ask for explicit approval first.
 - Existing lists and existing built flows are protected from incidental edits outside explicit scope.
 - Minimize cross-feature coupling: prefer local feature logic over broad/shared cross-links.
+- Project plans live only in `.cursor/plans/` inside this repo (see `.cursor/rules/askb-plan-location.mdc`).
 
 ## Mandatory scope declaration
 

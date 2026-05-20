@@ -22,9 +22,13 @@ from app.models.import_batch import ImportItem
 from app.models.user import User
 from app.services import document_import
 from app.services import document_invoices
+from app.services import document_file_resolver as file_resolver
+from app.services.invoice_file_storage import apply_path_fields_from_file
 from app.services import email_stage
 from app.services.buchhaltungsbutler import BuchhaltungsButlerError
 from app.services.document_rename_sync import apply_sync, preview_candidates
+from app.services.document_scheine_paths import audit_scheine_paths, classify_document_file_status
+from app.services import documents_overview
 
 
 settings = get_settings()
@@ -161,6 +165,51 @@ def list_documents(
     ]
 
 
+def _serialize_document_list_item(
+    db: Session,
+    r: Document,
+    *,
+    import_items: dict[Any, ImportItem] | None = None,
+    include_file_status: bool = False,
+) -> dict[str, Any]:
+    payload = {
+        "id": str(r.id),
+        "document_type_id": str(r.document_type_id),
+        "original_filename": r.original_filename,
+        "new_filename": r.new_filename,
+        "mime_type": r.mime_type,
+        "size_bytes": r.size_bytes,
+        "owner_kind": r.owner_kind,
+        "owner_id": str(r.owner_id) if r.owner_id else None,
+        "valid_from": r.valid_from.isoformat() if r.valid_from else None,
+        "valid_until": r.valid_until.isoformat() if r.valid_until else None,
+        "reference_no": r.reference_no,
+        "content_hash": r.content_hash,
+        "sharepoint_item_id": r.sharepoint_item_id,
+        "sharepoint_copy_status": r.sharepoint_copy_status,
+        "sharepoint_copy_attempts": r.sharepoint_copy_attempts,
+        "sharepoint_copy_last_error": r.sharepoint_copy_last_error,
+        "sharepoint_copy_last_attempt_at": r.sharepoint_copy_last_attempt_at.isoformat() if r.sharepoint_copy_last_attempt_at else None,
+        "sharepoint_copy_next_retry_at": r.sharepoint_copy_next_retry_at.isoformat() if r.sharepoint_copy_next_retry_at else None,
+        "sharepoint_web_url": _sharepoint_url_from_notes(r.notes),
+        "review_status": r.review_status,
+        "status": r.status,
+        "source": r.source,
+        "ocr_text": r.ocr_text,
+        "translation_text_de": r.translation_text_de,
+        "raw_payload": (import_items.get(r.import_item_id).raw_payload if import_items and r.import_item_id and import_items.get(r.import_item_id) else None),
+        "extracted": (import_items.get(r.import_item_id).extracted if import_items and r.import_item_id and import_items.get(r.import_item_id) else None),
+        "created_at": r.created_at.isoformat() if r.created_at else None,
+    }
+    if include_file_status:
+        resolved = file_resolver.resolve_document_file(r, db=db)
+        payload["file_exists"] = resolved.exists
+        payload["file_status"] = classify_document_file_status(r, resolved)
+        payload["resolved_file_path"] = str(resolved.path) if resolved.path else None
+        payload["resolved_file_source"] = resolved.source
+    return payload
+
+
 def _sharepoint_url_from_notes(notes_raw: str | None) -> str | None:
     try:
         notes = json.loads(notes_raw or "{}")
@@ -168,6 +217,22 @@ def _sharepoint_url_from_notes(notes_raw: str | None) -> str | None:
         return None
     url = notes.get("sharepoint_web_url")
     return str(url).strip() if url else None
+
+
+def _invoice_sharepoint_meta_from_notes(notes_raw: str | None) -> dict[str, Any]:
+    try:
+        notes = json.loads(notes_raw or "{}")
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(notes, dict):
+        return {}
+    return {
+        "sharepoint_copy_status": notes.get("sharepoint_copy_status"),
+        "sharepoint_copy_attempts": notes.get("sharepoint_copy_attempts"),
+        "sharepoint_copy_last_error": notes.get("sharepoint_copy_last_error"),
+        "sharepoint_item_id": notes.get("sharepoint_item_id"),
+        "sharepoint_web_url": notes.get("sharepoint_web_url"),
+    }
 
 
 @router.get("/document-types", summary="List document types")
@@ -191,22 +256,38 @@ def list_document_types(
     ]
 
 
-def _serialize_document_invoice(row: DocumentInvoice, *, document_row: Document | None = None) -> dict[str, Any]:
+def _serialize_document_invoice(
+    db: Session,
+    row: DocumentInvoice,
+    *,
+    document_row: Document | None = None,
+) -> dict[str, Any]:
+    resolved = file_resolver.resolve_invoice_file(db, row, document=document_row)
+    file_status = file_resolver.classify_invoice_file_status(row, resolved)
     doc_name = row.original_filename or (document_row.original_filename if document_row else None)
     stored_name = row.new_filename or (document_row.new_filename if document_row else None)
-    doc_path = row.file_path or (document_row.file_path if document_row else None)
+    invoice_sp = _invoice_sharepoint_meta_from_notes(row.notes)
+    sp_status = document_row.sharepoint_copy_status if document_row else invoice_sp.get("sharepoint_copy_status")
+    sp_attempts = int(document_row.sharepoint_copy_attempts or 0) if document_row else int(invoice_sp.get("sharepoint_copy_attempts") or 0)
+    sp_last_error = document_row.sharepoint_copy_last_error if document_row else invoice_sp.get("sharepoint_copy_last_error")
+    sp_web_url = _sharepoint_url_from_notes(document_row.notes if document_row else row.notes)
     return {
         "id": str(row.id),
         "document_id": str(row.document_id) if row.document_id else None,
-        "document_file_name": doc_name,
-        "document_stored_name": stored_name,
-        "document_file_path": doc_path,
+        "document_file_name": doc_name or resolved.display_filename,
+        "document_stored_name": stored_name or resolved.display_filename,
+        "document_file_path": row.file_path,
+        "resolved_file_path": str(resolved.path) if resolved.path else None,
+        "file_exists": resolved.exists,
+        "file_status": file_status,
+        "display_filename": resolved.display_filename,
         "storage_data_table": row.storage_data_table,
         "content_hash": row.content_hash,
-        "invoice_file_source": "documents_invoices" if row.file_path else "documents",
-        "document_sharepoint_copy_status": document_row.sharepoint_copy_status if document_row else None,
-        "document_sharepoint_copy_attempts": int(document_row.sharepoint_copy_attempts or 0) if document_row else 0,
-        "document_sharepoint_copy_last_error": document_row.sharepoint_copy_last_error if document_row else None,
+        "invoice_file_source": resolved.source if resolved.exists or resolved.path else None,
+        "document_sharepoint_copy_status": sp_status,
+        "document_sharepoint_copy_attempts": sp_attempts,
+        "document_sharepoint_copy_last_error": sp_last_error,
+        "document_sharepoint_web_url": sp_web_url,
         "sender_type": row.sender_type,
         "sender_reference_id": row.sender_reference_id,
         "mandant_id": str(row.mandant_id) if row.mandant_id else None,
@@ -252,6 +333,9 @@ def _serialize_document_invoice(row: DocumentInvoice, *, document_row: Document 
         "recipient_plz": row.recipient_plz,
         "recipient_country": row.recipient_country,
         "source_stage_item_id": str(row.source_stage_item_id) if row.source_stage_item_id else None,
+        "source_email_id": str(row.source_email_id) if row.source_email_id else None,
+        "mailbox": row.mailbox,
+        "message_id_o365": row.message_id_o365,
         "notes": row.notes,
     }
 
@@ -299,7 +383,7 @@ def list_document_invoices(
     if doc_ids:
         docs = db.execute(select(Document).where(Document.id.in_(doc_ids), Document.deleted_at.is_(None))).scalars().all()
         docs_by_id = {doc.id: doc for doc in docs}
-    return [_serialize_document_invoice(row, document_row=docs_by_id.get(row.document_id)) for row in rows]
+    return [_serialize_document_invoice(db, row, document_row=docs_by_id.get(row.document_id)) for row in rows]
 
 
 @router.get("/{document_id}/invoice", summary="Get invoice domain row by document")
@@ -312,7 +396,7 @@ def get_document_invoice(
     if row is None:
         raise HTTPException(status_code=404, detail="Invoice metadata not found")
     doc = db.get(Document, document_id)
-    return _serialize_document_invoice(row, document_row=doc)
+    return _serialize_document_invoice(db, row, document_row=doc)
 
 
 @router.get("/invoices/{invoice_id}/file", summary="Get invoice file")
@@ -329,29 +413,33 @@ def get_invoice_file(
     ).scalar_one_or_none()
     if row is None:
         raise HTTPException(status_code=404, detail="Invoice metadata not found")
-    candidate = Path(str(row.file_path or ""))
-    if candidate.exists():
-        return FileResponse(path=str(candidate), filename=row.original_filename or candidate.name)
-    if row.document_id:
-        doc = db.get(Document, row.document_id)
-        if doc and doc.deleted_at is None:
-            doc_path = Path(str(doc.file_path or ""))
-            if doc_path.exists():
-                return FileResponse(path=str(doc_path), filename=doc.original_filename or doc_path.name)
-    raise HTTPException(status_code=404, detail="Invoice file missing on server")
+    doc = db.get(Document, row.document_id) if row.document_id else None
+    resolved = file_resolver.resolve_invoice_file(db, row, document=doc)
+    if resolved.exists and resolved.path and not str(row.file_path or "").strip():
+        apply_path_fields_from_file(row, resolved.path, document=doc)
+        db.commit()
+    return file_resolver.build_file_response(resolved, not_found_detail="Invoice file missing on server")
 
 
 @router.delete("/invoices/{invoice_id}", summary="Soft-delete invoice row")
 def delete_invoice_by_id_route(
     invoice_id: UUID,
+    mode: str = Query(default="db_only", pattern="^(db_only|full)$"),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> dict[str, Any]:
     try:
-        row = document_invoices.soft_delete_invoice_by_id(db, invoice_id=invoice_id)
+        row, meta = document_invoices.soft_delete_invoice_by_id(db, invoice_id=invoice_id, mode=mode)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    return {"ok": True, "id": str(row.id), "deleted_at": row.deleted_at.isoformat() if row.deleted_at else None}
+        detail = str(exc)
+        status_code = 400 if detail == "Unsupported delete mode" else 404
+        raise HTTPException(status_code=status_code, detail=detail) from exc
+    return {
+        "ok": True,
+        "id": str(row.id),
+        "deleted_at": row.deleted_at.isoformat() if row.deleted_at else None,
+        **meta,
+    }
 
 
 @router.put("/invoices/{invoice_id}", summary="Update invoice metadata by invoice id")
@@ -387,7 +475,7 @@ def upsert_invoice_by_id_route(
             raise HTTPException(status_code=400, detail=detail) from exc
         raise HTTPException(status_code=404, detail=detail) from exc
     doc = db.get(Document, row.document_id) if row.document_id else None
-    return _serialize_document_invoice(row, document_row=doc)
+    return _serialize_document_invoice(db, row, document_row=doc)
 
 
 @router.put("/{document_id}/invoice", summary="Create or update invoice metadata by document")
@@ -423,7 +511,7 @@ def upsert_document_invoice(
             raise HTTPException(status_code=400, detail=detail) from exc
         raise HTTPException(status_code=404, detail=detail) from exc
     doc = db.get(Document, document_id)
-    return _serialize_document_invoice(row, document_row=doc)
+    return _serialize_document_invoice(db, row, document_row=doc)
 
 
 @router.post("/{document_id}/invoice/push", summary="Push invoice metadata to Buchhaltungsbutler")
@@ -452,7 +540,7 @@ def push_document_invoice(
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     return {
         "ok": True,
-        "invoice": _serialize_document_invoice(row, document_row=db.get(Document, document_id)),
+        "invoice": _serialize_document_invoice(db, row, document_row=db.get(Document, document_id)),
         "remote_response": remote_response,
     }
 
@@ -471,7 +559,7 @@ def hydrate_document_invoice_missing(
     return {
         "ok": True,
         "meta": meta,
-        "invoice": _serialize_document_invoice(row, document_row=doc),
+        "invoice": _serialize_document_invoice(db, row, document_row=doc),
     }
 
 
@@ -521,6 +609,16 @@ def invoice_sharepoint_copy_status(
         .order_by(Document.updated_at.desc())
         .limit(limit)
     ).scalars().all()
+    invoice_rows = db.execute(
+        select(DocumentInvoice)
+        .where(
+            DocumentInvoice.deleted_at.is_(None),
+            DocumentInvoice.document_id.is_(None),
+            DocumentInvoice.file_path.is_not(None),
+        )
+        .order_by(DocumentInvoice.updated_at.desc())
+        .limit(limit)
+    ).scalars().all()
     status_counts: dict[str, int] = {}
     items: list[dict[str, Any]] = []
     retry_due_count = 0
@@ -535,6 +633,7 @@ def invoice_sharepoint_copy_status(
         items.append(
             {
                 "document_id": str(doc.id),
+                "invoice_id": None,
                 "file_path": doc.file_path,
                 "new_filename": doc.new_filename,
                 "original_filename": doc.original_filename,
@@ -544,6 +643,28 @@ def invoice_sharepoint_copy_status(
                 "last_attempt_at": doc.sharepoint_copy_last_attempt_at.isoformat() if doc.sharepoint_copy_last_attempt_at else None,
                 "next_retry_at": doc.sharepoint_copy_next_retry_at.isoformat() if doc.sharepoint_copy_next_retry_at else None,
                 "sharepoint_item_id": doc.sharepoint_item_id,
+            }
+        )
+    for invoice in invoice_rows:
+        meta = _invoice_sharepoint_meta_from_notes(invoice.notes)
+        status = str(meta.get("sharepoint_copy_status") or "pending")
+        status_counts[status] = int(status_counts.get(status) or 0) + 1
+        if status in {"pending", "failed"}:
+            queue_count += 1
+            retry_due_count += 1
+        items.append(
+            {
+                "document_id": None,
+                "invoice_id": str(invoice.id),
+                "file_path": invoice.file_path,
+                "new_filename": invoice.new_filename,
+                "original_filename": invoice.original_filename,
+                "status": status,
+                "attempts": int(meta.get("sharepoint_copy_attempts") or 0),
+                "last_error": meta.get("sharepoint_copy_last_error"),
+                "last_attempt_at": None,
+                "next_retry_at": None,
+                "sharepoint_item_id": meta.get("sharepoint_item_id"),
             }
         )
     return {
@@ -597,6 +718,99 @@ def dashboard_expiring_certificates(
     )
 
 
+@router.get("/suscheine", summary="List SU Scheine (storage_data_table=documents)")
+def list_suscheine(
+    owner_kind: str | None = None,
+    contractor_id: UUID | None = None,
+    document_type_id: UUID | None = None,
+    q: str | None = None,
+    limit: int = Query(default=1000, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    stmt = (
+        select(Document)
+        .join(DocumentType, DocumentType.id == Document.document_type_id)
+        .where(Document.deleted_at.is_(None), DocumentType.deleted_at.is_(None))
+        .where(
+            (DocumentType.storage_data_table == "documents")
+            | ((DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table == "documents"))
+        )
+        .order_by(Document.created_at.desc())
+        .limit(limit)
+    )
+    if contractor_id:
+        stmt = stmt.where(Document.owner_kind == "contractor", Document.owner_id == contractor_id)
+    if owner_kind and owner_kind != "all":
+        stmt = stmt.where(Document.owner_kind == owner_kind)
+    if document_type_id:
+        stmt = stmt.where(Document.document_type_id == document_type_id)
+    rows = db.execute(stmt).scalars().all()
+    import_item_ids = [r.import_item_id for r in rows if r.import_item_id]
+    import_items: dict[Any, ImportItem] = {}
+    if import_item_ids:
+        import_rows = db.execute(select(ImportItem).where(ImportItem.id.in_(import_item_ids))).scalars().all()
+        import_items = {row.id: row for row in import_rows}
+    query = str(q or "").strip().lower()
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        item = _serialize_document_list_item(db, row, import_items=import_items, include_file_status=True)
+        if query:
+            haystack = " ".join(
+                [
+                    item.get("original_filename"),
+                    item.get("reference_no"),
+                    item.get("ocr_text"),
+                    item.get("translation_text_de"),
+                    item.get("owner_kind"),
+                ]
+            ).lower()
+            if query not in haystack:
+                continue
+        out.append(item)
+    return out
+
+
+@router.get("/suscheine/path-audit", summary="Audit Scheine file paths and SharePoint filenames")
+def suscheine_path_audit(
+    sample_limit: int = Query(default=200, ge=10, le=2000),
+    check_sharepoint: bool = Query(default=False),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    return audit_scheine_paths(db, sample_limit=sample_limit, check_sharepoint=check_sharepoint)
+
+
+@router.get("/overview", summary="Unified document overview across storage tables")
+def list_documents_overview_route(
+    owner_kind: str | None = None,
+    owner_id: str | None = None,
+    document_type_id: UUID | None = None,
+    document_type_code: str | None = None,
+    q: str | None = None,
+    limit: int = Query(default=200, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    parsed_owner_id = None
+    if owner_id:
+        try:
+            parsed_owner_id = UUID(str(owner_id))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="owner_id_must_be_uuid") from exc
+    return documents_overview.list_documents_overview(
+        db,
+        owner_kind=owner_kind,
+        owner_id=parsed_owner_id,
+        document_type_id=document_type_id,
+        document_type_code=document_type_code,
+        q=q,
+        limit=limit,
+        offset=offset,
+    )
+
+
 @router.get("/{document_id}/file", summary="Get document file")
 def get_document_file(
     document_id: UUID,
@@ -606,10 +820,8 @@ def get_document_file(
     row = db.get(Document, document_id)
     if not row or row.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Document not found")
-    file_path = Path(row.file_path)
-    if not file_path.exists():
-        raise HTTPException(status_code=404, detail="Document file missing on server")
-    return FileResponse(path=str(file_path), filename=row.original_filename)
+    resolved = file_resolver.resolve_document_file(row, db=db)
+    return file_resolver.build_file_response(resolved, not_found_detail="Document file missing on server")
 
 
 @router.post("/import-jobs/preflight")

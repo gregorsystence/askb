@@ -150,6 +150,31 @@ class GraphMailClient:
             params={"$top": 1, "$select": "id"},
         )
 
+    def preflight_send(self, mailbox: str) -> None:
+        """Verify Mail.Send permission via lightweight mailbox metadata read."""
+        self._request(
+            "GET",
+            f"/users/{mailbox}",
+            params={"$select": "id,mail,userPrincipalName"},
+        )
+
+    def send_mail(self, mailbox: str, *, message: dict[str, Any]) -> None:
+        payload = {"message": message, "saveToSentItems": True}
+        self._request("POST", f"/users/{mailbox}/sendMail", json=payload)
+
+    def reply_to_message(
+        self,
+        mailbox: str,
+        message_id: str,
+        *,
+        comment: str,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> None:
+        body: dict[str, Any] = {"comment": comment or ""}
+        if attachments:
+            body["message"] = {"attachments": attachments}
+        self._request("POST", f"/users/{mailbox}/messages/{message_id}/reply", json=body)
+
     @staticmethod
     def _to_folder(raw: dict[str, Any]) -> GraphMailFolder:
         return GraphMailFolder(
@@ -224,6 +249,18 @@ class GraphMailClient:
             messages=[self._to_message(r) for r in rows if isinstance(r, dict)],
             next_link=payload.get("@odata.nextLink"),
         )
+
+    def get_message(self, mailbox: str, message_id: str) -> GraphMessage:
+        payload = self._request(
+            "GET",
+            f"/users/{mailbox}/messages/{message_id}",
+            params={
+                "$select": "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,bodyPreview,hasAttachments,parentFolderId",
+            },
+        )
+        if not isinstance(payload, dict) or not payload.get("id"):
+            raise GraphMailError(f"Graph message not found: {message_id}")
+        return self._to_message(payload)
 
     def list_messages_with_attachments(
         self,

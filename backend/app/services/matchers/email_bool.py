@@ -17,12 +17,20 @@ from app.models.mail_stage import MailStageItem
 from app.models.mandant import Mandant
 from app.models.mandant_contact import MandantContact
 from app.models.supplier import Supplier
+from app.models.supplier_contact import SupplierContact
 from app.services.matchers.types import MailContext, MailDecision
 from app.services.text_extraction import detect_document_type_with_llm
 
 INVOICE_CLASSIFICATIONS = {
     "subcontractor_invoice",
     "supplier_invoice",
+}
+
+ENTITY_KIND_TO_EMAIL_DOC_TYPE = {
+    "subunternehmer": "emailcontractors",
+    "lieferant": "emailsuppliers",
+    "kunde": "emailcustomers",
+    "mandant": "emailcustomers",
 }
 
 CLASSIFICATION_TO_DOC_TYPE = {
@@ -228,8 +236,10 @@ def resolve_identity_candidates(
     customer_contact_rows = db.execute(select(CustomerContact).where(CustomerContact.deleted_at.is_(None))).scalars().all()
     mandant_rows = db.execute(select(Mandant).where(Mandant.deleted_at.is_(None))).scalars().all()
     mandant_contact_rows = db.execute(select(MandantContact).where(MandantContact.deleted_at.is_(None))).scalars().all()
+    supplier_contact_rows = db.execute(select(SupplierContact).where(SupplierContact.deleted_at.is_(None))).scalars().all()
     customer_by_id = {str(c.id): c for c in customer_rows if c.id is not None}
     mandant_by_id = {str(m.id): m for m in mandant_rows if m.id is not None}
+    supplier_by_id = {str(s.id): s for s in supplier_rows if s.id is not None}
 
     records: list[dict[str, Any]] = []
     for c in contractor_rows:
@@ -258,6 +268,23 @@ def resolve_identity_candidates(
                 "reason_token": "identity_token_lieferant",
                 "token_base_score": 0.6,
                 "sort_rank": 20,
+            }
+        )
+    for sc in supplier_contact_rows:
+        if not sc.supplier_id:
+            continue
+        parent = supplier_by_id.get(str(sc.supplier_id))
+        records.append(
+            {
+                "kind": "lieferant",
+                "entity_id": str(sc.supplier_id),
+                "label": str(parent.name).strip() if parent and parent.name else f"{sc.last_name}, {sc.first_name or ''}".strip(", "),
+                "keys": [sc.first_name, sc.last_name, sc.email, sc.position],
+                "exact_emails": [sc.email],
+                "reason_exact": "identity_exact_email_lieferant_kontakt",
+                "reason_token": "identity_token_lieferant_kontakt",
+                "token_base_score": 0.56,
+                "sort_rank": 25,
             }
         )
     for c in customer_rows:
@@ -647,6 +674,124 @@ def document_type_codes_for_classification(db: Session) -> list[str]:
     return out
 
 
+def document_type_codes_for_email_storage(db: Session) -> list[str]:
+    rows = db.execute(
+        select(DocumentType.code, DocumentType.storage_data_table, DocumentType.storage_target_table)
+        .where(DocumentType.deleted_at.is_(None))
+        .order_by(DocumentType.created_at.desc())
+    ).all()
+    out: list[str] = []
+    for code, storage_data_table, storage_target_table in rows:
+        storage = str(storage_data_table or storage_target_table or "").strip().lower()
+        if storage != "documents_email":
+            continue
+        normalized = effective_doc_type_code(str(code or "").strip())
+        if normalized and normalized not in out:
+            out.append(normalized)
+    return out
+
+
+def looks_out_of_office(
+    *,
+    subject: str | None,
+    body_preview: str | None,
+    sender_name: str | None = None,
+) -> bool:
+    blob = " ".join([subject or "", body_preview or "", sender_name or ""]).lower()
+    if not blob.strip():
+        return False
+    tokens = (
+        "abwesenheitsnotiz",
+        "out of office",
+        "automatic reply",
+        "automatische antwort",
+        "auto reply",
+        "autoreply",
+        "abwesend",
+        "nicht im büro",
+        "nicht im buero",
+        "away from the office",
+        "currently away",
+        "delivery status notification",
+        "undeliverable",
+        "mail delivery subsystem",
+        "nicht erreichbar",
+    )
+    return any(token in blob for token in tokens)
+
+
+def looks_email_newsletter(*, subject: str | None, body_preview: str | None) -> bool:
+    blob = " ".join([subject or "", body_preview or ""]).lower()
+    if not blob.strip():
+        return False
+    tokens = (
+        "newsletter",
+        "unsubscribe",
+        "abmelden",
+        "mailing list",
+        "no-reply@",
+        "noreply@",
+        "marketing@",
+        "email preferences",
+    )
+    return any(token in blob for token in tokens)
+
+
+def resolve_no_attachment_classification(
+    db: Session,
+    *,
+    subject: str | None,
+    sender_email: str | None,
+    sender_name: str | None,
+    body_preview: str | None,
+    locked_entity_kind: str | None = None,
+) -> tuple[str, str]:
+    """Classify attachment-less mails using only document_types routed to documents_email."""
+    allowed_codes = document_type_codes_for_email_storage(db)
+
+    if looks_out_of_office(subject=subject, body_preview=body_preview, sender_name=sender_name):
+        if "abwesenheitsnotiz" in allowed_codes:
+            return "abwesenheitsnotiz", "no_attachment_ooo_heuristic"
+
+    mapped = ENTITY_KIND_TO_EMAIL_DOC_TYPE.get(str(locked_entity_kind or "").strip())
+    if mapped and mapped in allowed_codes:
+        return mapped, f"no_attachment_identity:{locked_entity_kind}"
+
+    if looks_email_newsletter(subject=subject, body_preview=body_preview):
+        if "emailnewsletter" in allowed_codes:
+            return "emailnewsletter", "no_attachment_newsletter_heuristic"
+
+    llm_text = "\n".join(
+        [
+            f"subject: {subject or ''}",
+            f"sender_email: {sender_email or ''}",
+            f"sender_name: {sender_name or ''}",
+            f"body: {body_preview or ''}",
+        ]
+    ).strip()
+    type_detect = detect_document_type_with_llm(
+        text=llm_text[:14000],
+        filename=None,
+        sender_email=sender_email,
+        sender_name=sender_name,
+        subject_hint=subject,
+        body_hint=body_preview,
+        allowed_codes=allowed_codes or ["abwesenheitsnotiz", "emailnewsletter", "emailcustomers"],
+    )
+    llm_code = effective_doc_type_code(type_detect.get("document_type_code"))
+    llm_conf = float(type_detect.get("confidence") or 0.0)
+    if llm_code and llm_code in allowed_codes and llm_conf >= 0.35:
+        return llm_code, f"no_attachment_llm:{llm_conf:.2f}"
+
+    if mapped and mapped in allowed_codes:
+        return mapped, f"no_attachment_identity_fallback:{locked_entity_kind}"
+    if "emailcustomers" in allowed_codes:
+        return "emailcustomers", "no_attachment_fallback"
+    if allowed_codes:
+        return allowed_codes[0], "no_attachment_fallback_first_email_type"
+    return "abwesenheitsnotiz", "no_attachment_fallback_default"
+
+
 def resolve_message_classification(
     db: Session,
     *,
@@ -657,6 +802,16 @@ def resolve_message_classification(
     attachment_names: list[str],
     locked_entity_kind: str | None = None,
 ) -> tuple[str, str]:
+    if not attachment_names:
+        return resolve_no_attachment_classification(
+            db,
+            subject=subject,
+            sender_email=sender_email,
+            sender_name=sender_name,
+            body_preview=body_preview,
+            locked_entity_kind=locked_entity_kind,
+        )
+
     term_code, term_hits = _match_document_type_terms(
         subject=subject,
         body_preview=body_preview,

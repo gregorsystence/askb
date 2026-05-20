@@ -37,11 +37,14 @@ from app.services.ingestion_sources import (
     IngestionFolder,
     get_ingestion_source,
 )
+from app.services.classification_read_pdf import read_pdf_for_classification
+from app.services.doc_type_registry import is_subscheine_code, normalize_doc_type_code, resolve_storage_data_table
+from app.services.matchers.route import evaluate_for_doctype
+from app.services.matchers.types import InputContext
 from app.services.text_extraction import (
     extract_metadata,
     extract_text_from_pdf_bytes,
     translate_to_german,
-    vision_ocr_and_extract,
 )
 
 
@@ -704,33 +707,65 @@ def _process_single_file(
             state,
             contractor_name=contractor_name,
             file_name=file_name,
-            stage="vision_ocr",
-            message="Running GPT-Vision OCR + translation + metadata",
+            stage="pdf_read",
+            message="Reading PDF text layer (vision only when empty)",
             temp_path=str(temp_target),
         )
-        vision = vision_ocr_and_extract(
+        pdf_read = read_pdf_for_classification(
             pdf_bytes=temp_target.read_bytes(),
             filename=file_name,
             contractor_hint=contractor_name,
         )
-        if vision.used_fallback:
+        if pdf_read.vision_used and pdf_read.vision_used_fallback:
             _append_stage_event(
                 state,
                 contractor_name=contractor_name,
                 stage="vision_failed_using_text_fallback",
-                message=vision.error or "Vision OCR failed, used pypdf text extraction",
+                message=pdf_read.vision_error or "Vision OCR failed, used pypdf text extraction",
                 file_name=file_name,
                 is_error=False,
             )
-        extracted = vision.metadata or extract_metadata(
-            text=vision.ocr_text_polish,
-            filename=file_name,
-            contractor_hint=contractor_name,
-        )
-        text = vision.ocr_text_polish
-        translation = vision.translation_de or None
-        derived_contact_payload = vision.derived_contact or None
-        derived_flags = list(vision.derived_contact_flags or [])
+        if pdf_read.vision_metadata is not None:
+            extracted = pdf_read.vision_metadata
+        else:
+            extracted = extract_metadata(
+                text=pdf_read.text_german or pdf_read.text_original,
+                filename=file_name,
+                contractor_hint=contractor_name,
+            )
+        doc_type_code = normalize_doc_type_code(getattr(extracted, "document_type_code", None))
+        if is_subscheine_code(doc_type_code):
+            schein_decision = evaluate_for_doctype(
+                InputContext(
+                    doc_type_code=doc_type_code,
+                    text_original=pdf_read.text_original,
+                    text_german=pdf_read.text_german,
+                    attachment_filename=file_name,
+                )
+            )
+            if schein_decision.accepted_fields.get("cert_type"):
+                extracted.document_type_code = normalize_doc_type_code(
+                    str(schein_decision.accepted_fields["cert_type"])
+                )
+            issue_date = schein_decision.accepted_fields.get("issue_date")
+            expiry_date = schein_decision.accepted_fields.get("expiry_date")
+            schein_number = schein_decision.accepted_fields.get("schein_number")
+            if issue_date and not extracted.issue_date:
+                try:
+                    extracted.issue_date = date.fromisoformat(str(issue_date))
+                except ValueError:
+                    pass
+            if expiry_date and not extracted.expiry_date:
+                try:
+                    extracted.expiry_date = date.fromisoformat(str(expiry_date))
+                except ValueError:
+                    pass
+            if schein_number and not extracted.schein_number:
+                extracted.schein_number = schein_number
+        text = pdf_read.text_german or pdf_read.text_original
+        translation = pdf_read.text_german if pdf_read.text_german else None
+        derived_contact_payload = pdf_read.derived_contact or None
+        derived_flags = list(pdf_read.derived_contact_flags or [])
 
         preview_payload = {
             "document_type_code": extracted.document_type_code,
@@ -1042,7 +1077,22 @@ def commit_candidates_for_contractor(
     for group in groups:
         master = group[0]
         master_extracted = master.extracted or {}
-        document_type = _resolve_document_type(db, master_extracted.get("document_type_code"))
+        document_type_code = normalize_doc_type_code(master_extracted.get("document_type_code"))
+        storage_table = resolve_storage_data_table(db, document_type_code)
+        if storage_table != "documents":
+            _append_stage_event(
+                state,
+                contractor_name=contractor_name,
+                stage="unsupported_storage_table",
+                message=(
+                    f"SharePoint commit skipped: storage_data_table={storage_table!r} "
+                    f"for code {document_type_code!r}"
+                ),
+                file_name=(master.raw_payload or {}).get("original_filename"),
+                is_error=True,
+            )
+            continue
+        document_type = _resolve_document_type(db, document_type_code)
         if not document_type:
             _append_stage_event(
                 state,
