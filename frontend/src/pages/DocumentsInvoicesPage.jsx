@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { invoicesApi, mandantsApi } from '../lib/api'
+import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
 import { EmailLink } from '../components/EmailLink'
 import { formatEuroDE, parseMoneyDE } from '../lib/currencyFormat'
 
@@ -155,6 +156,7 @@ export function DocumentsInvoicesPage() {
   const [fieldState, setFieldState] = useState({})
   const [consistencyReport, setConsistencyReport] = useState(null)
   const [consistencyError, setConsistencyError] = useState('')
+  const [reclassifyRow, setReclassifyRow] = useState(null)
 
   const mandantsQuery = useQuery({
     queryKey: ['mandants-for-invoices'],
@@ -548,6 +550,15 @@ export function DocumentsInvoicesPage() {
                                     renderEditableField(row, field.key, field.label, Boolean(field.readOnly)),
                                   )}
                                 </div>
+                                <div className="mt-3">
+                                  <button
+                                    type="button"
+                                    className="rounded border border-accent-soft/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
+                                    onClick={() => setReclassifyRow(row)}
+                                  >
+                                    Neuklassifizieren
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           </td>
@@ -561,6 +572,24 @@ export function DocumentsInvoicesPage() {
           </div>
         )}
       </section>
+
+      <ReclassifyDialog
+        open={Boolean(reclassifyRow)}
+        onClose={() => setReclassifyRow(null)}
+        scope="committed-document"
+        targetId={reclassifyRow?.id || ''}
+        initialDocumentTypeCode={
+          reclassifyRow?.sender_type === 'subunternehmer'
+            ? 'subcontractor_invoice'
+            : reclassifyRow?.sender_type === 'lieferant'
+              ? 'supplier_invoice'
+              : 'supplier_invoice'
+        }
+        initialEntityKind={reclassifyRow?.sender_type || 'unknown'}
+        initialPrematchEntityId={reclassifyRow?.sender_reference_id || ''}
+        initialPrematchLabel={reclassifyRow?.sender_company || reclassifyRow?.sender_name || ''}
+        onApplied={() => qc.invalidateQueries({ queryKey: ['documents-invoices'] })}
+      />
     </div>
   )
 }

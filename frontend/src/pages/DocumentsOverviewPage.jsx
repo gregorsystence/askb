@@ -8,6 +8,7 @@ import {
   documentsOverviewApi,
   suppliersApi,
 } from '../lib/api'
+import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
 
 const OWNER_KIND_OPTIONS = [
   { value: 'all', label: 'Alle Besitzer' },
@@ -46,6 +47,7 @@ export function DocumentsOverviewPage() {
   const [ownerId, setOwnerId] = useState('')
   const [documentTypeId, setDocumentTypeId] = useState('')
   const [q, setQ] = useState('')
+  const [reclassifyRow, setReclassifyRow] = useState(null)
 
   const docTypesQuery = useQuery({
     queryKey: ['documents-types-overview'],
@@ -235,6 +237,15 @@ export function DocumentsOverviewPage() {
                       ) : (
                         '—'
                       )}
+                      {row.storage_data_table !== 'documents_emails' && (
+                        <button
+                          type="button"
+                          className="ml-2 rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
+                          onClick={() => setReclassifyRow(row)}
+                        >
+                          Neuklassifizieren
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -250,6 +261,26 @@ export function DocumentsOverviewPage() {
           </div>
         )}
       </section>
+
+      <ReclassifyDialog
+        open={Boolean(reclassifyRow)}
+        onClose={() => setReclassifyRow(null)}
+        scope="committed-document"
+        targetId={reclassifyRow?.id || ''}
+        initialDocumentTypeCode={reclassifyRow?.document_type_code || ''}
+        initialEntityKind={
+          reclassifyRow?.owner_kind === 'contractor'
+            ? 'subunternehmer'
+            : reclassifyRow?.owner_kind === 'supplier'
+              ? 'lieferant'
+              : reclassifyRow?.owner_kind === 'customer'
+                ? 'kunde'
+                : reclassifyRow?.owner_kind || 'unknown'
+        }
+        initialPrematchEntityId={reclassifyRow?.owner_id || ''}
+        initialPrematchLabel={reclassifyRow?.owner_label || ''}
+        onApplied={() => overviewQuery.refetch()}
+      />
     </div>
   )
 }

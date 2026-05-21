@@ -24,6 +24,7 @@ from app.api.routes import storage_paths as storage_paths_routes
 from app.api.routes import supplier_contacts as supplier_contacts_routes
 from app.tools.imageeditor import routes as imageeditor_routes
 from app.tools.email import routes as email_tool_routes
+from app.tools.reclassify import routes as reclassify_routes
 from app.api.routes import suppliers as suppliers_routes
 from app.core.config import get_settings
 
@@ -74,6 +75,7 @@ app.include_router(contacts_routes.router, prefix="/api/v1")
 app.include_router(storage_paths_routes.router, prefix="/api/v1")
 app.include_router(email_stage_routes.router, prefix="/api/v1")
 app.include_router(mail_stage_routes.router, prefix="/api/v1")
+app.include_router(reclassify_routes.router, prefix="/api/v1")
 app.include_router(buchhaltungsbutler_sync_routes.router, prefix="/api/v1")
 
 

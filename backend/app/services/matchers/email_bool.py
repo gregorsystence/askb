@@ -406,7 +406,10 @@ def score_entity_records(
         else:
             for key in list(record.get("keys") or []):
                 normalized_key = normalize_token(key)
-                if normalized_key and normalized_key in normalized_blob:
+                # Skip ultra-short tokens (e.g. "bis" inside "bischoff") — they cause false SU hits.
+                if not normalized_key or len(normalized_key) < 4:
+                    continue
+                if normalized_key in normalized_blob:
                     matched_tokens.append(normalized_key)
             if matched_tokens:
                 if require_domain_for_token and not domain_match:
@@ -912,6 +915,9 @@ def _match_document_type_terms(
     blob = " ".join(
         [subject or "", body_preview or "", document_text or "", " ".join(attachment_names or [])]
     ).lower()
+    mail_blob = " ".join([subject or "", body_preview or "", " ".join(attachment_names or [])]).lower()
+    invoice_priority_terms = ("rechnung", "invoice", "faktura", "fv/")
+    invoice_mail_hits = [term for term in invoice_priority_terms if term in mail_blob]
     term_catalog: list[tuple[str, tuple[str, ...]]] = [
         ("a1", ("a1", "bescheinigung", "zaswiadczenie", "zaświadczenie", "certificate")),
         ("first_aid_certificate", ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")),
@@ -950,6 +956,8 @@ def _match_document_type_terms(
         if len(hits) > len(best_hits):
             best_code = code
             best_hits = hits
+    if invoice_mail_hits and best_code in {"tax_certificate", "other_proof"}:
+        return "subcontractor_invoice", invoice_mail_hits
     return best_code, best_hits
 
 
@@ -1338,6 +1346,8 @@ def resolve_message_classification(
         return "subcontractor_invoice", "identity_locked:subunternehmer"
     if invoice_terms and locked_entity_kind == "lieferant":
         return "supplier_invoice", "identity_locked:lieferant"
+    if invoice_terms:
+        return "subcontractor_invoice", "mail_level_invoice_lock:subject_or_attachment"
 
     heuristic = effective_doc_type_code(_classify_message_fallback(subject, sender_email, attachment_names))
     if heuristic not in {"other", "other_proof"}:
@@ -1404,6 +1414,9 @@ def apply_classification_entity_lock(
     *,
     identity_state: str | None,
 ) -> None:
+    reasons = dict(item.matching_reasons or {})
+    if reasons.get("manual_override"):
+        return
     locked_kind = entity_from_classification(classification)
     if locked_kind == "unknown":
         return
@@ -1421,8 +1434,6 @@ def apply_classification_entity_lock(
             item.prematch_confidence = None
             item.prematch_reason = "classification_entity_lock_override"
         return
-    if identity_state != "resolved":
-        item.entity_kind = locked_kind
 
 
 def remap_contact_prematch_for_classification(item: MailStageItem, classification: str) -> None:
@@ -1545,41 +1556,8 @@ def apply_post_classification_matching(
         identity_state=str(identity_result.get("state") or ""),
     )
     remap_contact_prematch_for_classification(item, classification)
-
-    identity_state = str(identity_result.get("state") or "")
-    if item.prematch_entity_id:
-        return False
-
-    if identity_state in {"conflict", "none"}:
-        from app.services.matchers.identity_edge_resolver import (
-            apply_edge_identity_resolution,
-            detect_duplicate_email_context,
-            resolve_identity_edge_cases,
-        )
-
-        duplicate_context = detect_duplicate_email_context(db, sender_email=item.sender_email)
-        edge_resolution = resolve_identity_edge_cases(
-            db,
-            identity_state=identity_state,
-            sender_email=item.sender_email,
-            sender_name=item.sender_name,
-            subject=subject,
-            body_preview=body_preview if body_preview is not None else item.body_preview,
-            signature_text=item.signature_text,
-            attachment_names=attachment_names,
-            classification=classification,
-            attachment_texts=attachment_texts,
-            recipient_hints=extract_recipient_hints(item.body_preview),
-        )
-        if edge_resolution:
-            apply_edge_identity_resolution(
-                item,
-                edge_resolution,
-                duplicate_context=duplicate_context if edge_resolution.edge_case == "duplicate_contact" else None,
-            )
-            return True
-        return False
-
+    # Post-classification edge resolver disabled: batch matching must stay deterministic
+    # and must not override manual or primary identity resolution.
     return False
 
 
@@ -1653,11 +1631,26 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
                 reasons.append("p2_ocr_doc_classification_conflict")
                 priority_hits.append("ocr_doc_classification_conflict")
             else:
-                if current_code in {"other", "other_proof", "subcontractor_invoice", "supplier_invoice"}:
+                mail_invoice_locked = bool(dict(item.matching_reasons or {}).get("mail_level_invoice_lock"))
+                if current_code in {"other", "other_proof"}:
                     item.classification_type = normalized_best_class
-                confidence = max(confidence, 0.9)
-                reasons.append(f"p2_ocr_doc_classification:{normalized_best_class}")
-                priority_hits.append("ocr_doc_classification")
+                    confidence = max(confidence, 0.9)
+                    reasons.append(f"p2_ocr_doc_classification:{normalized_best_class}")
+                    priority_hits.append("ocr_doc_classification")
+                elif normalized_best_class != current_code:
+                    confidence = max(confidence, 0.6)
+                    reasons.append(f"p2_ocr_doc_classification_blocked:{normalized_best_class}")
+                    if mail_invoice_locked or current_code in INVOICE_CLASSIFICATIONS:
+                        class_conflict = True
+                        class_conflict_detail = class_conflict_detail or {
+                            str(current_code): 1,
+                            str(normalized_best_class): 1,
+                        }
+                    priority_hits.append("ocr_doc_classification_blocked")
+                else:
+                    confidence = max(confidence, 0.9)
+                    reasons.append(f"p2_ocr_doc_classification:{normalized_best_class}")
+                    priority_hits.append("ocr_doc_classification")
     if finalize_complete_hits > 0:
         confidence = max(confidence, 0.88)
         reasons.append(f"p2b_finalize_contract_complete:{finalize_complete_hits}")

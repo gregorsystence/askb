@@ -195,8 +195,9 @@ def _serialize_document_list_item(
         "review_status": r.review_status,
         "status": r.status,
         "source": r.source,
-        "ocr_text": r.ocr_text,
-        "translation_text_de": r.translation_text_de,
+        "ocr_text": _strip_markdown_bold(r.ocr_text),
+        "translation_text_de": _strip_markdown_bold(r.translation_text_de),
+        "file_path": r.file_path,
         "raw_payload": (import_items.get(r.import_item_id).raw_payload if import_items and r.import_item_id and import_items.get(r.import_item_id) else None),
         "extracted": (import_items.get(r.import_item_id).extracted if import_items and r.import_item_id and import_items.get(r.import_item_id) else None),
         "created_at": r.created_at.isoformat() if r.created_at else None,
@@ -208,6 +209,13 @@ def _serialize_document_list_item(
         payload["resolved_file_path"] = str(resolved.path) if resolved.path else None
         payload["resolved_file_source"] = resolved.source
     return payload
+
+
+def _strip_markdown_bold(text: str | None) -> str | None:
+    if text is None:
+        return None
+    cleaned = str(text).replace("**", "")
+    return cleaned if cleaned else None
 
 
 def _sharepoint_url_from_notes(notes_raw: str | None) -> str | None:

@@ -4,6 +4,7 @@ import { Card } from '../components/ui/Card'
 import { EmailLink } from '../components/EmailLink'
 import { PencilIcon } from '../features/suppliers/PencilIcon'
 import { contractorContactsApi, contractorsApi, documentsApi } from '../lib/api'
+import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
 
 function StatusBadge({ active }) {
   return (
@@ -864,6 +865,7 @@ function FragmentRows({
   const missingDocs = useMemo(() => missingRequiredDocuments(certificates), [certificates])
   const [fieldState, setFieldState] = useState({})
   const [selectedDocId, setSelectedDocId] = useState(null)
+  const [reclassifyDoc, setReclassifyDoc] = useState(null)
 
   const scheineDocs = useMemo(
     () => contractorDocs.filter((doc) => !INVOICE_DOCUMENT_TYPES.has(docTypeMap.get(String(doc.document_type_id))?.code)),
@@ -1091,6 +1093,16 @@ function FragmentRows({
                                     >
                                       Viewer
                                     </button>
+                                    <button
+                                      type="button"
+                                      className="ml-1 rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-muted hover:text-text-primary"
+                                      onClick={(event) => {
+                                        event.stopPropagation()
+                                        setReclassifyDoc(doc)
+                                      }}
+                                    >
+                                      Neuklassifizieren
+                                    </button>
                                   </td>
                                 </tr>
                               )
@@ -1127,6 +1139,18 @@ function FragmentRows({
           </td>
         </tr>
       )}
+
+      <ReclassifyDialog
+        open={Boolean(reclassifyDoc)}
+        onClose={() => setReclassifyDoc(null)}
+        scope="committed-document"
+        targetId={reclassifyDoc?.id || ''}
+        initialDocumentTypeCode={docTypeMap.get(String(reclassifyDoc?.document_type_id || ''))?.code || ''}
+        initialEntityKind="subunternehmer"
+        initialPrematchEntityId={contractor.id}
+        initialPrematchLabel={`${contractor.contractor_name} ${contractor.contractor_first_name || ''}`.trim()}
+        onApplied={() => docsQuery.refetch()}
+      />
     </>
   )
 }

@@ -3070,6 +3070,7 @@ def _live_mail_sync_from_item(
     )
     target_table = _classification_storage_table(db, item.classification_type)
     label_de = _document_type_label_de(db, code=item.classification_type)
+    storage_status, storage_label = _storage_concept_status(_effective_doc_type_code(item.classification_type))
     state = _ensure_run_live_state(run_id=run_id, mailbox=mailbox)
     now = datetime.now(UTC)
     with _RUN_LIVE_LOCK:
@@ -3097,6 +3098,8 @@ def _live_mail_sync_from_item(
         row["classification_type"] = item.classification_type
         row["classification_label_de"] = label_de
         row["classification_target_table"] = target_table
+        row["storage_concept_status"] = storage_status
+        row["storage_concept_label"] = storage_label
         row["entity_kind"] = item.entity_kind
         row["prematch_label"] = item.prematch_label
         row["prematch_entity_id"] = item.prematch_entity_id
@@ -3911,6 +3914,8 @@ def build_run_live_log(*, run_id: UUID) -> dict[str, Any]:
                     "classification_type": row.get("classification_type"),
                     "classification_label_de": row.get("classification_label_de"),
                     "classification_target_table": row.get("classification_target_table"),
+                    "storage_concept_status": row.get("storage_concept_status"),
+                    "storage_concept_label": row.get("storage_concept_label"),
                     "entity_kind": row.get("entity_kind"),
                     "prematch_label": row.get("prematch_label"),
                     "prematch_entity_id": row.get("prematch_entity_id"),
@@ -4435,6 +4440,10 @@ def _ingest_single_mail_into_stage(
                 locked_entity_kind=identity_result.get("identity_kind"),
             )
             item.classification_type = classification
+            if _effective_doc_type_code(classification) in INVOICE_CLASSIFICATIONS:
+                reasons_payload_pre = dict(item.matching_reasons or {})
+                reasons_payload_pre["mail_level_invoice_lock"] = True
+                item.matching_reasons = reasons_payload_pre
             _apply_post_classification_matching(
                 db,
                 item=item,
@@ -4443,8 +4452,6 @@ def _ingest_single_mail_into_stage(
                 subject=msg.subject,
                 attachment_names=attachment_names,
             )
-            if identity_result.get("state") != "resolved":
-                item.entity_kind = _entity_from_classification(classification)
             if identity_result.get("identity_kind") in {"subunternehmer", "lieferant"} and classification in {
                 "subcontractor_invoice",
                 "supplier_invoice",
@@ -5859,6 +5866,18 @@ def _load_cached_text_payload(
     item: MailStageItem,
     att: MailStageAttachment,
 ) -> tuple[str | None, str | None, str | None]:
+    # 0) Global hash cache (document_ocr_cache).
+    hash_key = str(att.file_hash or "").strip()
+    if hash_key:
+        from app.tools.reclassify.ocr_cache import get_ocr_cache
+
+        cached_row = get_ocr_cache(db, content_hash=hash_key)
+        if cached_row is not None:
+            cached_text = str(cached_row.text_original or "").strip()
+            if cached_text:
+                cached_de = str(cached_row.text_german or "").strip()
+                return cached_text[:20000], (cached_de[:20000] or None), "ocr_cache_global"
+
     # 1) Current attachment cached payload.
     own_features = dict(att.extracted_features or {})
     own_text = str(own_features.get("invoices_text_original") or att.ocr_text or "").strip()

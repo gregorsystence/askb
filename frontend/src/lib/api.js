@@ -311,13 +311,15 @@ export const emailStageApi = {
   mailboxMessages: (params = {}) => api.get('/mail-stage/mailbox/messages', { params }).then((r) => r.data),
   mailboxMessageDetail: (emailId, params = {}) =>
     api.get(`/mail-stage/mailbox/messages/${emailId}`, { params }).then((r) => r.data),
-  mailboxAttachmentFileBlob: async (emailId, attachmentId) => {
-    const response = await api.get(
-      `/mail-stage/mailbox/messages/${emailId}/attachments/${attachmentId}/file`,
-      { responseType: 'blob' },
-    )
-    return response.data
-  },
+  mailboxAttachmentFileBlob: (emailId, attachmentId) =>
+    api
+      .get(`/mail-stage/mailbox/messages/${emailId}/attachments/${attachmentId}/file`, {
+        responseType: 'blob',
+      })
+      .then((r) => ({
+        blob: r.data,
+        contentType: r.headers?.['content-type'] || '',
+      })),
   mailboxComposeUpload: (file) => {
     const form = new FormData()
     form.append('file', file)

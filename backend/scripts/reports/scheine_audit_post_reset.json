@@ -1,0 +1,1425 @@
+{
+  "generated_at": "2026-05-21T08:06:01.342179+00:00",
+  "summary": {
+    "total_scheine": 133,
+    "primary_ok": 133,
+    "rename_only": 0,
+    "hash_fallback": 0,
+    "missing": 0,
+    "raw_email_orphans": 0,
+    "unique_orphan_messages": 0,
+    "ingested_via_counts": {
+      "sharepoint_import": 133
+    },
+    "path_audit_ok": 55,
+    "path_audit_issues": 78
+  },
+  "orphan_messages": [],
+  "orphans": [],
+  "path_audit_issues": [
+    {
+      "document_id": "a363be72-1788-4b31-bc77-b440e273c5b7",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-05-14_other_wiatr.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-05-14_other_wiatr.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-11_sonstiges_dokument_wiatr.pdf",
+      "basename": "2026-05-14_other_wiatr.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/wiatr_jakub/2026-05-14_other_wiatr.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "d7f8b5b4-7125-4197-8d75-f8194e7d9b29",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-01_a1_wiatr.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-01_a1_wiatr.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-01_a1_bescheinigung_wiatr.pdf",
+      "basename": "2026-03-01_a1_wiatr.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-01_a1_wiatr.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "ae29ce74-f3e7-4839-90dc-ffdc37ec2403",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-04_a1_wiatr.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-04_a1_wiatr.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-04_a1_bescheinigung_wiatr.pdf",
+      "basename": "2026-03-04_a1_wiatr.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-04_a1_wiatr.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3a95196a-190b-43df-baa4-8ef2602dfe03",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_sonstiger_nachweis_jarzebicki.pdf",
+      "basename": "2026-05-14_other_proof_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "8e936493-6bbb-4e25-9dee-8bfc1b7257c8",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_sonstiger_nachweis_jarzebicki.pdf",
+      "basename": "2026-05-14_other_proof_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3c1efa46-ba5c-4444-ba49-bba6b5141a1e",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_lift_platform_license_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_lift_platform_license_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-06-07_hebebuehnenschein_jarzebicki.pdf",
+      "basename": "2026-05-14_lift_platform_license_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_lift_platform_license_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "4512c77e-c20a-41c2-9b8d-aa4c3b6ae133",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2020-03-06_tax_certificate_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2020-03-06_tax_certificate_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2020-03-06_steuerbescheinigung_jarzebicki.pdf",
+      "basename": "2020-03-06_tax_certificate_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2020-03-06_tax_certificate_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "223fd253-c9d0-47ec-bbff-617822520b93",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-07_welder_pass_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-07_welder_pass_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-07_schweisserpass_jarzebicki.pdf",
+      "basename": "2025-08-07_welder_pass_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-07_welder_pass_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "903fea00-33e9-4427-8bd6-fb346957bc66",
+      "document_type_code": "insurance",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-18_insurance_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-18_insurance_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-18_versicherungsnachweis_jarzebicki.pdf",
+      "basename": "2025-08-18_insurance_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-18_insurance_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "9c06fbbf-6eef-4b14-962f-9e2c22d911b7",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_sonstiger_nachweis_jarzebicki.pdf",
+      "basename": "2026-05-14_other_proof_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "62ed73f9-2d4e-4aad-bd65-0da4ca25e5d7",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-03-31_a1_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-03-31_a1_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-03-31_a1_bescheinigung_jarzebicki.pdf",
+      "basename": "2025-03-31_a1_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-03-31_a1_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "0e6ae01f-256b-43dd-bd83-e07292e30582",
+      "document_type_code": "forklift_license",
+      "file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2008-06-12_forklift_license_ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2008-06-12_forklift_license_ronny.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2008-06-12_staplerschein_ronny.pdf",
+      "basename": "2008-06-12_forklift_license_ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/ronny_peitzsch/2008-06-12_forklift_license_ronny.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "e94234d3-5349-48e5-a468-32796a367331",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-25_other_proof_ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-25_other_proof_ronny.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-25_sonstiger_nachweis_ronny.pdf",
+      "basename": "2025-08-25_other_proof_ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-25_other_proof_ronny.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "99406d4d-8497-43cb-bb22-6dade44658f4",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-22_other_proof_ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-22_other_proof_ronny.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-22_sonstiger_nachweis_ronny.pdf",
+      "basename": "2025-08-22_other_proof_ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-22_other_proof_ronny.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "348b6ceb-3316-45af-a169-20c801c664be",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2024-01-25_other_proof_ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2024-01-25_other_proof_ronny.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2024-01-25_sonstiger_nachweis_ronny.pdf",
+      "basename": "2024-01-25_other_proof_ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/ronny_peitzsch/2024-01-25_other_proof_ronny.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "9386a32e-5e3d-4e32-a594-2a4131aa9522",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2026-05-14_other_ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2026-05-14_other_ronny.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-06-01_sonstiges_dokument_ronny.pdf",
+      "basename": "2026-05-14_other_ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/ronny_peitzsch/2026-05-14_other_ronny.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3bf5b5e4-ad77-49c0-aa4f-4a4a35e0e6f5",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2022-04-02_sonstiger_nachweis_szuniewicz.pdf",
+      "basename": "2022-04-02_other_proof_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "2a787ada-50a8-4e53-a0bb-b5fa4b23887f",
+      "document_type_code": "insurance",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-08-18_insurance_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-08-18_insurance_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-18_versicherungsnachweis_szuniewicz.pdf",
+      "basename": "2025-08-18_insurance_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-08-18_insurance_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "02ee88d9-7232-410a-ad69-8b84287356ab",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-26_a1_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-26_a1_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-03-26_a1_bescheinigung_szuniewicz.pdf",
+      "basename": "2025-03-26_a1_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-26_a1_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "cbecc139-864d-47cc-9f7d-faa843025404",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-24_tax_certificate_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-24_tax_certificate_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-03-24_steuerbescheinigung_szuniewicz.pdf",
+      "basename": "2025-03-24_tax_certificate_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-24_tax_certificate_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "8042ee48-d8c9-4ca0-ae81-4bf4b3b35233",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2026-05-14_welder_pass_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2026-05-14_welder_pass_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2027-07-30_schweisserpass_szuniewicz.pdf",
+      "basename": "2026-05-14_welder_pass_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2026-05-14_welder_pass_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "b9d931ae-cacb-4cf4-a88c-018f6be02477",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2022-04-02_sonstiger_nachweis_szuniewicz.pdf",
+      "basename": "2022-04-02_other_proof_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "170c3dec-d6d0-4f05-8371-632fee404575",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-07-28_lift_platform_license_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-07-28_lift_platform_license_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-07-28_hebebuehnenschein_szuniewicz.pdf",
+      "basename": "2025-07-28_lift_platform_license_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-07-28_lift_platform_license_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "8266c8aa-7082-47e7-a4af-02f71ab4ff71",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_a1_bescheinigung_korpysa.pdf",
+      "basename": "2026-04-02_a1_korpysa.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "a51102cb-2cee-4418-b906-b99aaf91ea77",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/korpysa_jakub/2025-08-29_welder_pass_korpysa.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/korpysa_jakub/2025-08-29_welder_pass_korpysa.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-29_schweisserpass_korpysa.pdf",
+      "basename": "2025-08-29_welder_pass_korpysa.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/korpysa_jakub/2025-08-29_welder_pass_korpysa.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "7a8fa3ca-355b-49a8-9f9d-5dedfd197b95",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/korpysa_jakub/2024-02-02_tax_certificate_korpysa.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/korpysa_jakub/2024-02-02_tax_certificate_korpysa.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2024-02-02_steuerbescheinigung_korpysa.pdf",
+      "basename": "2024-02-02_tax_certificate_korpysa.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/korpysa_jakub/2024-02-02_tax_certificate_korpysa.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "ce20268b-5371-440e-b5b8-2a38fbd77071",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_a1_bescheinigung_korpysa.pdf",
+      "basename": "2026-04-02_a1_korpysa.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "4d3f4603-3414-4359-b10e-c80631ae9b0e",
+      "document_type_code": "insurance",
+      "file_path": "/root/askb/datastore/contractors/domanski_jakub/2025-08-18_insurance_domanski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/domanski_jakub/2025-08-18_insurance_domanski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-18_versicherungsnachweis_domanski.pdf",
+      "basename": "2025-08-18_insurance_domanski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/domanski_jakub/2025-08-18_insurance_domanski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "2ac33d63-4869-4a36-9cfd-e2e38683e5cc",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/domanski_jakub/2026-02-13_welder_pass_domanski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/domanski_jakub/2026-02-13_welder_pass_domanski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-13_schweisserpass_domanski.pdf",
+      "basename": "2026-02-13_welder_pass_domanski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/domanski_jakub/2026-02-13_welder_pass_domanski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "954d9064-8c6c-48bc-95d1-6d12904c6dcc",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/domanski_jakub/2026-03-10_tax_certificate_domanski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/domanski_jakub/2026-03-10_tax_certificate_domanski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-10_steuerbescheinigung_domanski.pdf",
+      "basename": "2026-03-10_tax_certificate_domanski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/domanski_jakub/2026-03-10_tax_certificate_domanski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "dd11be5f-a363-4cee-8722-20977ca44957",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/domanski_jakub/2025-09-16_a1_domanski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/domanski_jakub/2025-09-16_a1_domanski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-09-16_a1_bescheinigung_domanski.pdf",
+      "basename": "2025-09-16_a1_domanski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/domanski_jakub/2025-09-16_a1_domanski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "f44093a2-b8d7-4957-98e9-3ee57ec8d818",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-12_lift_platform_license_rosinski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-12_lift_platform_license_rosinski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-12_hebebuehnenschein_rosinski.pdf",
+      "basename": "2026-01-12_lift_platform_license_rosinski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-12_lift_platform_license_rosinski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "c56b0a03-9ba5-4e8c-ac18-4ef64c4ddd8b",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/rosinski_hubert/2025-05-21_a1_rosinski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/rosinski_hubert/2025-05-21_a1_rosinski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-05-21_a1_bescheinigung_rosinski.pdf",
+      "basename": "2025-05-21_a1_rosinski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/rosinski_hubert/2025-05-21_a1_rosinski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "4ca7ce20-d39c-4688-b0a9-72adf1d3090b",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-10_welder_pass_rosinski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-10_welder_pass_rosinski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-10_schweisserpass_rosinski.pdf",
+      "basename": "2026-01-10_welder_pass_rosinski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-10_welder_pass_rosinski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "153e0a61-cd1b-4d60-be1c-fecb2718ec8d",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-02-02_other_rosinski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-02-02_other_rosinski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-02_sonstiges_dokument_rosinski.pdf",
+      "basename": "2026-02-02_other_rosinski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/rosinski_hubert/2026-02-02_other_rosinski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "15a5d88e-eda2-4e0e-9eec-bf9383b7aa94",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-04-15_a1_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-04-15_a1_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-15_a1_bescheinigung_gajewski.pdf",
+      "basename": "2026-04-15_a1_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-04-15_a1_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "d961c567-51b2-47ec-ba38-6065e9f25cf6",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-02-13_welder_pass_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-02-13_welder_pass_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-13_schweisserpass_gajewski.pdf",
+      "basename": "2026-02-13_welder_pass_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-02-13_welder_pass_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3e8d4fe8-f3b3-464e-b584-760a5cc2e372",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-06-06_a1_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-06-06_a1_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-06-06_a1_bescheinigung_gajewski.pdf",
+      "basename": "2025-06-06_a1_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-06-06_a1_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "59c6bc31-e163-4ed1-95b7-d0b47e835459",
+      "document_type_code": "insurance",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-05-14_insurance_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-05-14_insurance_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-05-15_versicherungsnachweis_gajewski.pdf",
+      "basename": "2026-05-14_insurance_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-05-14_insurance_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "8b97d396-46c3-42b5-aa1f-c4b34ba8b78d",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-03-20_tax_certificate_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-03-20_tax_certificate_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-20_steuerbescheinigung_gajewski.pdf",
+      "basename": "2026-03-20_tax_certificate_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-03-20_tax_certificate_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "9446bb06-73e4-4c3a-8b9f-19c2cb8dcaa2",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-03-17_welder_pass_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-03-17_welder_pass_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-03-17_schweisserpass_gajewski.pdf",
+      "basename": "2025-03-17_welder_pass_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-03-17_welder_pass_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "d6a68e0a-8770-4596-b9db-be5a4d9bd28d",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-20_hebebuehnenschein_grzeskow.pdf",
+      "basename": "2026-05-14_lift_platform_license_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "fbbfd4b3-45e1-4263-8dc7-c2f2d0e2c46f",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-03-10_tax_certificate_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-03-10_tax_certificate_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-10_steuerbescheinigung_grzeskow.pdf",
+      "basename": "2026-03-10_tax_certificate_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-03-10_tax_certificate_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "440fc78d-dab3-4288-9ff3-5fa9907f2cb8",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-20_hebebuehnenschein_grzeskow.pdf",
+      "basename": "2026-05-14_lift_platform_license_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "02d77754-6ed3-431f-b686-2a095839593d",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-01-15_welder_pass_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-01-15_welder_pass_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-15_schweisserpass_grzeskow.pdf",
+      "basename": "2026-01-15_welder_pass_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-01-15_welder_pass_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "0bf53fd0-7e40-4057-a045-aade98781b4a",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-02-13_welder_pass_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-02-13_welder_pass_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-13_schweisserpass_grzeskow.pdf",
+      "basename": "2026-02-13_welder_pass_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-02-13_welder_pass_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "cf7d5786-dca5-40d7-be7d-fb1c442bc500",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2025-08-13_a1_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2025-08-13_a1_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-13_a1_bescheinigung_grzeskow.pdf",
+      "basename": "2025-08-13_a1_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2025-08-13_a1_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "1bc5ea05-69d9-4619-a0ec-ad25ba226fee",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/kata_dawid/2025-11-24_a1_kata.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/kata_dawid/2025-11-24_a1_kata.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-11-24_a1_bescheinigung_kata.pdf",
+      "basename": "2025-11-24_a1_kata.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/kata_dawid/2025-11-24_a1_kata.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3d2952d0-6f6f-47e9-94e9-53bfe2d6376e",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/kata_dawid/2025-09-01_welder_pass_kata.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/kata_dawid/2025-09-01_welder_pass_kata.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-09-01_schweisserpass_kata.pdf",
+      "basename": "2025-09-01_welder_pass_kata.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/kata_dawid/2025-09-01_welder_pass_kata.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3d6d9de2-5281-4bd9-b7aa-afaa5f3cc21d",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/kata_dawid/2026-03-11_tax_certificate_kata.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/kata_dawid/2026-03-11_tax_certificate_kata.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-11_steuerbescheinigung_kata.pdf",
+      "basename": "2026-03-11_tax_certificate_kata.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/kata_dawid/2026-03-11_tax_certificate_kata.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "dbdb6eb1-8107-495c-9d14-b4afe666e0bb",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-05-14_welder_pass_horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-05-14_welder_pass_horbacz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2028-02-08_schweisserpass_horbacz.pdf",
+      "basename": "2026-05-14_welder_pass_horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-05-14_welder_pass_horbacz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "df2b1ab1-2189-4244-b332-2726b28775b7",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2025-08-11_a1_horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2025-08-11_a1_horbacz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-11_a1_bescheinigung_horbacz.pdf",
+      "basename": "2025-08-11_a1_horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2025-08-11_a1_horbacz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "acea78a5-798c-475b-971c-9ad6ec7f5ef5",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-02-06_lift_platform_license_horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-02-06_lift_platform_license_horbacz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-06_hebebuehnenschein_horbacz.pdf",
+      "basename": "2026-02-06_lift_platform_license_horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-02-06_lift_platform_license_horbacz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "9f9f2dca-d8c3-4a12-a8bd-a634c01f972f",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-03-24_welder_pass_horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-03-24_welder_pass_horbacz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-24_schweisserpass_horbacz.pdf",
+      "basename": "2026-03-24_welder_pass_horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-03-24_welder_pass_horbacz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "29c47689-03a3-48d0-89da-76d07027f644",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-08-01_welder_pass_horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-08-01_welder_pass_horbacz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-08-01_schweisserpass_horbacz.pdf",
+      "basename": "2026-08-01_welder_pass_horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-08-01_welder_pass_horbacz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "aef38f18-a9f0-4678-9365-4a325168fc62",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2023-03-20_other_turczynowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2023-03-20_other_turczynowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2023-03-20_sonstiges_dokument_turczynowicz.pdf",
+      "basename": "2023-03-20_other_turczynowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/turczynowicz_daniel/2023-03-20_other_turczynowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "8f96e6a5-9f06-42a1-a73a-7a810ab3896c",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-05-14_a1_turczynowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-05-14_a1_turczynowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-07-21_a1_bescheinigung_turczynowicz.pdf",
+      "basename": "2026-05-14_a1_turczynowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-05-14_a1_turczynowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "588e961a-92af-4fc3-a8ab-c00c1c5f9974",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-10-10_lift_platform_license_turczynowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-10-10_lift_platform_license_turczynowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-10-10_hebebuehnenschein_turczynowicz.pdf",
+      "basename": "2025-10-10_lift_platform_license_turczynowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-10-10_lift_platform_license_turczynowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "74ac9eec-1f42-4070-bfe5-3d23457f79b9",
+      "document_type_code": "insurance",
+      "file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-08-25_insurance_turczynowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-08-25_insurance_turczynowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-25_versicherungsnachweis_turczynowicz.pdf",
+      "basename": "2025-08-25_insurance_turczynowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-08-25_insurance_turczynowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "a40aed43-85d8-42cb-b561-cb3b7b38ad76",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-04-02_other_proof_turczynowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-04-02_other_proof_turczynowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_sonstiger_nachweis_turczynowicz.pdf",
+      "basename": "2026-04-02_other_proof_turczynowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-04-02_other_proof_turczynowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "eaf2e116-95ce-41d9-ac00-10736354253d",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/nyk_damian/2025-03-14_a1_nyk.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nyk_damian/2025-03-14_a1_nyk.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-03-14_a1_bescheinigung_nyk.pdf",
+      "basename": "2025-03-14_a1_nyk.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nyk_damian/2025-03-14_a1_nyk.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "1215bef0-b49e-4ddb-908f-bb9da0d5198c",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/nyk_damian/2025-07-08_lift_platform_license_nyk.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nyk_damian/2025-07-08_lift_platform_license_nyk.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-07-08_hebebuehnenschein_nyk.pdf",
+      "basename": "2025-07-08_lift_platform_license_nyk.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nyk_damian/2025-07-08_lift_platform_license_nyk.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "a27391b9-38bc-4822-98e4-75fa708d4690",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/nyk_damian/2025-07-25_welder_pass_nyk.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nyk_damian/2025-07-25_welder_pass_nyk.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-07-25_schweisserpass_nyk.pdf",
+      "basename": "2025-07-25_welder_pass_nyk.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nyk_damian/2025-07-25_welder_pass_nyk.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "f8d0e96a-d820-4c0b-989a-1fe9232cc6f1",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/nyk_damian/2026-03-23_welder_pass_nyk.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nyk_damian/2026-03-23_welder_pass_nyk.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-23_schweisserpass_nyk.pdf",
+      "basename": "2026-03-23_welder_pass_nyk.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nyk_damian/2026-03-23_welder_pass_nyk.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "d89ef3e0-2d12-4167-801c-92beb45d9a90",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/nyk_damian/2026-05-13_welder_pass_nyk.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nyk_damian/2026-05-13_welder_pass_nyk.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-05-15_schweisserpass_nyk.pdf",
+      "basename": "2026-05-13_welder_pass_nyk.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nyk_damian/2026-05-13_welder_pass_nyk.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "b0709120-cae5-4a90-828f-7fa7c82544a1",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_lift_platform_license_gajbowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_lift_platform_license_gajbowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-06-04_hebebuehnenschein_gajbowicz.pdf",
+      "basename": "2026-05-13_lift_platform_license_gajbowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_lift_platform_license_gajbowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "613480aa-cd7c-4554-b962-593cc505410f",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2025-07-22_a1_gajbowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2025-07-22_a1_gajbowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-07-22_a1_bescheinigung_gajbowicz.pdf",
+      "basename": "2025-07-22_a1_gajbowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajbowicz_damian/2025-07-22_a1_gajbowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "9a2e4a98-bf41-4cab-8b1d-4574cf8f712a",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_other_gajbowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_other_gajbowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-05-15_sonstiges_dokument_gajbowicz.pdf",
+      "basename": "2026-05-13_other_gajbowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_other_gajbowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "eeaf03c6-49ab-46cb-b2f3-f343f8ea5f47",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2022-01-24_other_proof_gajbowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2022-01-24_other_proof_gajbowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2022-01-24_sonstiger_nachweis_gajbowicz.pdf",
+      "basename": "2022-01-24_other_proof_gajbowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajbowicz_damian/2022-01-24_other_proof_gajbowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "17af4085-bd61-430e-9abb-4576d619ab6a",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/baran_bogdan/2025-05-06_a1_baran.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/baran_bogdan/2025-05-06_a1_baran.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-05-06_a1_bescheinigung_baran.pdf",
+      "basename": "2025-05-06_a1_baran.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/baran_bogdan/2025-05-06_a1_baran.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "b7da0352-c459-4752-b868-80c655950ad2",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/baran_bogdan/2026-05-13_other_proof_baran.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/baran_bogdan/2026-05-13_other_proof_baran.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-30_sonstiger_nachweis_baran.pdf",
+      "basename": "2026-05-13_other_proof_baran.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/baran_bogdan/2026-05-13_other_proof_baran.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "a91e72d1-4585-4f44-9e68-22670bcb0c75",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/baran_bogdan/2026-02-13_welder_pass_baran.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/baran_bogdan/2026-02-13_welder_pass_baran.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-13_schweisserpass_baran.pdf",
+      "basename": "2026-02-13_welder_pass_baran.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/baran_bogdan/2026-02-13_welder_pass_baran.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "aed55e46-38a7-4a37-b14f-621811053e93",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/paralusz_bartosz/2023-03-13_other_proof_paralusz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/paralusz_bartosz/2023-03-13_other_proof_paralusz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2023-03-13_sonstiger_nachweis_paralusz.pdf",
+      "basename": "2023-03-13_other_proof_paralusz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/paralusz_bartosz/2023-03-13_other_proof_paralusz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "bc4c42f6-7080-4177-9390-a5fe1f446156",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/paralusz_bartosz/2025-09-01_a1_paralusz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/paralusz_bartosz/2025-09-01_a1_paralusz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-09-01_a1_bescheinigung_paralusz.pdf",
+      "basename": "2025-09-01_a1_paralusz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/paralusz_bartosz/2025-09-01_a1_paralusz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "7d7f9c6e-acd0-4da0-82b2-9deb79233f16",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/nejman_bartosz/2026-08-04_lift_platform_license_nejman.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nejman_bartosz/2026-08-04_lift_platform_license_nejman.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-08-04_hebebuehnenschein_nejman.pdf",
+      "basename": "2026-08-04_lift_platform_license_nejman.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nejman_bartosz/2026-08-04_lift_platform_license_nejman.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "d0bc4335-bb82-434e-8d04-a1b2dc4e5636",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/nejman_bartosz/2025-09-04_welder_pass_nejman.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nejman_bartosz/2025-09-04_welder_pass_nejman.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-09-04_schweisserpass_nejman.pdf",
+      "basename": "2025-09-04_welder_pass_nejman.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nejman_bartosz/2025-09-04_welder_pass_nejman.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "a455041d-6f40-4aff-a579-16a2e55c3105",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/nejman_bartosz/2026-02-27_other_proof_nejman.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nejman_bartosz/2026-02-27_other_proof_nejman.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-27_sonstiger_nachweis_nejman.pdf",
+      "basename": "2026-02-27_other_proof_nejman.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nejman_bartosz/2026-02-27_other_proof_nejman.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "b6a292c2-11cb-4633-b519-c1a0df5edfd3",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/nejman_bartosz/2025-05-21_a1_nejman.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nejman_bartosz/2025-05-21_a1_nejman.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-05-21_a1_bescheinigung_nejman.pdf",
+      "basename": "2025-05-21_a1_nejman.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nejman_bartosz/2025-05-21_a1_nejman.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    }
+  ]
+}

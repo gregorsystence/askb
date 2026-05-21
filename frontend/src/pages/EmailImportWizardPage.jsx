@@ -5,6 +5,7 @@ import { formatEuroDE, formatMoneyDE, parseMoneyDE } from '../lib/currencyFormat
 import { useBatchStatus } from '../app/BatchStatusContext'
 import { ClassificationWorkspace } from './email_import/ClassificationWorkspace'
 import { StageItemDetailPanel } from './email_import/StageItemDetailPanel'
+import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
 
 const ENTITY_OPTIONS = [
   { value: 'unknown', label: 'Unbekannt' },
@@ -30,14 +31,6 @@ function matchingHierarchyStep(row) {
   return 4
 }
 
-function classificationAllowedForEntity(documentTypes, code, entityKind) {
-  const dt = documentTypes.find((d) => String(d.code) === String(code))
-  const allowed = dt?.allowed_entity_kinds
-  if (!allowed?.length) return true
-  const kind = String(entityKind || '').trim()
-  if (!kind || kind === 'unknown') return false
-  return allowed.includes(kind)
-}
 const MATCHING_STATUS_OPTIONS = [
   { value: 'needs_review', label: 'Pruefen' },
   { value: 'matched', label: 'Gematcht' },
@@ -266,8 +259,17 @@ function sortRowsByPinnedOrder(rows, orderById) {
   })
 }
 
+function isLiveMailProcessingComplete(liveItem) {
+  if (String(liveItem?.mail_state || '') === 'already_committed') return false
+  const stageItemId = String(liveItem?.stage_item_id || '').trim()
+  if (!stageItemId) return false
+  const checks = Array.isArray(liveItem?.checks) ? liveItem.checks : []
+  const persistCheck = checks.find((check) => check.name === 'persist')
+  return String(persistCheck?.status || '') === 'done'
+}
+
 function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
-  if (String(liveItem?.mail_state || '') === 'already_committed') return null
+  if (!isLiveMailProcessingComplete(liveItem)) return null
   const stageItemId = String(liveItem?.stage_item_id || '').trim()
   if (!stageItemId) return null
   const sender = String(liveItem?.sender || '').trim()
@@ -303,6 +305,8 @@ function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
     }),
     ocr_ready: Boolean(liveItem.ocr_ready ?? hydrated.ocr_ready),
     is_ready_for_stage_list: Boolean(liveItem.is_ready_for_stage_list ?? hydrated.is_ready_for_stage_list),
+    storage_concept_status: liveItem.storage_concept_status || hydrated.storage_concept_status,
+    storage_concept_label: liveItem.storage_concept_label || hydrated.storage_concept_label,
     source_folder_id: liveItem.source_folder_id || hydrated.source_folder_id,
     source_folder_name: liveItem.source_folder_name || hydrated.source_folder_name,
     source_folder_path: liveItem.source_folder_path || hydrated.source_folder_path,
@@ -509,7 +513,7 @@ export function EmailImportWizardPage() {
   const [matchingStatus, setMatchingStatus] = useState('')
   const [attachmentFilter, setAttachmentFilter] = useState('')
   const [sourceFolderId, setSourceFolderId] = useState('')
-  const [stageViewMode, setStageViewMode] = useState('all')
+  const [stageViewMode, setStageViewMode] = useState('ready')
   const { open: batchStatusOpen, setSummary: setBatchStatusSummary } = useBatchStatus()
   const [notice, setNoticeState] = useState('')
   const setNotice = useCallback((message) => {
@@ -533,6 +537,7 @@ export function EmailImportWizardPage() {
   const [createEntityForm, setCreateEntityForm] = useState(null)
   const [invoiceForm, setInvoiceForm] = useState(null)
   const [documentForm, setDocumentForm] = useState(null)
+  const [reclassifyDialog, setReclassifyDialog] = useState(null)
   const [confirmErrorById, setConfirmErrorById] = useState({})
   const [hydratedById, setHydratedById] = useState({})
   // Local user edits per stage item — these always win over Live-Log polls so
@@ -573,35 +578,36 @@ export function EmailImportWizardPage() {
     qc.invalidateQueries({ queryKey: ['documents-invoices-sub-list'] })
   }, [qc])
 
+  const prematchListsEnabled = Boolean(expandedId)
   const contractorsQuery = useQuery({
     queryKey: ['contractors-for-email-prematch'],
     queryFn: contractorsApi.list,
-    enabled: Boolean(expandedId),
+    enabled: prematchListsEnabled,
   })
   const customersQuery = useQuery({
     queryKey: ['customers-for-email-prematch'],
     queryFn: () => customersApi.list({}),
-    enabled: Boolean(expandedId),
+    enabled: prematchListsEnabled,
   })
   const mandantsQuery = useQuery({
     queryKey: ['mandants-for-email-prematch'],
     queryFn: () => mandantsApi.list({}),
-    enabled: Boolean(expandedId),
+    enabled: prematchListsEnabled,
   })
   const suppliersQuery = useQuery({
     queryKey: ['suppliers-for-email-prematch'],
     queryFn: () => suppliersApi.list({}),
-    enabled: Boolean(expandedId),
+    enabled: prematchListsEnabled,
   })
   const customerContactsQuery = useQuery({
     queryKey: ['customer-contacts-for-email-prematch'],
     queryFn: () => customerContactsApi.list({}),
-    enabled: Boolean(expandedId),
+    enabled: prematchListsEnabled,
   })
   const supplierContactsQuery = useQuery({
     queryKey: ['supplier-contacts-for-email-prematch'],
     queryFn: () => supplierContactsApi.list({}),
-    enabled: Boolean(expandedId),
+    enabled: prematchListsEnabled,
   })
   const documentTypesQuery = useQuery({
     queryKey: ['document-types-for-email-stage'],
@@ -802,16 +808,16 @@ export function EmailImportWizardPage() {
       })
     },
     onSuccess: (data, variables) => {
-      // Reconcile local edits with the server response so future polls do not
-      // overwrite the confirmed user selection. We do NOT blindly invalidate
-      // the run-live query — that would refetch a stale in-memory snapshot
-      // and undo the user's edit on screen until the server worker syncs.
+      // Reconcile only the fields the user actually patched — never let the
+      // server overwrite unrelated selects (e.g. entity_kind when only prematch changed).
       const idKey = String(variables?.id || data?.id || '')
-      if (idKey) {
+      const patchedKeys = Object.keys(variables?.payload || {})
+      if (idKey && patchedKeys.length > 0) {
         setUserEditsById((prev) => {
           const previousFields = prev[idKey]?.fields || {}
           const merged = { ...previousFields }
           for (const key of USER_EDIT_FIELDS) {
+            if (!patchedKeys.includes(key)) continue
             if (data && Object.prototype.hasOwnProperty.call(data, key)) {
               merged[key] = data[key]
             }
@@ -1307,35 +1313,69 @@ export function EmailImportWizardPage() {
     return [...byValue.values()]
   }, [documentTypes])
 
-  function classificationSelectOptionsForRow(row, { collapseSuScheine = true } = {}) {
+  function classificationLabelForCode(code, row) {
+    const normalized = String(code || '').trim()
+    if (!normalized) return '—'
+    const fromTypes = documentTypes.find((dt) => String(dt.code) === normalized)
+    if (fromTypes?.label_de) return fromTypes.label_de
+    if (normalized === String(row?.classification_type || '').trim() && row?.classification_label_de) {
+      return row.classification_label_de
+    }
+    return normalized
+  }
+
+  function ensureClassificationOption(byValue, code, row) {
+    const normalized = String(code || '').trim()
+    if (!normalized || byValue.has(normalized)) return
+    byValue.set(normalized, {
+      value: normalized,
+      label: classificationLabelForCode(normalized, row),
+    })
+  }
+
+  function listClassificationSelectOptionsForRow(row) {
     const byValue = new Map(classificationOptions.map((opt) => [String(opt.value), opt]))
     const rowValue = String(row.classification_type || '').trim()
-    if (rowValue && !byValue.has(rowValue)) {
-      byValue.set(rowValue, {
-        value: rowValue,
-        label: row.classification_label_de || rowValue,
-      })
-    }
-    let options = [...byValue.values()].filter((opt) =>
-      classificationAllowedForEntity(documentTypes, opt.value, row.entity_kind),
-    )
-    if (collapseSuScheine && row.entity_kind === 'subunternehmer') {
+    const displayValue = listClassificationSelectValue(row)
+    ensureClassificationOption(byValue, rowValue, row)
+    ensureClassificationOption(byValue, displayValue, row)
+    let options = [...byValue.values()]
+    const hasSuClassification = SU_SCHEINE_DOC_CODES.has(rowValue) || rowValue === 'su_scheine'
+    if (hasSuClassification || row.entity_kind === 'subunternehmer') {
+      ensureClassificationOption(byValue, 'su_scheine', row)
+      options = [...byValue.values()]
       const suOption = options.find((opt) => opt.value === 'su_scheine')
       const granularScheine = options.filter((opt) => SU_SCHEINE_DOC_CODES.has(opt.value))
-      if (suOption && granularScheine.length > 1) {
+      if (suOption && granularScheine.length > 0) {
         options = options.filter((opt) => !SU_SCHEINE_DOC_CODES.has(opt.value) || opt.value === 'su_scheine')
       }
     }
     return options
   }
 
+  function documentClassificationSelectOptionsForRow(row) {
+    const byValue = new Map(classificationOptions.map((opt) => [String(opt.value), opt]))
+    ensureClassificationOption(byValue, row.classification_type, row)
+    return [...byValue.values()]
+  }
+
   function listClassificationSelectValue(row) {
     const code = String(row.classification_type || '').trim()
-    if (row.entity_kind === 'subunternehmer' && SU_SCHEINE_DOC_CODES.has(code)) {
+    if (SU_SCHEINE_DOC_CODES.has(code)) {
       return 'su_scheine'
     }
     return code
   }
+
+  function entityChoicesForRow(row) {
+    const choices = entityOptionsByKind[row.entity_kind] || []
+    const selectedId = String(row.prematch_entity_id || '').trim()
+    if (!selectedId) return choices
+    if (choices.some((choice) => String(choice.id) === selectedId)) return choices
+    const fallbackLabel = row.prematch_label || prematchDisplayLabel(row, entityOptionsByKind)
+    return [{ id: selectedId, label: fallbackLabel }, ...choices]
+  }
+
   const contractors = contractorsQuery.data || []
   const customers = customersQuery.data || []
   const mandants = mandantsQuery.data || []
@@ -2101,7 +2141,7 @@ export function EmailImportWizardPage() {
           </button>
         </div>
         <p className="mt-2 text-xs text-text-muted">
-          Hinweis: &quot;Technisch bereit&quot; ist nur ein Ansichtsfilter (OCR, Matching, Rechnungsfelder). Commit entscheidest du manuell über die Auswahl.
+          Mails erscheinen erst nach vollständiger Verarbeitung (mail für mail). &quot;Technisch bereit&quot; filtert zusätzlich auf commit-bereite Fälle (OCR, Matching, Rechnungsfelder).
         </p>
         <div className="mt-3 w-full overflow-x-auto">
           <table className="w-full table-fixed border-collapse text-xs">
@@ -2151,9 +2191,9 @@ export function EmailImportWizardPage() {
             </thead>
             <tbody>
               {stageRows.map((row) => {
-                const entityChoices = entityOptionsByKind[row.entity_kind] || []
-                const classificationSelectOptions = classificationSelectOptionsForRow(row, { collapseSuScheine: true })
-                const documentClassificationSelectOptions = classificationSelectOptionsForRow(row, { collapseSuScheine: false })
+                const entityChoices = entityChoicesForRow(row)
+                const classificationSelectOptions = listClassificationSelectOptionsForRow(row)
+                const documentClassificationSelectOptions = documentClassificationSelectOptionsForRow(row)
                 const hierarchyStep = matchingHierarchyStep(row)
                 const expanded = expandedId === row.id
                 const liveMail = liveMailByMessageId.get(String(row.message_id))
@@ -2551,6 +2591,22 @@ export function EmailImportWizardPage() {
                                         onClick={() => setSelectedAttachment(a)}
                                       >
                                         Dokument ansehen
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary"
+                                        onClick={() =>
+                                          setReclassifyDialog({
+                                            scope: 'stage-attachment',
+                                            targetId: a.id,
+                                            documentTypeCode: row.classification_type || '',
+                                            entityKind: row.entity_kind || 'unknown',
+                                            prematchEntityId: row.prematch_entity_id || '',
+                                            prematchLabel: row.prematch_label || '',
+                                          })
+                                        }
+                                      >
+                                        Neuklassifizieren
                                       </button>
                                       <button
                                         type="button"
@@ -3214,6 +3270,24 @@ export function EmailImportWizardPage() {
           </div>
         </div>
       )}
+
+      <ReclassifyDialog
+        open={Boolean(reclassifyDialog)}
+        onClose={() => setReclassifyDialog(null)}
+        scope={reclassifyDialog?.scope || 'stage-attachment'}
+        targetId={reclassifyDialog?.targetId || ''}
+        initialDocumentTypeCode={reclassifyDialog?.documentTypeCode || ''}
+        initialEntityKind={reclassifyDialog?.entityKind || 'unknown'}
+        initialPrematchEntityId={reclassifyDialog?.prematchEntityId || ''}
+        initialPrematchLabel={reclassifyDialog?.prematchLabel || ''}
+        onApplied={() => {
+          if (expandedId) {
+            qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
+            qc.invalidateQueries({ queryKey: ['email-stage-item-hydration', expandedId] })
+          }
+          invalidateRunLiveQueries()
+        }}
+      />
 
     </div>
   )

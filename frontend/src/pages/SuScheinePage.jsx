@@ -2,12 +2,49 @@ import { Fragment, useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { contractorsApi, documentsApi } from '../lib/api'
 import { suscheineApi } from '../lib/suscheine'
+import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
 
 function formatDate(value) {
   if (!value) return '—'
+  const raw = String(value)
+  const iso = raw.includes('T') ? raw.split('T')[0] : raw
+  const parts = iso.split('-')
+  if (parts.length === 3) {
+    const [y, m, d] = parts
+    if (y && m && d) return `${d.padStart(2, '0')}.${m.padStart(2, '0')}.${y}`
+  }
   const date = new Date(value)
-  if (Number.isNaN(date.getTime())) return value
-  return date.toLocaleDateString('de-DE')
+  if (Number.isNaN(date.getTime())) return raw
+  const dd = String(date.getDate()).padStart(2, '0')
+  const mm = String(date.getMonth() + 1).padStart(2, '0')
+  const yyyy = date.getFullYear()
+  return `${dd}.${mm}.${yyyy}`
+}
+
+function stripMarkdownBold(text) {
+  return String(text || '').replace(/\*\*/g, '')
+}
+
+function ownerKindLabel(kind) {
+  if (kind === 'contractor') return 'Subunternehmer'
+  if (kind === 'supplier') return 'Lieferant'
+  if (kind === 'customer') return 'Kunde'
+  if (kind === 'none') return 'Ohne Zuordnung'
+  return kind || '—'
+}
+
+function reviewStatusLabel(status) {
+  const map = {
+    imported: 'importiert',
+    extracted: 'extrahiert',
+    classified: 'klassifiziert',
+    matched: 'gematcht',
+    ambiguous: 'mehrdeutig',
+    missing_context: 'Kontext fehlt',
+    validated: 'validiert',
+    rejected: 'abgelehnt',
+  }
+  return map[status] || status || '—'
 }
 
 function expiryStatus(validUntil) {
@@ -46,6 +83,26 @@ function fileStatusBadge(status) {
   return <span className="rounded border border-border-glow/60 px-2 py-0.5 text-[10px] uppercase tracking-wider text-text-muted">{status || '—'}</span>
 }
 
+function fileStatusLabel(status) {
+  if (status === 'ok' || status === 'ok_fallback') return 'Datei ok'
+  if (status === 'missing_file') return 'Datei fehlt'
+  return status || '—'
+}
+
+function contractorDisplayName(owner) {
+  if (!owner) return '—'
+  return `${owner.contractor_first_name || ''} ${owner.contractor_name || ''}`.trim() || '—'
+}
+
+function displayFilename(doc) {
+  return doc?.new_filename || doc?.original_filename || '—'
+}
+
+function documentTypeLabel(doc, docTypeMap) {
+  const type = docTypeMap.get(String(doc.document_type_id))
+  return type?.label_de || type?.code || '—'
+}
+
 function normalize(text) {
   return String(text || '').toLowerCase()
 }
@@ -58,14 +115,68 @@ function readableError(error) {
   return error?.message || 'unbekannt'
 }
 
+function MetaField({ label, value }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-[10px] uppercase tracking-[0.14em] text-text-muted">{label}</p>
+      <p className="mt-0.5 break-words text-sm text-text-primary">{value || '—'}</p>
+    </div>
+  )
+}
+
+function ExpandedDocumentMeta({ doc, docTypeMap, owner }) {
+  const fields = [
+    ['Dateiname', displayFilename(doc)],
+    ['Original', doc.original_filename],
+    ['Dokumenttyp', documentTypeLabel(doc, docTypeMap)],
+    ['Validierung', reviewStatusLabel(doc.review_status)],
+    ['Referenz', doc.reference_no],
+    ['Besitzer', ownerKindLabel(doc.owner_kind)],
+    ['Name', contractorDisplayName(owner)],
+    ['Erfassung', formatDate(doc.created_at)],
+    ['Dokumentdatum', formatDate(doc.valid_from)],
+    ['Ablaufdatum', formatDate(doc.valid_until)],
+    ['Dateistatus', fileStatusLabel(doc.file_status)],
+    ['Quelle', doc.source],
+    ['MIME', doc.mime_type],
+    ['Größe', doc.size_bytes ? `${doc.size_bytes} B` : null],
+    ['Hash', doc.content_hash],
+    ['Pfad', doc.resolved_file_path || doc.file_path],
+    ['SharePoint', doc.sharepoint_copy_status],
+  ]
+
+  return (
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      {fields.map(([label, value]) => (
+        <MetaField key={label} label={label} value={value} />
+      ))}
+      {doc.sharepoint_web_url ? (
+        <div className="min-w-0 sm:col-span-2">
+          <p className="text-[10px] uppercase tracking-[0.14em] text-text-muted">SharePoint Link</p>
+          <a
+            className="mt-0.5 inline-block break-all text-sm text-accent-soft underline"
+            href={doc.sharepoint_web_url}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {doc.sharepoint_web_url}
+          </a>
+        </div>
+      ) : null}
+    </div>
+  )
+}
+
 export function SuScheinePage() {
   const [q, setQ] = useState('')
-  const [ownerFilter, setOwnerFilter] = useState('all')
+  const [ownerFilter, setOwnerFilter] = useState('contractor')
   const [expandedRows, setExpandedRows] = useState({})
   const [selectedDocId, setSelectedDocId] = useState(null)
   const [viewerBlobUrl, setViewerBlobUrl] = useState('')
   const [viewerLoading, setViewerLoading] = useState(false)
   const [viewerError, setViewerError] = useState('')
+  const [reclassifyDoc, setReclassifyDoc] = useState(null)
 
   const docsQuery = useQuery({
     queryKey: ['suscheine-list', ownerFilter, q],
@@ -106,15 +217,14 @@ export function SuScheinePage() {
       if (!query) return true
       return [
         row.original_filename,
+        row.new_filename,
         row.reference_no,
-        row.owner_kind,
         row.content_hash,
         row.ocr_text,
         row.translation_text_de,
         type?.label_de,
         type?.code,
-        owner?.contractor_name,
-        owner?.contractor_first_name,
+        contractorDisplayName(owner),
       ]
         .map((x) => normalize(x))
         .join(' ')
@@ -225,21 +335,23 @@ export function SuScheinePage() {
         )}
         {!docsQuery.isLoading && !docsQuery.isError && (
           <div className="mt-3 overflow-x-auto">
-            <table className="w-full min-w-[1200px] table-fixed border-collapse text-xs">
+            <table className="w-full min-w-[1100px] table-fixed border-collapse text-xs">
               <colgroup>
-                <col className="w-[26%]" />
                 <col className="w-[16%]" />
-                <col className="w-[15%]" />
+                <col className="w-[20%]" />
+                <col className="w-[14%]" />
                 <col className="w-[10%]" />
                 <col className="w-[10%]" />
-                <col className="w-[10%]" />
-                <col className="w-[13%]" />
+                <col className="w-[9%]" />
+                <col className="w-[9%]" />
+                <col className="w-[7%]" />
               </colgroup>
               <thead className="bg-bg-elev/60 text-text-muted uppercase tracking-[0.16em]">
                 <tr className="border-b border-border-glow/60">
-                  <th className="px-2 py-2 text-left">Datei</th>
                   <th className="px-2 py-2 text-left">Besitzer</th>
+                  <th className="px-2 py-2 text-left">Dateiname</th>
                   <th className="px-2 py-2 text-left">Typ</th>
+                  <th className="px-2 py-2 text-left">Dokumentdatum</th>
                   <th className="px-2 py-2 text-left">Ablaufdatum</th>
                   <th className="px-2 py-2 text-left">Status</th>
                   <th className="px-2 py-2 text-left">Datei</th>
@@ -248,10 +360,10 @@ export function SuScheinePage() {
               </thead>
               <tbody>
                 {rows.map((doc) => {
-                  const status = expiryStatus(doc.valid_until)
                   const owner = contractorMap.get(String(doc.owner_id))
-                  const type = docTypeMap.get(String(doc.document_type_id))
                   const expanded = Boolean(expandedRows[doc.id])
+                  const germanText = stripMarkdownBold(doc.translation_text_de)
+                  const expiry = expiryStatus(doc.valid_until)
                   return (
                     <Fragment key={doc.id}>
                       <tr
@@ -260,26 +372,39 @@ export function SuScheinePage() {
                           setExpandedRows((prev) => ({ ...prev, [doc.id]: !prev[doc.id] }))
                         }
                       >
-                        <td className="px-2 py-2 text-text-primary">
-                          <p className="break-words leading-5">{doc.original_filename || '—'}</p>
-                          <p className="mt-1 text-text-faint">{doc.reference_no || '—'}</p>
+                        <td className="px-2 py-2.5">
+                          <p className="text-sm font-semibold leading-snug text-text-primary">
+                            {contractorDisplayName(owner)}
+                          </p>
+                          <p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-text-muted">
+                            {ownerKindLabel(doc.owner_kind)}
+                          </p>
                         </td>
-                        <td className="px-2 py-2 text-text-muted">
-                          <p>{doc.owner_kind || '—'}</p>
-                          <p className="break-words">{owner ? `${owner.contractor_name} ${owner.contractor_first_name || ''}`.trim() : doc.owner_id || '—'}</p>
+                        <td className="px-2 py-2.5 text-sm leading-snug text-text-primary">
+                          <p className="break-words">{displayFilename(doc)}</p>
                         </td>
-                        <td className="px-2 py-2 text-text-muted">
-                          <p>{type?.label_de || type?.code || doc.document_type_id}</p>
-                          <p className="text-text-faint">{doc.review_status || '—'}</p>
+                        <td className="px-2 py-2.5">
+                          <p className="text-sm font-semibold leading-snug text-text-primary">
+                            {documentTypeLabel(doc, docTypeMap)}
+                          </p>
+                          <p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-text-muted">
+                            {reviewStatusLabel(doc.review_status)}
+                          </p>
                         </td>
-                        <td className="px-2 py-2 text-text-muted">{formatDate(doc.valid_until)}</td>
-                        <td className="px-2 py-2">
-                          <span className={`inline-flex rounded border px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] ${certColor(status)}`}>
-                            {certText(status)}
+                        <td className="px-2 py-2.5">
+                          <p className="text-sm font-semibold text-text-primary">{formatDate(doc.valid_from)}</p>
+                          <p className="mt-1 text-[10px] text-text-muted">Erfassung {formatDate(doc.created_at)}</p>
+                        </td>
+                        <td className="px-2 py-2.5 text-sm font-semibold text-text-primary">
+                          {formatDate(doc.valid_until)}
+                        </td>
+                        <td className="px-2 py-2.5">
+                          <span className={`inline-flex rounded border px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] ${certColor(expiry)}`}>
+                            {certText(expiry)}
                           </span>
                         </td>
-                        <td className="px-2 py-2">{fileStatusBadge(doc.file_status)}</td>
-                        <td className="px-2 py-2">
+                        <td className="px-2 py-2.5">{fileStatusBadge(doc.file_status)}</td>
+                        <td className="px-2 py-2.5">
                           <button
                             type="button"
                             className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
@@ -294,35 +419,39 @@ export function SuScheinePage() {
                       </tr>
                       {expanded && (
                         <tr className="border-b border-border-glow/40 bg-bg-elev/30">
-                          <td colSpan={7} className="px-3 py-3">
-                            <div className="grid gap-3 md:grid-cols-2">
-                              <div className="rounded border border-border-glow bg-bg-base/30 p-3">
-                                <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Polnisch (OCR)</p>
-                                <p className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-xs text-text-muted">
-                                  {doc.ocr_text || '—'}
+                          <td colSpan={8} className="px-3 py-4">
+                            <div className="grid gap-4 lg:grid-cols-2">
+                              <div className="rounded border border-border-glow bg-bg-base/40 p-4">
+                                <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">
+                                  Deutsch (Übersetzung)
                                 </p>
+                                <textarea
+                                  readOnly
+                                  value={germanText || '—'}
+                                  rows={Math.max(4, (germanText || '—').split('\n').length + 1)}
+                                  className="mt-2 w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-sm leading-relaxed text-text-primary outline-none"
+                                  onClick={(event) => event.stopPropagation()}
+                                />
                               </div>
-                              <div className="rounded border border-border-glow bg-bg-base/30 p-3">
-                                <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Deutsch (Übersetzung)</p>
-                                <p className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap text-xs text-text-muted">
-                                  {doc.translation_text_de || '—'}
+                              <div className="rounded border border-border-glow bg-bg-base/40 p-4">
+                                <p className="mb-3 text-[10px] uppercase tracking-[0.18em] text-text-muted">
+                                  Dokumentinformationen
                                 </p>
+                                <ExpandedDocumentMeta doc={doc} docTypeMap={docTypeMap} owner={owner} />
                               </div>
                             </div>
-                            {doc.sharepoint_web_url && (
-                              <div className="mt-3 rounded border border-border-glow bg-bg-base/30 p-3">
-                                <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">SharePoint Link</p>
-                                <a
-                                  className="mt-1 inline-block break-all text-xs text-accent-soft underline"
-                                  href={doc.sharepoint_web_url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  onClick={(event) => event.stopPropagation()}
-                                >
-                                  {doc.sharepoint_web_url}
-                                </a>
-                              </div>
-                            )}
+                            <div className="mt-3">
+                              <button
+                                type="button"
+                                className="rounded border border-accent-soft/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  setReclassifyDoc(doc)
+                                }}
+                              >
+                                Neuklassifizieren
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       )}
@@ -331,7 +460,7 @@ export function SuScheinePage() {
                 })}
                 {!rows.length && (
                   <tr>
-                    <td colSpan={7} className="px-2 py-4 text-sm text-text-muted">
+                    <td colSpan={8} className="px-2 py-4 text-sm text-text-muted">
                       Keine passenden Einträge.
                     </td>
                   </tr>
@@ -354,7 +483,7 @@ export function SuScheinePage() {
             <div className="flex items-center justify-between border-b border-border-glow pb-2">
               <div>
                 <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Dokumentenviewer</p>
-                <p className="mt-1 text-sm text-text-primary">{selectedDoc?.original_filename || 'Dokument'}</p>
+                <p className="mt-1 text-sm text-text-primary">{displayFilename(selectedDoc)}</p>
               </div>
               <div className="flex items-center gap-2">
                 {viewerBlobUrl && (
@@ -375,18 +504,23 @@ export function SuScheinePage() {
                 </button>
               </div>
             </div>
-            <div className="mt-3 grid gap-3 md:grid-cols-2">
-              <div className="rounded border border-border-glow bg-bg-base/30 p-3">
-                <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Polnisch (OCR)</p>
-                <p className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap text-xs text-text-muted">
-                  {selectedDoc?.ocr_text || '—'}
-                </p>
-              </div>
-              <div className="rounded border border-border-glow bg-bg-base/30 p-3">
+            <div className="mt-3 grid gap-3 lg:grid-cols-2">
+              <div className="rounded border border-border-glow bg-bg-base/40 p-3">
                 <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Deutsch (Übersetzung)</p>
-                <p className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap text-xs text-text-muted">
-                  {selectedDoc?.translation_text_de || '—'}
-                </p>
+                <textarea
+                  readOnly
+                  value={stripMarkdownBold(selectedDoc?.translation_text_de) || '—'}
+                  rows={Math.max(4, stripMarkdownBold(selectedDoc?.translation_text_de || '—').split('\n').length + 1)}
+                  className="mt-2 w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-sm leading-relaxed text-text-primary outline-none"
+                />
+              </div>
+              <div className="rounded border border-border-glow bg-bg-base/40 p-3">
+                <p className="mb-3 text-[10px] uppercase tracking-[0.18em] text-text-muted">Dokumentinformationen</p>
+                <ExpandedDocumentMeta
+                  doc={selectedDoc}
+                  docTypeMap={docTypeMap}
+                  owner={contractorMap.get(String(selectedDoc?.owner_id))}
+                />
               </div>
             </div>
             <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-2">
@@ -407,6 +541,17 @@ export function SuScheinePage() {
           </section>
         </div>
       )}
+
+      <ReclassifyDialog
+        open={Boolean(reclassifyDoc)}
+        onClose={() => setReclassifyDoc(null)}
+        scope="committed-document"
+        targetId={reclassifyDoc?.id || ''}
+        initialDocumentTypeCode={docTypeMap.get(String(reclassifyDoc?.document_type_id || ''))?.code || ''}
+        initialEntityKind={reclassifyDoc?.owner_kind === 'contractor' ? 'subunternehmer' : reclassifyDoc?.owner_kind || 'unknown'}
+        initialPrematchEntityId={reclassifyDoc?.owner_id || ''}
+        onApplied={() => docsQuery.refetch()}
+      />
     </div>
   )
 }

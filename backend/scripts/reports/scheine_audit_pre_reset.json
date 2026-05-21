@@ -1,0 +1,2766 @@
+{
+  "generated_at": "2026-05-21T08:04:01.486786+00:00",
+  "summary": {
+    "total_scheine": 158,
+    "primary_ok": 134,
+    "rename_only": 0,
+    "hash_fallback": 0,
+    "missing": 24,
+    "raw_email_orphans": 25,
+    "unique_orphan_messages": 21,
+    "ingested_via_counts": {
+      "mail_stage": 25,
+      "sharepoint_import": 133
+    },
+    "path_audit_ok": 56,
+    "path_audit_issues": 102
+  },
+  "orphan_messages": [
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadosoqeaaa",
+      "documents": [
+        {
+          "document_id": "b48cfa12-42e9-4d17-8957-3d718ddf500c",
+          "original_filename": "pdf24_umgewandelt.pdf",
+          "owner_kind": "OwnerKind.supplier",
+          "owner_id": "a12ac7b7-cb8d-4df9-8764-a5fa4d748530",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadosoqeaaa/pdf24_umgewandelt.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadosoqeaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadsg98yaaa",
+      "documents": [
+        {
+          "document_id": "4710329b-6374-4af5-8f64-e728e87f019a",
+          "original_filename": "2026-05-20_a1_bescheinigung_sekreta.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "cedb9632-09ae-45cb-ad94-bbb28d408394",
+          "document_type_code": "DocumentTypeCode.a1",
+          "document_type_label": "A1 Bescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadsg98yaaa/a1-sig_19_2_1_.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadsg98yaaa",
+          "sharepoint_item_id": "0133P2DGG7YELIFO73T5HYAZ4COKLZKQOV"
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadxrwkmaaa",
+      "documents": [
+        {
+          "document_id": "9c5ac889-b8c9-4929-8676-b0ef304a7939",
+          "original_filename": "2026-05-20_steuerbescheinigung_peitzsch.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "849ed039-a568-47ce-921c-a320a78f46d0",
+          "document_type_code": "DocumentTypeCode.tax_certificate",
+          "document_type_label": "Steuerbescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadxrwkmaaa/Beleg_2025-10-11_170718_Ronny.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadxrwkmaaa",
+          "sharepoint_item_id": "0133P2DGEQDV6ZC4V6S5BI55O7ZYH75TW4"
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaefstl9aaa",
+      "documents": [
+        {
+          "document_id": "9cf9e675-7d91-4d4c-a271-65401fe09a76",
+          "original_filename": "att.m4EIm0guD1cf_opW0eH-0tcemg0jUr6LBb8LBYtEHFc.jpeg",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "4c0a5f30-5b56-4168-a250-78e4599a85bb",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaefstl9aaa/att.m4EIm0guD1cf_opW0eH-0tcemg0jUr6LBb8LBYtEHFc.jpeg",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaefstl9aaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmdaaa",
+      "documents": [
+        {
+          "document_id": "197f80fb-3e7f-4154-ba14-0dc4d0560230",
+          "original_filename": "PCL.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmdaaa/PCL.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmdaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmfaaa",
+      "documents": [
+        {
+          "document_id": "550427aa-4b04-440b-9fa3-081ec71cde03",
+          "original_filename": "PCL.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmfaaa/PCL.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmfaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmgaaa",
+      "documents": [
+        {
+          "document_id": "8d813250-7a15-4ff2-9585-5d454f036919",
+          "original_filename": "Zaświadczenie - tworzywa sztuczne Marcin Walewski 63_07 _2025 Marcin Walewski.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+          "document_type_code": "DocumentTypeCode.other_proof",
+          "document_type_label": "Sonstiger Nachweis",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmgaaa/Zas_wiadczenie_-_tworzywa_sztuczne_Marcin_Walewski_63_07__2025_Marcin_Walewski.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmgaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmjaaa",
+      "documents": [
+        {
+          "document_id": "567016ec-c8d7-4beb-9a1f-6a584f96a357",
+          "original_filename": "Whiteboard Meeting.pdf",
+          "owner_kind": "OwnerKind.customer",
+          "owner_id": "d60bb845-2dc0-436b-b2ea-06154f33c5f1",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmjaaa/Whiteboard_Meeting.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmjaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa",
+      "documents": [
+        {
+          "document_id": "fe1a7329-e460-4a61-97fd-12063694004f",
+          "original_filename": "IMG-20260121-WA0015.jpg",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "53345778-545e-41f6-bbe6-2759886b4aa4",
+          "document_type_code": "DocumentTypeCode.a1",
+          "document_type_label": "A1 Bescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0015.jpg",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa",
+          "sharepoint_item_id": null
+        },
+        {
+          "document_id": "9d0a5f61-4d1f-4ae7-9142-c3b6961205ee",
+          "original_filename": "IMG-20260121-WA0014.jpg",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "53345778-545e-41f6-bbe6-2759886b4aa4",
+          "document_type_code": "DocumentTypeCode.a1",
+          "document_type_label": "A1 Bescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0014.jpg",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa",
+          "sharepoint_item_id": null
+        },
+        {
+          "document_id": "ba71466a-59ba-46d0-b61f-93ded67a888f",
+          "original_filename": "IMG-20260121-WA0016.jpg",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "53345778-545e-41f6-bbe6-2759886b4aa4",
+          "document_type_code": "DocumentTypeCode.a1",
+          "document_type_label": "A1 Bescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0016.jpg",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaep4lpdaaa",
+      "documents": [
+        {
+          "document_id": "55615d54-e60e-4cc8-a28d-c4475a463930",
+          "original_filename": "IASP eUS.pdf",
+          "owner_kind": "OwnerKind.supplier",
+          "owner_id": "1b47ce87-9909-41aa-9bdf-e3e6a55b32fb",
+          "document_type_code": "DocumentTypeCode.tax_certificate",
+          "document_type_label": "Steuerbescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaep4lpdaaa/IASP_eUS.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaep4lpdaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaequcfaaa",
+      "documents": [
+        {
+          "document_id": "945205b2-807d-4430-b458-956bbd7c6224",
+          "original_filename": "Rahmenvertrag-Vorlage.docx",
+          "owner_kind": "OwnerKind.supplier",
+          "owner_id": "6156bd6f-57eb-499e-a5e8-3d7d6701732a",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaequcfaaa/Rahmenvertrag-Vorlage.docx",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaequcfaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyfaaa",
+      "documents": [
+        {
+          "document_id": "b189dacc-b8d2-47dd-b572-84604efca925",
+          "original_filename": "A1 2025-2026.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "6be76f09-de64-4010-b0d8-36d07a199939",
+          "document_type_code": "DocumentTypeCode.a1",
+          "document_type_label": "A1 Bescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyfaaa/A1_2025-2026.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyfaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqygaaa",
+      "documents": [
+        {
+          "document_id": "8d2e1ccc-53e5-4fbf-b830-c3378f3ab5be",
+          "original_filename": "3E4CC642-C8DC-4F8E-B8F9-CA750CFD9A9E.jpeg",
+          "owner_kind": "OwnerKind.customer",
+          "owner_id": "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqygaaa/3E4CC642-C8DC-4F8E-B8F9-CA750CFD9A9E.jpeg",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqygaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa",
+      "documents": [
+        {
+          "document_id": "450cd86f-2aad-4d6a-843a-d2bb5beafbba",
+          "original_filename": "VHV vorausgefüllt.pdf",
+          "owner_kind": "OwnerKind.supplier",
+          "owner_id": "53282150-3f30-42bd-9b33-c702c7d1606a",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/VHV_vorausgef_llt.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa",
+          "sharepoint_item_id": null
+        },
+        {
+          "document_id": "e45f5049-94b7-448a-bd9b-4a688505606f",
+          "original_filename": "BWA 2025.pdf",
+          "owner_kind": "OwnerKind.supplier",
+          "owner_id": "53282150-3f30-42bd-9b33-c702c7d1606a",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/BWA_2025.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa",
+          "sharepoint_item_id": null
+        },
+        {
+          "document_id": "58099704-b6d7-46ca-8174-5c8468a5caa8",
+          "original_filename": "VHV Original.pdf",
+          "owner_kind": "OwnerKind.supplier",
+          "owner_id": "53282150-3f30-42bd-9b33-c702c7d1606a",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/VHV_Original.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgieaaa",
+      "documents": [
+        {
+          "document_id": "1c9c15a0-28cd-4045-ac3e-33ff4fa28082",
+          "original_filename": "2B5B25F3-3B5E-41EE-B0E6-BEA0E5D621C7.jpeg",
+          "owner_kind": "OwnerKind.customer",
+          "owner_id": "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgieaaa/2B5B25F3-3B5E-41EE-B0E6-BEA0E5D621C7.jpeg",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgieaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgifaaa",
+      "documents": [
+        {
+          "document_id": "e27490ce-f076-4ca2-a4e2-364f6dd7b12f",
+          "original_filename": "Equipment BASF.pdf",
+          "owner_kind": "OwnerKind.customer",
+          "owner_id": "d60bb845-2dc0-436b-b2ea-06154f33c5f1",
+          "document_type_code": "DocumentTypeCode.other",
+          "document_type_label": "Sonstiges Dokument",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgifaaa/Equipment_BASF.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgifaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgijaaa",
+      "documents": [
+        {
+          "document_id": "5c7ce0a5-6c31-44b0-b3ec-61a0706bd237",
+          "original_filename": "A1 Łukasz Kamiński.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "8f6ccb0e-795e-4ab6-9007-d56bcea06340",
+          "document_type_code": "DocumentTypeCode.a1",
+          "document_type_label": "A1 Bescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgijaaa/A1_ukasz_Kami_ski.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgijaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgikaaa",
+      "documents": [
+        {
+          "document_id": "89093057-8736-4c17-b207-82e72355b628",
+          "original_filename": "A1- Przemysław Horbacz.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "8f6ccb0e-795e-4ab6-9007-d56bcea06340",
+          "document_type_code": "DocumentTypeCode.a1",
+          "document_type_label": "A1 Bescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgikaaa/A1-_Przemys_aw_Horbacz.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgikaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgilaaa",
+      "documents": [
+        {
+          "document_id": "dd501721-7714-4526-8242-d23d3df0e9ce",
+          "original_filename": "A1-Krystian Świca.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "8f6ccb0e-795e-4ab6-9007-d56bcea06340",
+          "document_type_code": "DocumentTypeCode.a1",
+          "document_type_label": "A1 Bescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgilaaa/A1-Krystian_wica.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgilaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafox4ltaaa",
+      "documents": [
+        {
+          "document_id": "9ec5c7f8-bb24-46c7-915d-de36c8f6846c",
+          "original_filename": "A1 MAKOWSKI.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": null,
+          "document_type_code": "DocumentTypeCode.a1",
+          "document_type_label": "A1 Bescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "missing_file",
+          "bucket": "missing",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafox4ltaaa/A1_MAKOWSKI.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": null,
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafox4ltaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    },
+    {
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafptvgsaaa",
+      "documents": [
+        {
+          "document_id": "39e0ae25-e353-495b-bba1-9e889a49221f",
+          "original_filename": "VAT5UE.pdf",
+          "owner_kind": "OwnerKind.contractor",
+          "owner_id": "5b328ffa-6a43-4b9e-865a-85f10ccb6c38",
+          "document_type_code": "DocumentTypeCode.tax_certificate",
+          "document_type_label": "Steuerbescheinigung",
+          "ingested_via": "mail_stage",
+          "file_status": "ok",
+          "bucket": "primary_ok",
+          "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafptvgsaaa/VAT5UE.pdf",
+          "canonical_on_disk": [],
+          "hash_fallback_path": "/root/askb/datastore/committed/documents/subunternehmer/5b328ffa6a434b9e865a85f10ccb6c38/taxcertificate/2026/072e92a83a7a_VAT5UE.pdf",
+          "mailbox": "kaiaskbeu",
+          "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafptvgsaaa",
+          "sharepoint_item_id": null
+        }
+      ]
+    }
+  ],
+  "orphans": [
+    {
+      "document_id": "9ec5c7f8-bb24-46c7-915d-de36c8f6846c",
+      "original_filename": "A1 MAKOWSKI.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": null,
+      "document_type_code": "DocumentTypeCode.a1",
+      "document_type_label": "A1 Bescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafox4ltaaa/A1_MAKOWSKI.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafox4ltaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "b48cfa12-42e9-4d17-8957-3d718ddf500c",
+      "original_filename": "pdf24_umgewandelt.pdf",
+      "owner_kind": "OwnerKind.supplier",
+      "owner_id": "a12ac7b7-cb8d-4df9-8764-a5fa4d748530",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadosoqeaaa/pdf24_umgewandelt.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadosoqeaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "197f80fb-3e7f-4154-ba14-0dc4d0560230",
+      "original_filename": "PCL.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmdaaa/PCL.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmdaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "567016ec-c8d7-4beb-9a1f-6a584f96a357",
+      "original_filename": "Whiteboard Meeting.pdf",
+      "owner_kind": "OwnerKind.customer",
+      "owner_id": "d60bb845-2dc0-436b-b2ea-06154f33c5f1",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmjaaa/Whiteboard_Meeting.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmjaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "550427aa-4b04-440b-9fa3-081ec71cde03",
+      "original_filename": "PCL.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmfaaa/PCL.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmfaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "fe1a7329-e460-4a61-97fd-12063694004f",
+      "original_filename": "IMG-20260121-WA0015.jpg",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "53345778-545e-41f6-bbe6-2759886b4aa4",
+      "document_type_code": "DocumentTypeCode.a1",
+      "document_type_label": "A1 Bescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0015.jpg",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "9d0a5f61-4d1f-4ae7-9142-c3b6961205ee",
+      "original_filename": "IMG-20260121-WA0014.jpg",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "53345778-545e-41f6-bbe6-2759886b4aa4",
+      "document_type_code": "DocumentTypeCode.a1",
+      "document_type_label": "A1 Bescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0014.jpg",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "ba71466a-59ba-46d0-b61f-93ded67a888f",
+      "original_filename": "IMG-20260121-WA0016.jpg",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "53345778-545e-41f6-bbe6-2759886b4aa4",
+      "document_type_code": "DocumentTypeCode.a1",
+      "document_type_label": "A1 Bescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0016.jpg",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "8d813250-7a15-4ff2-9585-5d454f036919",
+      "original_filename": "Zaświadczenie - tworzywa sztuczne Marcin Walewski 63_07 _2025 Marcin Walewski.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+      "document_type_code": "DocumentTypeCode.other_proof",
+      "document_type_label": "Sonstiger Nachweis",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmgaaa/Zas_wiadczenie_-_tworzywa_sztuczne_Marcin_Walewski_63_07__2025_Marcin_Walewski.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmgaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "55615d54-e60e-4cc8-a28d-c4475a463930",
+      "original_filename": "IASP eUS.pdf",
+      "owner_kind": "OwnerKind.supplier",
+      "owner_id": "1b47ce87-9909-41aa-9bdf-e3e6a55b32fb",
+      "document_type_code": "DocumentTypeCode.tax_certificate",
+      "document_type_label": "Steuerbescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaep4lpdaaa/IASP_eUS.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaep4lpdaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "9cf9e675-7d91-4d4c-a271-65401fe09a76",
+      "original_filename": "att.m4EIm0guD1cf_opW0eH-0tcemg0jUr6LBb8LBYtEHFc.jpeg",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "4c0a5f30-5b56-4168-a250-78e4599a85bb",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaefstl9aaa/att.m4EIm0guD1cf_opW0eH-0tcemg0jUr6LBb8LBYtEHFc.jpeg",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaefstl9aaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "39e0ae25-e353-495b-bba1-9e889a49221f",
+      "original_filename": "VAT5UE.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "5b328ffa-6a43-4b9e-865a-85f10ccb6c38",
+      "document_type_code": "DocumentTypeCode.tax_certificate",
+      "document_type_label": "Steuerbescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "ok",
+      "bucket": "primary_ok",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafptvgsaaa/VAT5UE.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": "/root/askb/datastore/committed/documents/subunternehmer/5b328ffa6a434b9e865a85f10ccb6c38/taxcertificate/2026/072e92a83a7a_VAT5UE.pdf",
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafptvgsaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "dd501721-7714-4526-8242-d23d3df0e9ce",
+      "original_filename": "A1-Krystian Świca.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "8f6ccb0e-795e-4ab6-9007-d56bcea06340",
+      "document_type_code": "DocumentTypeCode.a1",
+      "document_type_label": "A1 Bescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgilaaa/A1-Krystian_wica.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgilaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "5c7ce0a5-6c31-44b0-b3ec-61a0706bd237",
+      "original_filename": "A1 Łukasz Kamiński.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "8f6ccb0e-795e-4ab6-9007-d56bcea06340",
+      "document_type_code": "DocumentTypeCode.a1",
+      "document_type_label": "A1 Bescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgijaaa/A1_ukasz_Kami_ski.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgijaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "e27490ce-f076-4ca2-a4e2-364f6dd7b12f",
+      "original_filename": "Equipment BASF.pdf",
+      "owner_kind": "OwnerKind.customer",
+      "owner_id": "d60bb845-2dc0-436b-b2ea-06154f33c5f1",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgifaaa/Equipment_BASF.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgifaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "89093057-8736-4c17-b207-82e72355b628",
+      "original_filename": "A1- Przemysław Horbacz.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "8f6ccb0e-795e-4ab6-9007-d56bcea06340",
+      "document_type_code": "DocumentTypeCode.a1",
+      "document_type_label": "A1 Bescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgikaaa/A1-_Przemys_aw_Horbacz.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgikaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "450cd86f-2aad-4d6a-843a-d2bb5beafbba",
+      "original_filename": "VHV vorausgefüllt.pdf",
+      "owner_kind": "OwnerKind.supplier",
+      "owner_id": "53282150-3f30-42bd-9b33-c702c7d1606a",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/VHV_vorausgef_llt.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "e45f5049-94b7-448a-bd9b-4a688505606f",
+      "original_filename": "BWA 2025.pdf",
+      "owner_kind": "OwnerKind.supplier",
+      "owner_id": "53282150-3f30-42bd-9b33-c702c7d1606a",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/BWA_2025.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "58099704-b6d7-46ca-8174-5c8468a5caa8",
+      "original_filename": "VHV Original.pdf",
+      "owner_kind": "OwnerKind.supplier",
+      "owner_id": "53282150-3f30-42bd-9b33-c702c7d1606a",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/VHV_Original.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "b189dacc-b8d2-47dd-b572-84604efca925",
+      "original_filename": "A1 2025-2026.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "6be76f09-de64-4010-b0d8-36d07a199939",
+      "document_type_code": "DocumentTypeCode.a1",
+      "document_type_label": "A1 Bescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyfaaa/A1_2025-2026.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyfaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "1c9c15a0-28cd-4045-ac3e-33ff4fa28082",
+      "original_filename": "2B5B25F3-3B5E-41EE-B0E6-BEA0E5D621C7.jpeg",
+      "owner_kind": "OwnerKind.customer",
+      "owner_id": "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgieaaa/2B5B25F3-3B5E-41EE-B0E6-BEA0E5D621C7.jpeg",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgieaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "8d2e1ccc-53e5-4fbf-b830-c3378f3ab5be",
+      "original_filename": "3E4CC642-C8DC-4F8E-B8F9-CA750CFD9A9E.jpeg",
+      "owner_kind": "OwnerKind.customer",
+      "owner_id": "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqygaaa/3E4CC642-C8DC-4F8E-B8F9-CA750CFD9A9E.jpeg",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqygaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "945205b2-807d-4430-b458-956bbd7c6224",
+      "original_filename": "Rahmenvertrag-Vorlage.docx",
+      "owner_kind": "OwnerKind.supplier",
+      "owner_id": "6156bd6f-57eb-499e-a5e8-3d7d6701732a",
+      "document_type_code": "DocumentTypeCode.other",
+      "document_type_label": "Sonstiges Dokument",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaequcfaaa/Rahmenvertrag-Vorlage.docx",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaequcfaaa",
+      "sharepoint_item_id": null
+    },
+    {
+      "document_id": "9c5ac889-b8c9-4929-8676-b0ef304a7939",
+      "original_filename": "2026-05-20_steuerbescheinigung_peitzsch.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "849ed039-a568-47ce-921c-a320a78f46d0",
+      "document_type_code": "DocumentTypeCode.tax_certificate",
+      "document_type_label": "Steuerbescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadxrwkmaaa/Beleg_2025-10-11_170718_Ronny.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadxrwkmaaa",
+      "sharepoint_item_id": "0133P2DGEQDV6ZC4V6S5BI55O7ZYH75TW4"
+    },
+    {
+      "document_id": "4710329b-6374-4af5-8f64-e728e87f019a",
+      "original_filename": "2026-05-20_a1_bescheinigung_sekreta.pdf",
+      "owner_kind": "OwnerKind.contractor",
+      "owner_id": "cedb9632-09ae-45cb-ad94-bbb28d408394",
+      "document_type_code": "DocumentTypeCode.a1",
+      "document_type_label": "A1 Bescheinigung",
+      "ingested_via": "mail_stage",
+      "file_status": "missing_file",
+      "bucket": "missing",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadsg98yaaa/a1-sig_19_2_1_.pdf",
+      "canonical_on_disk": [],
+      "hash_fallback_path": null,
+      "mailbox": "kaiaskbeu",
+      "message_id_o365": "aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadsg98yaaa",
+      "sharepoint_item_id": "0133P2DGG7YELIFO73T5HYAZ4COKLZKQOV"
+    }
+  ],
+  "path_audit_issues": [
+    {
+      "document_id": "b48cfa12-42e9-4d17-8957-3d718ddf500c",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadosoqeaaa/pdf24_umgewandelt.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadosoqeaaa/pdf24_umgewandelt.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "pdf24_umgewandelt.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "4710329b-6374-4af5-8f64-e728e87f019a",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadsg98yaaa/a1-sig_19_2_1_.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadsg98yaaa/a1-sig_19_2_1_.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-05-20_a1_bescheinigung_sekreta.pdf",
+      "basename": "a1-sig_19_2_1_.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk",
+        "filename_mismatch"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "9c5ac889-b8c9-4929-8676-b0ef304a7939",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadxrwkmaaa/Beleg_2025-10-11_170718_Ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaadxrwkmaaa/Beleg_2025-10-11_170718_Ronny.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-05-20_steuerbescheinigung_peitzsch.pdf",
+      "basename": "Beleg_2025-10-11_170718_Ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk",
+        "filename_mismatch"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "945205b2-807d-4430-b458-956bbd7c6224",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaequcfaaa/Rahmenvertrag-Vorlage.docx",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaequcfaaa/Rahmenvertrag-Vorlage.docx",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "Rahmenvertrag-Vorlage.docx",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "b189dacc-b8d2-47dd-b572-84604efca925",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyfaaa/A1_2025-2026.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyfaaa/A1_2025-2026.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "A1_2025-2026.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "8d2e1ccc-53e5-4fbf-b830-c3378f3ab5be",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqygaaa/3E4CC642-C8DC-4F8E-B8F9-CA750CFD9A9E.jpeg",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqygaaa/3E4CC642-C8DC-4F8E-B8F9-CA750CFD9A9E.jpeg",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "3E4CC642-C8DC-4F8E-B8F9-CA750CFD9A9E.jpeg",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "58099704-b6d7-46ca-8174-5c8468a5caa8",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/VHV_Original.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/VHV_Original.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "VHV_Original.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "450cd86f-2aad-4d6a-843a-d2bb5beafbba",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/VHV_vorausgef_llt.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/VHV_vorausgef_llt.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "VHV_vorausgef_llt.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "e45f5049-94b7-448a-bd9b-4a688505606f",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/BWA_2025.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaetjqyoaaa/BWA_2025.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "BWA_2025.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "1c9c15a0-28cd-4045-ac3e-33ff4fa28082",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgieaaa/2B5B25F3-3B5E-41EE-B0E6-BEA0E5D621C7.jpeg",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgieaaa/2B5B25F3-3B5E-41EE-B0E6-BEA0E5D621C7.jpeg",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "2B5B25F3-3B5E-41EE-B0E6-BEA0E5D621C7.jpeg",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "e27490ce-f076-4ca2-a4e2-364f6dd7b12f",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgifaaa/Equipment_BASF.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgifaaa/Equipment_BASF.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "Equipment_BASF.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "5c7ce0a5-6c31-44b0-b3ec-61a0706bd237",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgijaaa/A1_ukasz_Kami_ski.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgijaaa/A1_ukasz_Kami_ski.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "A1_ukasz_Kami_ski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "89093057-8736-4c17-b207-82e72355b628",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgikaaa/A1-_Przemys_aw_Horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgikaaa/A1-_Przemys_aw_Horbacz.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "A1-_Przemys_aw_Horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "dd501721-7714-4526-8242-d23d3df0e9ce",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgilaaa/A1-Krystian_wica.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeubgilaaa/A1-Krystian_wica.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "A1-Krystian_wica.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "9cf9e675-7d91-4d4c-a271-65401fe09a76",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaefstl9aaa/att.m4EIm0guD1cf_opW0eH-0tcemg0jUr6LBb8LBYtEHFc.jpeg",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaefstl9aaa/att.m4EIm0guD1cf_opW0eH-0tcemg0jUr6LBb8LBYtEHFc.jpeg",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "att.m4EIm0guD1cf_opW0eH-0tcemg0jUr6LBb8LBYtEHFc.jpeg",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "55615d54-e60e-4cc8-a28d-c4475a463930",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaep4lpdaaa/IASP_eUS.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaep4lpdaaa/IASP_eUS.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "IASP_eUS.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "fe1a7329-e460-4a61-97fd-12063694004f",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0015.jpg",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0015.jpg",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "IMG-20260121-WA0015.jpg",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "ba71466a-59ba-46d0-b61f-93ded67a888f",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0016.jpg",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0016.jpg",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "IMG-20260121-WA0016.jpg",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "9d0a5f61-4d1f-4ae7-9142-c3b6961205ee",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0014.jpg",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaemj2peaaa/IMG-20260121-WA0014.jpg",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "IMG-20260121-WA0014.jpg",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "567016ec-c8d7-4beb-9a1f-6a584f96a357",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmjaaa/Whiteboard_Meeting.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmjaaa/Whiteboard_Meeting.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "Whiteboard_Meeting.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "8d813250-7a15-4ff2-9585-5d454f036919",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmgaaa/Zas_wiadczenie_-_tworzywa_sztuczne_Marcin_Walewski_63_07__2025_Marcin_Walewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmgaaa/Zas_wiadczenie_-_tworzywa_sztuczne_Marcin_Walewski_63_07__2025_Marcin_Walewski.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "Zas_wiadczenie_-_tworzywa_sztuczne_Marcin_Walewski_63_07__2025_Marcin_Walewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "550427aa-4b04-440b-9fa3-081ec71cde03",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmfaaa/PCL.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmfaaa/PCL.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "PCL.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "197f80fb-3e7f-4154-ba14-0dc4d0560230",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmdaaa/PCL.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaaeknmmdaaa/PCL.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "PCL.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "9ec5c7f8-bb24-46c7-915d-de36c8f6846c",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafox4ltaaa/A1_MAKOWSKI.pdf",
+      "resolved_file_path": "/root/askb/datastore/raw/email/kaiaskbeu/aamkage4odiyngrhlwmzntmtndq3zi1hy2m2lwqyytyyzgq1mda1nqbgaaaaaaa6nqpltx4rbfdfurvgfjtbwd6axp4zqdvq7phxgsdacyvaaaaaaemaad6axp4zqdvq7phxgsdacyvaafox4ltaaa/A1_MAKOWSKI.pdf",
+      "file_status": "missing_file",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": null,
+      "basename": "A1_MAKOWSKI.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "missing_on_disk"
+      ],
+      "repair_candidate": null
+    },
+    {
+      "document_id": "a363be72-1788-4b31-bc77-b440e273c5b7",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-05-14_other_wiatr.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-05-14_other_wiatr.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-11_sonstiges_dokument_wiatr.pdf",
+      "basename": "2026-05-14_other_wiatr.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/wiatr_jakub/2026-05-14_other_wiatr.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "d7f8b5b4-7125-4197-8d75-f8194e7d9b29",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-01_a1_wiatr.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-01_a1_wiatr.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-01_a1_bescheinigung_wiatr.pdf",
+      "basename": "2026-03-01_a1_wiatr.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-01_a1_wiatr.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "ae29ce74-f3e7-4839-90dc-ffdc37ec2403",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-04_a1_wiatr.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-04_a1_wiatr.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-04_a1_bescheinigung_wiatr.pdf",
+      "basename": "2026-03-04_a1_wiatr.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/wiatr_jakub/2026-03-04_a1_wiatr.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3a95196a-190b-43df-baa4-8ef2602dfe03",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_sonstiger_nachweis_jarzebicki.pdf",
+      "basename": "2026-05-14_other_proof_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "8e936493-6bbb-4e25-9dee-8bfc1b7257c8",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_sonstiger_nachweis_jarzebicki.pdf",
+      "basename": "2026-05-14_other_proof_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "4512c77e-c20a-41c2-9b8d-aa4c3b6ae133",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2020-03-06_tax_certificate_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2020-03-06_tax_certificate_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2020-03-06_steuerbescheinigung_jarzebicki.pdf",
+      "basename": "2020-03-06_tax_certificate_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2020-03-06_tax_certificate_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "9c06fbbf-6eef-4b14-962f-9e2c22d911b7",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_sonstiger_nachweis_jarzebicki.pdf",
+      "basename": "2026-05-14_other_proof_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_other_proof_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3c1efa46-ba5c-4444-ba49-bba6b5141a1e",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_lift_platform_license_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_lift_platform_license_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-06-07_hebebuehnenschein_jarzebicki.pdf",
+      "basename": "2026-05-14_lift_platform_license_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2026-05-14_lift_platform_license_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "903fea00-33e9-4427-8bd6-fb346957bc66",
+      "document_type_code": "insurance",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-18_insurance_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-18_insurance_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-18_versicherungsnachweis_jarzebicki.pdf",
+      "basename": "2025-08-18_insurance_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-18_insurance_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "223fd253-c9d0-47ec-bbff-617822520b93",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-07_welder_pass_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-07_welder_pass_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-07_schweisserpass_jarzebicki.pdf",
+      "basename": "2025-08-07_welder_pass_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-08-07_welder_pass_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "62ed73f9-2d4e-4aad-bd65-0da4ca25e5d7",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-03-31_a1_jarzebicki.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-03-31_a1_jarzebicki.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-03-31_a1_bescheinigung_jarzebicki.pdf",
+      "basename": "2025-03-31_a1_jarzebicki.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/jarzebicki_szymon/2025-03-31_a1_jarzebicki.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "348b6ceb-3316-45af-a169-20c801c664be",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2024-01-25_other_proof_ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2024-01-25_other_proof_ronny.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2024-01-25_sonstiger_nachweis_ronny.pdf",
+      "basename": "2024-01-25_other_proof_ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/ronny_peitzsch/2024-01-25_other_proof_ronny.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "0e6ae01f-256b-43dd-bd83-e07292e30582",
+      "document_type_code": "forklift_license",
+      "file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2008-06-12_forklift_license_ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2008-06-12_forklift_license_ronny.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2008-06-12_staplerschein_ronny.pdf",
+      "basename": "2008-06-12_forklift_license_ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/ronny_peitzsch/2008-06-12_forklift_license_ronny.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "9386a32e-5e3d-4e32-a594-2a4131aa9522",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2026-05-14_other_ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2026-05-14_other_ronny.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-06-01_sonstiges_dokument_ronny.pdf",
+      "basename": "2026-05-14_other_ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/ronny_peitzsch/2026-05-14_other_ronny.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "99406d4d-8497-43cb-bb22-6dade44658f4",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-22_other_proof_ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-22_other_proof_ronny.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-22_sonstiger_nachweis_ronny.pdf",
+      "basename": "2025-08-22_other_proof_ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-22_other_proof_ronny.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "e94234d3-5349-48e5-a468-32796a367331",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-25_other_proof_ronny.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-25_other_proof_ronny.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-25_sonstiger_nachweis_ronny.pdf",
+      "basename": "2025-08-25_other_proof_ronny.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/ronny_peitzsch/2025-08-25_other_proof_ronny.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3bf5b5e4-ad77-49c0-aa4f-4a4a35e0e6f5",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2022-04-02_sonstiger_nachweis_szuniewicz.pdf",
+      "basename": "2022-04-02_other_proof_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "cbecc139-864d-47cc-9f7d-faa843025404",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-24_tax_certificate_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-24_tax_certificate_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-03-24_steuerbescheinigung_szuniewicz.pdf",
+      "basename": "2025-03-24_tax_certificate_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-24_tax_certificate_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "b9d931ae-cacb-4cf4-a88c-018f6be02477",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2022-04-02_sonstiger_nachweis_szuniewicz.pdf",
+      "basename": "2022-04-02_other_proof_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2022-04-02_other_proof_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "8042ee48-d8c9-4ca0-ae81-4bf4b3b35233",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2026-05-14_welder_pass_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2026-05-14_welder_pass_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2027-07-30_schweisserpass_szuniewicz.pdf",
+      "basename": "2026-05-14_welder_pass_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2026-05-14_welder_pass_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "170c3dec-d6d0-4f05-8371-632fee404575",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-07-28_lift_platform_license_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-07-28_lift_platform_license_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-07-28_hebebuehnenschein_szuniewicz.pdf",
+      "basename": "2025-07-28_lift_platform_license_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-07-28_lift_platform_license_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "2a787ada-50a8-4e53-a0bb-b5fa4b23887f",
+      "document_type_code": "insurance",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-08-18_insurance_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-08-18_insurance_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-18_versicherungsnachweis_szuniewicz.pdf",
+      "basename": "2025-08-18_insurance_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-08-18_insurance_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "02ee88d9-7232-410a-ad69-8b84287356ab",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-26_a1_szuniewicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-26_a1_szuniewicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-03-26_a1_bescheinigung_szuniewicz.pdf",
+      "basename": "2025-03-26_a1_szuniewicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/szuniewicz_jakub/2025-03-26_a1_szuniewicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "8266c8aa-7082-47e7-a4af-02f71ab4ff71",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_a1_bescheinigung_korpysa.pdf",
+      "basename": "2026-04-02_a1_korpysa.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "ce20268b-5371-440e-b5b8-2a38fbd77071",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_a1_bescheinigung_korpysa.pdf",
+      "basename": "2026-04-02_a1_korpysa.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/korpysa_jakub/2026-04-02_a1_korpysa.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "7a8fa3ca-355b-49a8-9f9d-5dedfd197b95",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/korpysa_jakub/2024-02-02_tax_certificate_korpysa.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/korpysa_jakub/2024-02-02_tax_certificate_korpysa.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2024-02-02_steuerbescheinigung_korpysa.pdf",
+      "basename": "2024-02-02_tax_certificate_korpysa.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/korpysa_jakub/2024-02-02_tax_certificate_korpysa.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "a51102cb-2cee-4418-b906-b99aaf91ea77",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/korpysa_jakub/2025-08-29_welder_pass_korpysa.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/korpysa_jakub/2025-08-29_welder_pass_korpysa.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-29_schweisserpass_korpysa.pdf",
+      "basename": "2025-08-29_welder_pass_korpysa.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/korpysa_jakub/2025-08-29_welder_pass_korpysa.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "2ac33d63-4869-4a36-9cfd-e2e38683e5cc",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/domanski_jakub/2026-02-13_welder_pass_domanski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/domanski_jakub/2026-02-13_welder_pass_domanski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-13_schweisserpass_domanski.pdf",
+      "basename": "2026-02-13_welder_pass_domanski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/domanski_jakub/2026-02-13_welder_pass_domanski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "dd11be5f-a363-4cee-8722-20977ca44957",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/domanski_jakub/2025-09-16_a1_domanski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/domanski_jakub/2025-09-16_a1_domanski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-09-16_a1_bescheinigung_domanski.pdf",
+      "basename": "2025-09-16_a1_domanski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/domanski_jakub/2025-09-16_a1_domanski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "4d3f4603-3414-4359-b10e-c80631ae9b0e",
+      "document_type_code": "insurance",
+      "file_path": "/root/askb/datastore/contractors/domanski_jakub/2025-08-18_insurance_domanski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/domanski_jakub/2025-08-18_insurance_domanski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-18_versicherungsnachweis_domanski.pdf",
+      "basename": "2025-08-18_insurance_domanski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/domanski_jakub/2025-08-18_insurance_domanski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "954d9064-8c6c-48bc-95d1-6d12904c6dcc",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/domanski_jakub/2026-03-10_tax_certificate_domanski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/domanski_jakub/2026-03-10_tax_certificate_domanski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-10_steuerbescheinigung_domanski.pdf",
+      "basename": "2026-03-10_tax_certificate_domanski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/domanski_jakub/2026-03-10_tax_certificate_domanski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "f44093a2-b8d7-4957-98e9-3ee57ec8d818",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-12_lift_platform_license_rosinski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-12_lift_platform_license_rosinski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-12_hebebuehnenschein_rosinski.pdf",
+      "basename": "2026-01-12_lift_platform_license_rosinski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-12_lift_platform_license_rosinski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "153e0a61-cd1b-4d60-be1c-fecb2718ec8d",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-02-02_other_rosinski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-02-02_other_rosinski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-02_sonstiges_dokument_rosinski.pdf",
+      "basename": "2026-02-02_other_rosinski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/rosinski_hubert/2026-02-02_other_rosinski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "c56b0a03-9ba5-4e8c-ac18-4ef64c4ddd8b",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/rosinski_hubert/2025-05-21_a1_rosinski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/rosinski_hubert/2025-05-21_a1_rosinski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-05-21_a1_bescheinigung_rosinski.pdf",
+      "basename": "2025-05-21_a1_rosinski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/rosinski_hubert/2025-05-21_a1_rosinski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "4ca7ce20-d39c-4688-b0a9-72adf1d3090b",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-10_welder_pass_rosinski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-10_welder_pass_rosinski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-10_schweisserpass_rosinski.pdf",
+      "basename": "2026-01-10_welder_pass_rosinski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/rosinski_hubert/2026-01-10_welder_pass_rosinski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "8b97d396-46c3-42b5-aa1f-c4b34ba8b78d",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-03-20_tax_certificate_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-03-20_tax_certificate_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-20_steuerbescheinigung_gajewski.pdf",
+      "basename": "2026-03-20_tax_certificate_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-03-20_tax_certificate_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "15a5d88e-eda2-4e0e-9eec-bf9383b7aa94",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-04-15_a1_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-04-15_a1_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-15_a1_bescheinigung_gajewski.pdf",
+      "basename": "2026-04-15_a1_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-04-15_a1_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "59c6bc31-e163-4ed1-95b7-d0b47e835459",
+      "document_type_code": "insurance",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-05-14_insurance_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-05-14_insurance_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-05-15_versicherungsnachweis_gajewski.pdf",
+      "basename": "2026-05-14_insurance_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-05-14_insurance_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "9446bb06-73e4-4c3a-8b9f-19c2cb8dcaa2",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-03-17_welder_pass_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-03-17_welder_pass_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-03-17_schweisserpass_gajewski.pdf",
+      "basename": "2025-03-17_welder_pass_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-03-17_welder_pass_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "d961c567-51b2-47ec-ba38-6065e9f25cf6",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-02-13_welder_pass_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-02-13_welder_pass_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-13_schweisserpass_gajewski.pdf",
+      "basename": "2026-02-13_welder_pass_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2026-02-13_welder_pass_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3e8d4fe8-f3b3-464e-b584-760a5cc2e372",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-06-06_a1_gajewski.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-06-06_a1_gajewski.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-06-06_a1_bescheinigung_gajewski.pdf",
+      "basename": "2025-06-06_a1_gajewski.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajewski_grzegorz/2025-06-06_a1_gajewski.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "d6a68e0a-8770-4596-b9db-be5a4d9bd28d",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-20_hebebuehnenschein_grzeskow.pdf",
+      "basename": "2026-05-14_lift_platform_license_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "fbbfd4b3-45e1-4263-8dc7-c2f2d0e2c46f",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-03-10_tax_certificate_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-03-10_tax_certificate_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-10_steuerbescheinigung_grzeskow.pdf",
+      "basename": "2026-03-10_tax_certificate_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-03-10_tax_certificate_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "0bf53fd0-7e40-4057-a045-aade98781b4a",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-02-13_welder_pass_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-02-13_welder_pass_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-13_schweisserpass_grzeskow.pdf",
+      "basename": "2026-02-13_welder_pass_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-02-13_welder_pass_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "02d77754-6ed3-431f-b686-2a095839593d",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-01-15_welder_pass_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-01-15_welder_pass_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-15_schweisserpass_grzeskow.pdf",
+      "basename": "2026-01-15_welder_pass_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-01-15_welder_pass_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "440fc78d-dab3-4288-9ff3-5fa9907f2cb8",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-20_hebebuehnenschein_grzeskow.pdf",
+      "basename": "2026-05-14_lift_platform_license_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2026-05-14_lift_platform_license_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "cf7d5786-dca5-40d7-be7d-fb1c442bc500",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2025-08-13_a1_grzeskow.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/grzeskow_gracjan/2025-08-13_a1_grzeskow.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-13_a1_bescheinigung_grzeskow.pdf",
+      "basename": "2025-08-13_a1_grzeskow.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/grzeskow_gracjan/2025-08-13_a1_grzeskow.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3d6d9de2-5281-4bd9-b7aa-afaa5f3cc21d",
+      "document_type_code": "tax_certificate",
+      "file_path": "/root/askb/datastore/contractors/kata_dawid/2026-03-11_tax_certificate_kata.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/kata_dawid/2026-03-11_tax_certificate_kata.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-11_steuerbescheinigung_kata.pdf",
+      "basename": "2026-03-11_tax_certificate_kata.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/kata_dawid/2026-03-11_tax_certificate_kata.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "1bc5ea05-69d9-4619-a0ec-ad25ba226fee",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/kata_dawid/2025-11-24_a1_kata.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/kata_dawid/2025-11-24_a1_kata.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-11-24_a1_bescheinigung_kata.pdf",
+      "basename": "2025-11-24_a1_kata.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/kata_dawid/2025-11-24_a1_kata.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "3d2952d0-6f6f-47e9-94e9-53bfe2d6376e",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/kata_dawid/2025-09-01_welder_pass_kata.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/kata_dawid/2025-09-01_welder_pass_kata.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-09-01_schweisserpass_kata.pdf",
+      "basename": "2025-09-01_welder_pass_kata.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/kata_dawid/2025-09-01_welder_pass_kata.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "29c47689-03a3-48d0-89da-76d07027f644",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-08-01_welder_pass_horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-08-01_welder_pass_horbacz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-08-01_schweisserpass_horbacz.pdf",
+      "basename": "2026-08-01_welder_pass_horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-08-01_welder_pass_horbacz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "df2b1ab1-2189-4244-b332-2726b28775b7",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2025-08-11_a1_horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2025-08-11_a1_horbacz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-11_a1_bescheinigung_horbacz.pdf",
+      "basename": "2025-08-11_a1_horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2025-08-11_a1_horbacz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "acea78a5-798c-475b-971c-9ad6ec7f5ef5",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-02-06_lift_platform_license_horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-02-06_lift_platform_license_horbacz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-06_hebebuehnenschein_horbacz.pdf",
+      "basename": "2026-02-06_lift_platform_license_horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-02-06_lift_platform_license_horbacz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "dbdb6eb1-8107-495c-9d14-b4afe666e0bb",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-05-14_welder_pass_horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-05-14_welder_pass_horbacz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2028-02-08_schweisserpass_horbacz.pdf",
+      "basename": "2026-05-14_welder_pass_horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-05-14_welder_pass_horbacz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "9f9f2dca-d8c3-4a12-a8bd-a634c01f972f",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-03-24_welder_pass_horbacz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-03-24_welder_pass_horbacz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-24_schweisserpass_horbacz.pdf",
+      "basename": "2026-03-24_welder_pass_horbacz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/horbacz_przemyslaw/2026-03-24_welder_pass_horbacz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "8f96e6a5-9f06-42a1-a73a-7a810ab3896c",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-05-14_a1_turczynowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-05-14_a1_turczynowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-07-21_a1_bescheinigung_turczynowicz.pdf",
+      "basename": "2026-05-14_a1_turczynowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-05-14_a1_turczynowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "aef38f18-a9f0-4678-9365-4a325168fc62",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2023-03-20_other_turczynowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2023-03-20_other_turczynowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2023-03-20_sonstiges_dokument_turczynowicz.pdf",
+      "basename": "2023-03-20_other_turczynowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/turczynowicz_daniel/2023-03-20_other_turczynowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "74ac9eec-1f42-4070-bfe5-3d23457f79b9",
+      "document_type_code": "insurance",
+      "file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-08-25_insurance_turczynowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-08-25_insurance_turczynowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-08-25_versicherungsnachweis_turczynowicz.pdf",
+      "basename": "2025-08-25_insurance_turczynowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-08-25_insurance_turczynowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "588e961a-92af-4fc3-a8ab-c00c1c5f9974",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-10-10_lift_platform_license_turczynowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-10-10_lift_platform_license_turczynowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-10-10_hebebuehnenschein_turczynowicz.pdf",
+      "basename": "2025-10-10_lift_platform_license_turczynowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/turczynowicz_daniel/2025-10-10_lift_platform_license_turczynowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "a40aed43-85d8-42cb-b561-cb3b7b38ad76",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-04-02_other_proof_turczynowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-04-02_other_proof_turczynowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-04-02_sonstiger_nachweis_turczynowicz.pdf",
+      "basename": "2026-04-02_other_proof_turczynowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/turczynowicz_daniel/2026-04-02_other_proof_turczynowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "d89ef3e0-2d12-4167-801c-92beb45d9a90",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/nyk_damian/2026-05-13_welder_pass_nyk.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nyk_damian/2026-05-13_welder_pass_nyk.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-05-15_schweisserpass_nyk.pdf",
+      "basename": "2026-05-13_welder_pass_nyk.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nyk_damian/2026-05-13_welder_pass_nyk.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "1215bef0-b49e-4ddb-908f-bb9da0d5198c",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/nyk_damian/2025-07-08_lift_platform_license_nyk.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nyk_damian/2025-07-08_lift_platform_license_nyk.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-07-08_hebebuehnenschein_nyk.pdf",
+      "basename": "2025-07-08_lift_platform_license_nyk.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nyk_damian/2025-07-08_lift_platform_license_nyk.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "f8d0e96a-d820-4c0b-989a-1fe9232cc6f1",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/nyk_damian/2026-03-23_welder_pass_nyk.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nyk_damian/2026-03-23_welder_pass_nyk.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-03-23_schweisserpass_nyk.pdf",
+      "basename": "2026-03-23_welder_pass_nyk.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nyk_damian/2026-03-23_welder_pass_nyk.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "eaf2e116-95ce-41d9-ac00-10736354253d",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/nyk_damian/2025-03-14_a1_nyk.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nyk_damian/2025-03-14_a1_nyk.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-03-14_a1_bescheinigung_nyk.pdf",
+      "basename": "2025-03-14_a1_nyk.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nyk_damian/2025-03-14_a1_nyk.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "a27391b9-38bc-4822-98e4-75fa708d4690",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/nyk_damian/2025-07-25_welder_pass_nyk.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nyk_damian/2025-07-25_welder_pass_nyk.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-07-25_schweisserpass_nyk.pdf",
+      "basename": "2025-07-25_welder_pass_nyk.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nyk_damian/2025-07-25_welder_pass_nyk.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "b0709120-cae5-4a90-828f-7fa7c82544a1",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_lift_platform_license_gajbowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_lift_platform_license_gajbowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-06-04_hebebuehnenschein_gajbowicz.pdf",
+      "basename": "2026-05-13_lift_platform_license_gajbowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_lift_platform_license_gajbowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "9a2e4a98-bf41-4cab-8b1d-4574cf8f712a",
+      "document_type_code": "other",
+      "file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_other_gajbowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_other_gajbowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-05-15_sonstiges_dokument_gajbowicz.pdf",
+      "basename": "2026-05-13_other_gajbowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajbowicz_damian/2026-05-13_other_gajbowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "613480aa-cd7c-4554-b962-593cc505410f",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2025-07-22_a1_gajbowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2025-07-22_a1_gajbowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-07-22_a1_bescheinigung_gajbowicz.pdf",
+      "basename": "2025-07-22_a1_gajbowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajbowicz_damian/2025-07-22_a1_gajbowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "eeaf03c6-49ab-46cb-b2f3-f343f8ea5f47",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2022-01-24_other_proof_gajbowicz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/gajbowicz_damian/2022-01-24_other_proof_gajbowicz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2022-01-24_sonstiger_nachweis_gajbowicz.pdf",
+      "basename": "2022-01-24_other_proof_gajbowicz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/gajbowicz_damian/2022-01-24_other_proof_gajbowicz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "b7da0352-c459-4752-b868-80c655950ad2",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/baran_bogdan/2026-05-13_other_proof_baran.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/baran_bogdan/2026-05-13_other_proof_baran.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-01-30_sonstiger_nachweis_baran.pdf",
+      "basename": "2026-05-13_other_proof_baran.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/baran_bogdan/2026-05-13_other_proof_baran.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "a91e72d1-4585-4f44-9e68-22670bcb0c75",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/baran_bogdan/2026-02-13_welder_pass_baran.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/baran_bogdan/2026-02-13_welder_pass_baran.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-13_schweisserpass_baran.pdf",
+      "basename": "2026-02-13_welder_pass_baran.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/baran_bogdan/2026-02-13_welder_pass_baran.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "17af4085-bd61-430e-9abb-4576d619ab6a",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/baran_bogdan/2025-05-06_a1_baran.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/baran_bogdan/2025-05-06_a1_baran.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-05-06_a1_bescheinigung_baran.pdf",
+      "basename": "2025-05-06_a1_baran.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/baran_bogdan/2025-05-06_a1_baran.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "aed55e46-38a7-4a37-b14f-621811053e93",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/paralusz_bartosz/2023-03-13_other_proof_paralusz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/paralusz_bartosz/2023-03-13_other_proof_paralusz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2023-03-13_sonstiger_nachweis_paralusz.pdf",
+      "basename": "2023-03-13_other_proof_paralusz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/paralusz_bartosz/2023-03-13_other_proof_paralusz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "bc4c42f6-7080-4177-9390-a5fe1f446156",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/paralusz_bartosz/2025-09-01_a1_paralusz.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/paralusz_bartosz/2025-09-01_a1_paralusz.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-09-01_a1_bescheinigung_paralusz.pdf",
+      "basename": "2025-09-01_a1_paralusz.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/paralusz_bartosz/2025-09-01_a1_paralusz.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "7d7f9c6e-acd0-4da0-82b2-9deb79233f16",
+      "document_type_code": "lift_platform_license",
+      "file_path": "/root/askb/datastore/contractors/nejman_bartosz/2026-08-04_lift_platform_license_nejman.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nejman_bartosz/2026-08-04_lift_platform_license_nejman.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-08-04_hebebuehnenschein_nejman.pdf",
+      "basename": "2026-08-04_lift_platform_license_nejman.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nejman_bartosz/2026-08-04_lift_platform_license_nejman.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "a455041d-6f40-4aff-a579-16a2e55c3105",
+      "document_type_code": "other_proof",
+      "file_path": "/root/askb/datastore/contractors/nejman_bartosz/2026-02-27_other_proof_nejman.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nejman_bartosz/2026-02-27_other_proof_nejman.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2026-02-27_sonstiger_nachweis_nejman.pdf",
+      "basename": "2026-02-27_other_proof_nejman.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nejman_bartosz/2026-02-27_other_proof_nejman.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "b6a292c2-11cb-4633-b519-c1a0df5edfd3",
+      "document_type_code": "a1",
+      "file_path": "/root/askb/datastore/contractors/nejman_bartosz/2025-05-21_a1_nejman.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nejman_bartosz/2025-05-21_a1_nejman.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-05-21_a1_bescheinigung_nejman.pdf",
+      "basename": "2025-05-21_a1_nejman.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nejman_bartosz/2025-05-21_a1_nejman.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    },
+    {
+      "document_id": "d0bc4335-bb82-434e-8d04-a1b2dc4e5636",
+      "document_type_code": "welder_pass",
+      "file_path": "/root/askb/datastore/contractors/nejman_bartosz/2025-09-04_welder_pass_nejman.pdf",
+      "resolved_file_path": "/root/askb/datastore/contractors/nejman_bartosz/2025-09-04_welder_pass_nejman.pdf",
+      "file_status": "ok",
+      "resolved_source": "documents.file_path",
+      "canonical_filename": "2025-09-04_schweisserpass_nejman.pdf",
+      "basename": "2025-09-04_welder_pass_nejman.pdf",
+      "sharepoint_filename": null,
+      "issues": [
+        "filename_mismatch"
+      ],
+      "repair_candidate": {
+        "path": "/root/askb/datastore/contractors/nejman_bartosz/2025-09-04_welder_pass_nejman.pdf",
+        "source": "contractors.canonical_filename"
+      }
+    }
+  ]
+}
