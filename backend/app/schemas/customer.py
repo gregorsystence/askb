@@ -14,6 +14,9 @@ class CustomerBase(BaseModel):
     postal_code: str | None = Field(default=None, max_length=32)
     city: str | None = Field(default=None, max_length=128)
     country: str = Field(default="Deutschland", max_length=128)
+    customer_email: str | None = Field(default=None, max_length=255)
+    customer_phone: str | None = Field(default=None, max_length=64)
+    customer_domain: str | None = Field(default=None, max_length=255)
     status: str = Field(default="active", max_length=32)
     notes: str | None = Field(default=None, max_length=20000)
 
@@ -29,6 +32,9 @@ class CustomerUpdate(BaseModel):
     postal_code: str | None = Field(default=None, max_length=32)
     city: str | None = Field(default=None, max_length=128)
     country: str | None = Field(default=None, max_length=128)
+    customer_email: str | None = Field(default=None, max_length=255)
+    customer_phone: str | None = Field(default=None, max_length=64)
+    customer_domain: str | None = Field(default=None, max_length=255)
     status: str | None = Field(default=None, max_length=32)
     notes: str | None = Field(default=None, max_length=20000)
 

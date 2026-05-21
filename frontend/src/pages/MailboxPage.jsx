@@ -100,14 +100,17 @@ export function MailboxPage() {
     [allDocumentTypes],
   )
   const attachmentClassificationOptions = useMemo(
-    () => filterAttachmentClassificationDocumentTypes(allDocumentTypes).map((docType) => ({
+    () => filterAttachmentClassificationDocumentTypes(allDocumentTypes, entityKind || null).map((docType) => ({
       value: docType.code,
       label: docType.label_de || docType.code,
     })),
-    [allDocumentTypes],
+    [allDocumentTypes, entityKind],
   )
   const composeTypeOptions = useMemo(
-    () => allDocumentTypes.map((docType) => ({ value: docType.code, label: docType.label_de || docType.code })),
+    () => filterMailTypeDocumentTypes(allDocumentTypes).map((docType) => ({
+      value: docType.code,
+      label: docType.label_de || docType.code,
+    })),
     [allDocumentTypes],
   )
 
@@ -274,7 +277,7 @@ export function MailboxPage() {
       cc: composeForm.cc.split(/[;,]/).map((v) => v.trim()).filter(Boolean),
       subject: composeForm.subject,
       body_text: composeForm.body_text,
-      document_type_code: composeForm.document_type_code,
+      document_type_code: composeForm.document_type_code || null,
       entity_kind: composeForm.entity_kind || null,
       attachment_upload_ids: uploadIds,
     })
@@ -568,9 +571,9 @@ export function MailboxPage() {
                 </>
               )}
               <label className="md:col-span-2 flex flex-col gap-1">
-                <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Dokumenttyp</span>
+                <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Dokumenttyp (optional)</span>
                 <select className="askb-input" value={composeForm.document_type_code} onChange={(e) => setComposeForm((p) => ({ ...p, document_type_code: e.target.value }))}>
-                  <option value="">Bitte wählen</option>
+                  <option value="">Keine Klassifizierung</option>
                   {composeTypeOptions.map((opt) => (
                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                   ))}
@@ -592,7 +595,7 @@ export function MailboxPage() {
                 handleDropFiles(Array.from(e.dataTransfer.files || []))
               }}
             >
-              <p>Anhänge per Drag & Drop hier ablegen</p>
+              <p>Anhänge optional — per Drag & Drop hier ablegen</p>
               <label className="mt-2 inline-block cursor-pointer rounded border border-border-glow/60 px-3 py-1 text-[10px] uppercase tracking-[0.14em]">
                 Datei wählen
                 <input type="file" className="hidden" multiple onChange={(e) => handleDropFiles(Array.from(e.target.files || []))} />
@@ -618,7 +621,7 @@ export function MailboxPage() {
               <button
                 type="button"
                 className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.18em]"
-                disabled={sendMutation.isPending || replyMutation.isPending || uploadMutation.isPending || !composeForm.document_type_code || !composeForm.body_text.trim() || (composeMode === 'new' && (!composeForm.to.trim() || !composeForm.subject.trim()))}
+                disabled={sendMutation.isPending || replyMutation.isPending || uploadMutation.isPending || !composeForm.body_text.trim() || (composeMode === 'new' && (!composeForm.to.trim() || !composeForm.subject.trim()))}
                 onClick={submitCompose}
               >
                 Senden

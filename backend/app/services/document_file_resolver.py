@@ -1,6 +1,7 @@
 """Project-wide file path resolution: DB file_path + filename + physical is_file check."""
 from __future__ import annotations
 
+import mimetypes
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -172,6 +173,17 @@ def classify_invoice_file_status(row: DocumentInvoice, resolved: ResolvedFile) -
     return "no_path"
 
 
+def effective_media_type(resolved: ResolvedFile) -> str:
+    mime = str(resolved.mime_type or "").strip().lower()
+    name = str(resolved.display_filename or resolved.path.name if resolved.path else "").lower()
+    if name.endswith(".pdf") and (not mime or mime == "application/octet-stream"):
+        return "application/pdf"
+    if mime:
+        return resolved.mime_type or "application/octet-stream"
+    guessed, _ = mimetypes.guess_type(name)
+    return guessed or "application/octet-stream"
+
+
 def build_file_response(
     resolved: ResolvedFile,
     *,
@@ -179,10 +191,17 @@ def build_file_response(
 ) -> FileResponse:
     if not resolved.exists or resolved.path is None or not resolved.path.is_file():
         raise HTTPException(status_code=404, detail=not_found_detail)
+    media_type = effective_media_type(resolved)
+    filename = resolved.display_filename
+    headers: dict[str, str] | None = None
+    if media_type == "application/pdf":
+        safe_name = filename.replace('"', "")
+        headers = {"Content-Disposition": f'inline; filename="{safe_name}"'}
     return FileResponse(
         path=str(resolved.path),
-        filename=resolved.display_filename,
-        media_type=resolved.mime_type,
+        filename=filename,
+        media_type=media_type,
+        headers=headers,
     )
 
 
@@ -219,6 +238,17 @@ def resolve_mailbox_attachment_file(
             if not resolved.mime_type:
                 resolved.mime_type = att.mime_type
             return resolved
+
+    path_str = str(getattr(att, "storage_path", "") or "").strip()
+    if path_str:
+        resolved = _resolve_path_on_disk(path_str, source="documents_email_attachments.storage_path")
+        resolved.display_filename = _filename_from_row(
+            new_filename=None,
+            original_filename=att.attachment_name,
+            path=resolved.path,
+        )
+        resolved.mime_type = att.mime_type
+        return resolved
 
     return ResolvedFile(
         path=None,

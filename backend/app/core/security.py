@@ -55,7 +55,11 @@ def create_access_token(user_id: UUID | str, email: str, role: str) -> tuple[str
 def create_refresh_token(user_id: UUID | str, email: str, role: str) -> tuple[str, str, datetime]:
     """Returns (token, jti, expires_at)."""
     jti = secrets.token_urlsafe(24)
-    expires_at = _now() + timedelta(days=settings.refresh_token_ttl_days)
+    ttl_minutes = getattr(settings, "refresh_token_ttl_minutes", None)
+    if ttl_minutes and int(ttl_minutes) > 0:
+        expires_at = _now() + timedelta(minutes=int(ttl_minutes))
+    else:
+        expires_at = _now() + timedelta(days=settings.refresh_token_ttl_days)
     payload: dict[str, Any] = {
         "sub": str(user_id),
         "email": email,

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from decimal import Decimal, InvalidOperation
 from typing import Any
@@ -62,6 +63,18 @@ def _normalize_text(value: str | None) -> str:
 
 def _fingerprint(value: str | None) -> str:
     return hashlib.sha256(_normalize_text(value).encode("utf-8")).hexdigest()
+
+
+def _sanitize_json_fields(value: dict[str, Any] | None) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for key, raw in dict(value or {}).items():
+        if isinstance(raw, Decimal):
+            out[str(key)] = str(raw)
+        elif isinstance(raw, (dict, list, tuple)):
+            out[str(key)] = json.loads(json.dumps(raw, default=str))
+        else:
+            out[str(key)] = raw
+    return out
 
 
 def _as_decimal(value: Any) -> Decimal | None:
@@ -199,8 +212,8 @@ def remember_policy_feedback(
             structure_fingerprint=_fingerprint((text_original or "")[:1200]),
             source_kind=source_kind,
             confidence_score=1,
-            accepted_fields=dict(accepted_fields or {}),
-            corrected_fields=dict(corrected_fields or {}),
+            accepted_fields=_sanitize_json_fields(accepted_fields),
+            corrected_fields=_sanitize_json_fields(corrected_fields),
             rejected_fields={},
         )
         db.add(row)
@@ -210,9 +223,9 @@ def remember_policy_feedback(
     row.confidence_score = int(row.confidence_score or 0) + (2 if source_kind == "manual_corrected" else 1)
     row.structure_fingerprint = _fingerprint((text_original or "")[:1200])
     if accepted_fields:
-        row.accepted_fields = dict(accepted_fields)
+        row.accepted_fields = _sanitize_json_fields(accepted_fields)
     if corrected_fields:
-        row.corrected_fields = dict(corrected_fields)
+        row.corrected_fields = _sanitize_json_fields(corrected_fields)
 
 
 PARTY_FIELD_NAMES = {

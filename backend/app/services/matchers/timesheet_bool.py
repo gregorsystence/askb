@@ -1,9 +1,13 @@
-"""Timesheet / Stundenzettel Bool/Heuristik matcher (skeleton)."""
+"""Timesheet / Stundenzettel Bool/Heuristik matcher."""
 from __future__ import annotations
 
 import re
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
 
 from app.services.matchers.types import Decision, InputContext
+from app.services.money_parse import parse_money_decimal
 
 
 _TIMESHEET_TYPE_LABELS = (
@@ -31,6 +35,17 @@ _HOURS_LABELS = (
 )
 
 _MONTH_YEAR_PATTERN = re.compile(r"\b(0?[1-9]|1[0-2])[./-](\d{4})\b")
+_DATE_PATTERN = re.compile(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})\b")
+
+_HEADER_ALIASES = {
+    "datum": ("datum", "date", "tag", "data"),
+    "baustelle": ("baustelle", "projekt", "site", "einsatzort", "objekt"),
+    "kommt_zeit": ("kommt", "von", "start", "beginn", "anfang"),
+    "geht_zeit": ("geht", "bis", "ende", "end"),
+    "abzug_pause": ("pause", "pausenabzug", "abzug"),
+    "stunden_arbeitszeit": ("stunden", "arbeitszeit", "hours", "std", "summe"),
+    "subunternehmer_name": ("name", "mitarbeiter", "worker", "subunternehmer"),
+}
 
 
 def _has_text(ctx: InputContext) -> bool:
@@ -44,6 +59,73 @@ def _label_in_text(text: str, labels: tuple[str, ...]) -> str | None:
         if label in lower:
             return label
     return None
+
+
+def _parse_date(value: str) -> date | None:
+    m = _DATE_PATTERN.search(str(value or ""))
+    if not m:
+        return None
+    dd, mm, yy = m.group(1), m.group(2), m.group(3)
+    year = int(yy)
+    if year < 100:
+        year += 2000
+    try:
+        return date(year, int(mm), int(dd))
+    except ValueError:
+        return None
+
+
+def _header_map(headers: list[str]) -> dict[str, int]:
+    mapping: dict[str, int] = {}
+    for idx, header in enumerate(headers):
+        low = str(header or "").strip().lower()
+        if not low:
+            continue
+        for field, aliases in _HEADER_ALIASES.items():
+            if any(alias in low for alias in aliases):
+                mapping.setdefault(field, idx)
+    return mapping
+
+
+def _extract_lines_from_spreadsheet_preview(preview: dict[str, Any]) -> list[dict[str, Any]]:
+    sheets = preview.get("sheets") if isinstance(preview, dict) else None
+    if not isinstance(sheets, list) or not sheets:
+        return []
+    sheet = sheets[0] if isinstance(sheets[0], dict) else {}
+    headers = [str(h or "") for h in (sheet.get("headers") or [])]
+    rows = sheet.get("rows") if isinstance(sheet.get("rows"), list) else []
+    if not headers and rows:
+        headers = [str(x or "") for x in rows[0]]
+        rows = rows[1:]
+    colmap = _header_map(headers)
+    if not colmap:
+        return []
+    lines: list[dict[str, Any]] = []
+    for line_no, raw_row in enumerate(rows, start=1):
+        if not isinstance(raw_row, list):
+            continue
+        if not any(str(cell or "").strip() for cell in raw_row):
+            continue
+        entry: dict[str, Any] = {"line_no": line_no, "extraction_source": "excel_cell", "confidence": 0.65}
+        for field, idx in colmap.items():
+            if idx >= len(raw_row):
+                continue
+            value = str(raw_row[idx] or "").strip()
+            if not value:
+                continue
+            if field == "datum":
+                parsed = _parse_date(value)
+                if parsed:
+                    entry[field] = parsed.isoformat()
+            elif field in {"abzug_pause", "stunden_arbeitszeit"}:
+                dec = parse_money_decimal(value)
+                if dec is not None:
+                    entry[field] = str(dec.quantize(Decimal("0.01")))
+            else:
+                entry[field] = value
+        if entry.get("datum") or entry.get("stunden_arbeitszeit"):
+            lines.append(entry)
+    return lines
 
 
 def evaluate(ctx: InputContext) -> Decision:
@@ -82,6 +164,23 @@ def evaluate(ctx: InputContext) -> Decision:
         confidence=0.5 if hours_hit else 0.0,
         detail=hours_hit,
     )
+
+    features = dict(ctx.extracted_features or {})
+    preview = features.get("spreadsheet_preview")
+    lines: list[dict[str, Any]] = []
+    if isinstance(preview, dict):
+        lines = _extract_lines_from_spreadsheet_preview(preview)
+    if lines:
+        decision.accepted_fields["lines"] = lines
+        decision.add_node(
+            name="timesheet_lines_extracted",
+            value=True,
+            reason_code="excel_lines_extracted",
+            confidence=0.65,
+            detail=str(len(lines)),
+        )
+    elif has_text:
+        decision.required_missing.append("timesheet_lines")
 
     if not type_hit:
         decision.required_missing.append("timesheet_type")

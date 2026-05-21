@@ -33,6 +33,15 @@ def _trim_or_none(value: str | None) -> str | None:
     return v or None
 
 
+def _normalize_email_domain(value: str | None) -> str | None:
+    raw = _trim_or_none(value)
+    if not raw:
+        return None
+    if raw.startswith("@"):
+        raw = raw[1:]
+    return raw.lower()[:255] or None
+
+
 @router.get("", response_model=list[MandantRead], summary="List mandants (firm data only)")
 def list_mandants(
     q: str | None = None,
@@ -71,6 +80,7 @@ def create_mandant(
         country=_trim_or_none(payload.country) or "Deutschland",
         status=payload.status,
         notes=_trim_or_none(payload.notes),
+        email_domain=_normalize_email_domain(payload.email_domain),
     )
     db.add(row)
     db.commit()
@@ -122,6 +132,8 @@ def update_mandant(
         row.status = str(data["status"]).strip() or row.status
     if "notes" in data:
         row.notes = _trim_or_none(data["notes"])
+    if "email_domain" in data:
+        row.email_domain = _normalize_email_domain(data["email_domain"])
 
     db.commit()
     db.refresh(row)

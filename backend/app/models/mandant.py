@@ -28,6 +28,7 @@ class Mandant(Base, TimestampMixin, SoftDeleteMixin):
         default=EntityStatus.active.value,
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    email_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
     __table_args__ = (Index("ix_mandants_company_name_normalized", "company_name_normalized"),)
 

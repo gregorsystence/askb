@@ -1,0 +1,43 @@
+{
+  "generated_at": "2026-05-21T05:54:02.700574+00:00",
+  "mailbox": "kai@askb.eu",
+  "mail_to_classify": {
+    "error": 86,
+    "pending": 880,
+    "staged": 736,
+    "staging": 5
+  },
+  "mail_to_classify_total_visible": 1707,
+  "mail_stage_mailbox_states": {
+    "cron_enabled": false,
+    "cron_interval_minutes": 15,
+    "next_run_at": null,
+    "last_seen_received_at": "2026-05-11T12:16:40Z",
+    "last_run_status": "done"
+  },
+  "document_types": [
+    {
+      "code": "contract",
+      "storage_data_table": "documents_contracts"
+    },
+    {
+      "code": "purchase_order",
+      "storage_data_table": "documents_orders"
+    },
+    {
+      "code": "other_proof",
+      "storage_data_table": "documents"
+    },
+    {
+      "code": "other",
+      "storage_data_table": "documents"
+    },
+    {
+      "code": "bank_statement",
+      "storage_data_table": "documents_bank_statements"
+    }
+  ],
+  "documents_orders_count": 0,
+  "documents_bank_statements_count": 0,
+  "active_refresh_tokens": 69
+}

@@ -1,7 +1,7 @@
 """Authentication endpoints: login, refresh, logout, me."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -45,15 +45,17 @@ def _now() -> datetime:
     return datetime.now(tz=timezone.utc)
 
 
-def _build_token_pair(db: Session, user: User) -> TokenPair:
+def _build_token_pair(db: Session, user: User, *, session_started_at: datetime | None = None) -> TokenPair:
     access_token, access_exp = create_access_token(user.id, user.email, user.role)
     refresh_token, jti, refresh_exp = create_refresh_token(user.id, user.email, user.role)
+    started = session_started_at or _now()
 
     db.add(
         RefreshToken(
             jti=jti,
             user_id=user.id,
             expires_at=refresh_exp,
+            session_started_at=started,
         )
     )
     db.commit()
@@ -118,6 +120,15 @@ def refresh(payload: RefreshRequest, db: Session = Depends(get_db)) -> TokenPair
             detail="Refresh token revoked or expired",
         )
 
+    session_limit = timedelta(minutes=int(settings.session_absolute_ttl_minutes))
+    if stored.session_started_at and (_now() - stored.session_started_at) > session_limit:
+        stored.revoked_at = _now()
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Session expired",
+        )
+
     user = db.get(User, stored.user_id)
     if user is None or not user.is_active:
         raise HTTPException(
@@ -128,7 +139,7 @@ def refresh(payload: RefreshRequest, db: Session = Depends(get_db)) -> TokenPair
     stored.revoked_at = _now()
     db.flush()
 
-    return _build_token_pair(db, user)
+    return _build_token_pair(db, user, session_started_at=stored.session_started_at)
 
 
 @router.post(

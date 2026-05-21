@@ -22,6 +22,9 @@ class Customer(Base, TimestampMixin, SoftDeleteMixin):
     postal_code: Mapped[str | None] = mapped_column(String(32), nullable=True)
     city: Mapped[str | None] = mapped_column(String(128), nullable=True)
     country: Mapped[str] = mapped_column(String(128), nullable=False, default="Deutschland")
+    customer_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    customer_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    customer_domain: Mapped[str | None] = mapped_column(String(255), nullable=True)
     status: Mapped[str] = mapped_column(
         SAEnum(EntityStatus, name="entity_status", values_callable=lambda e: [m.value for m in e]),
         nullable=False,

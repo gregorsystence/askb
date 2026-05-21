@@ -108,6 +108,14 @@ export const contractorsApi = {
     api.patch(`/contractors/${contractorId}`, payload).then((r) => r.data),
 }
 
+export const contractorContactsApi = {
+  list: (params = {}) => api.get('/contractor-contacts', { params }).then((r) => r.data),
+  create: (payload) => api.post('/contractor-contacts', payload).then((r) => r.data),
+  update: (contactId, payload) =>
+    api.put(`/contractor-contacts/${contactId}`, payload).then((r) => r.data),
+  delete: (contactId) => api.delete(`/contractor-contacts/${contactId}`).then((r) => r.data),
+}
+
 export const documentsApi = {
   list: (params = {}) => api.get('/documents', { params }).then((r) => r.data),
   certificateStatus: () =>
@@ -135,6 +143,10 @@ export const documentsApi = {
         blob: r.data,
         contentType: r.headers?.['content-type'] || '',
       })),
+  invoiceFileUrl: (invoiceId) => {
+    const access = tokenStore.getAccess()
+    return `${baseURL}/documents/invoices/${invoiceId}/file?token=${encodeURIComponent(access || '')}`
+  },
   fileUrl: (id) => {
     const access = tokenStore.getAccess()
     return `${baseURL}/documents/${id}/file?token=${encodeURIComponent(access || '')}`
@@ -146,6 +158,8 @@ export const documentsApi = {
         blob: r.data,
         contentType: r.headers?.['content-type'] || '',
       })),
+  listCustomerDocuments: (params = {}) =>
+    api.get('/documents-customer', { params }).then((r) => r.data),
 }
 
 export const documentsOverviewApi = {
@@ -254,6 +268,12 @@ export const mandantContactsApi = {
   update: (id, payload) => api.put(`/mandant-contacts/${id}`, payload).then((r) => r.data),
 }
 
+export const mandantBanksApi = {
+  list: (params = {}) => api.get('/mandant-banks', { params }).then((r) => r.data),
+  create: (payload) => api.post('/mandant-banks', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/mandant-banks/${id}`, payload).then((r) => r.data),
+}
+
 export const suppliersApi = {
   list: (params = {}) => api.get('/suppliers', { params }).then((r) => r.data),
   create: (payload) => api.post('/suppliers', payload).then((r) => r.data),
@@ -347,15 +367,15 @@ export const emailStageApi = {
     const access = tokenStore.getAccess()
     return `${baseURL}/mail-stage/attachments/${attachmentId}/file?token=${encodeURIComponent(access || '')}`
   },
-  attachmentFileBlob: (attachmentId) =>
+  attachmentFileBlob: (attachmentId, params = {}) =>
     api
-      .get(`/mail-stage/attachments/${attachmentId}/file`, { responseType: 'blob' })
+      .get(`/mail-stage/attachments/${attachmentId}/file`, { responseType: 'blob', params })
       .then((r) => ({
         blob: r.data,
         contentType: r.headers?.['content-type'] || '',
       })),
-  downloadAttachmentFile: async (attachmentId, filename = 'attachment') => {
-    const { blob } = await emailStageApi.attachmentFileBlob(attachmentId)
+  downloadAttachmentFile: async (attachmentId, filename = 'attachment', params = {}) => {
+    const { blob } = await emailStageApi.attachmentFileBlob(attachmentId, params)
     const url = URL.createObjectURL(blob)
     const link = document.createElement('a')
     link.href = url
@@ -367,6 +387,8 @@ export const emailStageApi = {
   },
   upsertAttachmentInvoice: (attachmentId, payload) =>
     api.put(`/mail-stage/attachments/${attachmentId}/invoice`, payload).then((r) => r.data),
+  spreadsheetPreview: (attachmentId) =>
+    api.get(`/mail-stage/attachments/${attachmentId}/spreadsheet-preview`).then((r) => r.data),
   timesheetDomainConcept: () => api.get('/mail-stage/timesheet-domain-concept').then((r) => r.data),
 }
 

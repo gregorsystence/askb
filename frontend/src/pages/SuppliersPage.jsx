@@ -4,6 +4,7 @@ import { supplierContactsApi, suppliersApi } from '../lib/api'
 import { PencilIcon } from '../features/suppliers/PencilIcon'
 import { SupplierContactEditor, SupplierForm } from '../features/suppliers/SupplierContactEditor'
 import { SupplierContactsTable } from '../features/suppliers/SupplierContactsTable'
+import { EmailLink } from '../components/EmailLink'
 import {
   buildSupplierContactPayload,
   buildSupplierPayload,
@@ -72,6 +73,7 @@ export function SuppliersPage() {
       first_name: row.first_name || '',
       category: row.category || '',
       email: row.email || '',
+      email_domain: row.email_domain || '',
       phone: row.phone || '',
       mobile_phone: row.mobile_phone || '',
       fax_number: row.fax_number || '',
@@ -107,6 +109,7 @@ export function SuppliersPage() {
         first_name: saved.first_name || '',
         category: saved.category || '',
         email: saved.email || '',
+        email_domain: saved.email_domain || '',
         phone: saved.phone || '',
         mobile_phone: saved.mobile_phone || '',
         fax_number: saved.fax_number || '',
@@ -384,7 +387,8 @@ export function SuppliersPage() {
                       <p>{[row.street, row.house_number].filter(Boolean).join(' ') || '—'}</p>
                       <p>{[row.postal_code, row.city].filter(Boolean).join(' ') || '—'}</p>
                       <p>{row.country || '—'}</p>
-                      <p>E-Mail: {row.email || '—'}</p>
+                      <p>E-Mail: <EmailLink email={row.email} /></p>
+                      <p>E-Mail-Domain: {row.email_domain || '—'}</p>
                       <p>Status: {row.status || '—'}</p>
                     </div>
 

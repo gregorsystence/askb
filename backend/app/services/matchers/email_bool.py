@@ -10,9 +10,11 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.contractor import Contractor
+from app.models.contractor_contact import ContractorContact
 from app.models.customer import Customer
 from app.models.customer_contact import CustomerContact
 from app.models.document import DocumentType
+from app.models.document_value_buzzword import DocumentValueBuzzword
 from app.models.mail_stage import MailStageItem
 from app.models.mandant import Mandant
 from app.models.mandant_contact import MandantContact
@@ -21,6 +23,20 @@ from app.models.supplier_contact import SupplierContact
 from app.services.matchers.types import MailContext, MailDecision
 from app.services.text_extraction import detect_document_type_with_llm
 
+_IDENTITY_RECORDS_CACHE: dict[int, list[dict[str, Any]]] = {}
+_DOC_TYPE_CODES_CACHE: dict[int, tuple[list[str], list[str]]] = {}
+
+
+def clear_matcher_session_cache(db: Session | None = None) -> None:
+    if db is None:
+        _IDENTITY_RECORDS_CACHE.clear()
+        _DOC_TYPE_CODES_CACHE.clear()
+        return
+    cache_key = id(db)
+    _IDENTITY_RECORDS_CACHE.pop(cache_key, None)
+    _DOC_TYPE_CODES_CACHE.pop(cache_key, None)
+
+
 INVOICE_CLASSIFICATIONS = {
     "subcontractor_invoice",
     "supplier_invoice",
@@ -28,8 +44,11 @@ INVOICE_CLASSIFICATIONS = {
 
 ENTITY_KIND_TO_EMAIL_DOC_TYPE = {
     "subunternehmer": "emailcontractors",
+    "subunternehmerkontakt": "emailcontractors",
     "lieferant": "emailsuppliers",
+    "lieferantenkontakt": "emailsuppliers",
     "kunde": "emailcustomers",
+    "kundenkontakt": "emailcustomers",
     "mandant": "emailcustomers",
 }
 
@@ -39,6 +58,7 @@ CLASSIFICATION_TO_DOC_TYPE = {
     "subcontractor_timesheet": "subcontractor_timesheet",
     "customer_timesheet": "customer_timesheet",
     "purchase_order": "purchase_order",
+    "bank_statement": "bank_statement",
     "contract": "contract",
     "other_proof": "other_proof",
     "other": "other",
@@ -61,6 +81,156 @@ def normalize_token(value: str | None) -> str:
     return re.sub(r"[^a-z0-9]+", "", s)
 
 
+def extract_email_domain(email: str | None) -> str | None:
+    raw = str(email or "").strip().lower()
+    if not raw or "@" not in raw:
+        return None
+    domain = raw.rsplit("@", 1)[-1].strip()
+    return domain or None
+
+
+GENERIC_EMAIL_DOMAINS = frozenset(
+    {
+        "gmail.com",
+        "googlemail.com",
+        "gmx.de",
+        "gmx.net",
+        "web.de",
+        "yahoo.com",
+        "yahoo.de",
+        "hotmail.com",
+        "outlook.com",
+        "outlook.de",
+        "icloud.com",
+        "t-online.de",
+        "live.com",
+        "aol.com",
+        "mail.de",
+        "proton.me",
+        "protonmail.com",
+        "wp.pl",
+    }
+)
+
+
+def is_generic_email_domain(domain: str | None) -> bool:
+    normalized = normalize_email_domain(domain)
+    if not normalized:
+        return False
+    return normalized in GENERIC_EMAIL_DOMAINS
+
+
+def _levenshtein_distance(left: str, right: str) -> int:
+    if left == right:
+        return 0
+    if not left:
+        return len(right)
+    if not right:
+        return len(left)
+    prev = list(range(len(right) + 1))
+    for i, left_char in enumerate(left, start=1):
+        curr = [i]
+        for j, right_char in enumerate(right, start=1):
+            cost = 0 if left_char == right_char else 1
+            curr.append(min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost))
+        prev = curr
+    return prev[-1]
+
+
+def email_local_parts_near_match(left: str | None, right: str | None, *, max_distance: int = 1) -> bool:
+    left_raw = str(left or "").strip().lower()
+    right_raw = str(right or "").strip().lower()
+    if not left_raw or not right_raw or "@" not in left_raw or "@" not in right_raw:
+        return False
+    left_local, left_domain = left_raw.split("@", 1)
+    right_local, right_domain = right_raw.split("@", 1)
+    if left_domain != right_domain or left_local == right_local:
+        return False
+    if min(len(left_local), len(right_local)) < 6:
+        return False
+    return _levenshtein_distance(left_local, right_local) <= max_distance
+
+
+def normalize_email_domain(value: str | None) -> str | None:
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return None
+    if raw.startswith("@"):
+        raw = raw[1:]
+    return raw or None
+
+
+def sender_matches_domain_pattern(sender_domain: str | None, pattern: str | None) -> bool:
+    domain = str(sender_domain or "").strip().lower()
+    pat = normalize_email_domain(pattern)
+    if not domain or not pat:
+        return False
+    return domain == pat or domain.endswith(f".{pat}")
+
+
+def load_entity_email_patterns(db: Session) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    from app.models.entity_email_match_pattern import EntityEmailMatchPattern
+
+    rows = db.execute(
+        select(EntityEmailMatchPattern).where(
+            EntityEmailMatchPattern.deleted_at.is_(None),
+            EntityEmailMatchPattern.active.is_(True),
+        )
+    ).scalars().all()
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for row in rows:
+        key = (str(row.entity_kind or "").strip(), str(row.entity_id))
+        grouped.setdefault(key, []).append(
+            {
+                "pattern": str(row.pattern or "").strip().lower(),
+                "match_mode": str(row.match_mode or "domain_suffix"),
+                "priority": int(row.priority or 100),
+                "reason_code": str(row.reason_code or "identity_email_pattern_match"),
+            }
+        )
+    for key in grouped:
+        grouped[key].sort(key=lambda item: (int(item.get("priority") or 100), str(item.get("pattern") or "")))
+    return grouped
+
+
+def build_name_keys(
+    first_name: str | None,
+    last_name: str | None,
+    *,
+    extra: list[str | None] | None = None,
+) -> list[str]:
+    keys: list[str] = []
+    fn = str(first_name or "").strip()
+    ln = str(last_name or "").strip()
+    if fn and ln:
+        keys.extend([f"{fn} {ln}", f"{ln} {fn}", f"{ln}, {fn}"])
+    elif fn:
+        keys.append(fn)
+    elif ln:
+        keys.append(ln)
+    for item in extra or []:
+        value = str(item or "").strip()
+        if value:
+            keys.append(value)
+    return keys
+
+
+def collect_entity_domains(
+    *,
+    email_domain: str | None = None,
+    emails: list[str | None] | None = None,
+) -> set[str]:
+    domains: set[str] = set()
+    normalized = normalize_email_domain(email_domain)
+    if normalized:
+        domains.add(normalized)
+    for email in emails or []:
+        domain = extract_email_domain(email)
+        if domain:
+            domains.add(domain)
+    return domains
+
+
 def effective_doc_type_code(classification_type: str | None) -> str:
     raw = (classification_type or "").strip()
     if not raw:
@@ -76,29 +246,48 @@ def same_classification_family(left: str | None, right: str | None) -> bool:
 
 def arbitrate_attachment_classification(
     *,
+    subject: str | None = None,
+    sender: str | None = None,
+    attachment_names: list[str] | None = None,
+    document_text: str | None = None,
     heuristic_code: str | None,
     llm_code: str | None,
-    llm_confidence: float,
+    llm_confidence: float = 0.0,
 ) -> tuple[str, str, list[str]]:
+    from app.services.matchers.classification_arbitrator import arbitrate_doc_type_signals
+
     heuristic = effective_doc_type_code(heuristic_code)
     llm = effective_doc_type_code(llm_code)
     flags: list[str] = []
+
+    signal_code, signal_reasons = arbitrate_doc_type_signals(
+        subject=subject,
+        sender=sender,
+        attachment_names=attachment_names,
+        document_text=document_text,
+        heuristic_code=heuristic,
+    )
+    flags.extend(signal_reasons)
+    base = signal_code if signal_code else heuristic
+    if signal_code:
+        flags.append(f"signal_arbitration:{signal_code}")
+
     if not llm or llm == "other":
-        return heuristic, "heuristic_primary_no_llm_signal", flags
-    if heuristic in {"other", "other_proof"}:
+        return base, "signal_or_heuristic_primary_no_llm_signal", flags
+    if base in {"other", "other_proof"}:
         if llm_confidence >= 0.55:
             flags.append("llm_proposal_accepted_other_fallback")
             return llm, f"llm_proposal_fallback:{llm_confidence:.2f}", flags
         flags.append("llm_proposal_rejected_low_confidence")
-        return heuristic, f"heuristic_primary_llm_low_conf:{llm_confidence:.2f}", flags
-    if same_classification_family(heuristic, llm):
+        return base, f"heuristic_primary_llm_low_conf:{llm_confidence:.2f}", flags
+    if same_classification_family(base, llm):
         flags.append("llm_proposal_same_family")
-        return heuristic, "heuristic_primary_same_family", flags
+        return base, "heuristic_primary_same_family", flags
     if llm_confidence >= 0.92:
         flags.append("llm_proposal_rejected_conflict_high_conf")
     else:
         flags.append("llm_proposal_rejected_conflict")
-    return heuristic, f"heuristic_primary_conflict_with_llm:{llm_confidence:.2f}", flags
+    return base, f"heuristic_primary_conflict_with_llm:{llm_confidence:.2f}", flags
 
 
 def looks_financial_institution(value: str | None) -> bool:
@@ -166,6 +355,7 @@ def score_entity_records(
     scored: list[dict[str, Any]] = []
     normalized_blob = normalize_token(token_blob)
     sender_email_low = str(sender_email or "").strip().lower()
+    sender_domain = extract_email_domain(sender_email)
     for record in records:
         entity_id = str(record.get("entity_id") or "").strip()
         if not entity_id:
@@ -177,6 +367,18 @@ def score_entity_records(
             for email in list(record.get("exact_emails") or [])
             if str(email or "").strip()
         }
+        domains = {str(d).strip().lower() for d in set(record.get("domains") or []) if str(d).strip()}
+        domains = {domain for domain in domains if not is_generic_email_domain(domain)}
+        domain_match = bool(sender_domain and sender_domain in domains and not is_generic_email_domain(sender_domain))
+        require_domain_for_token = bool(record.get("require_domain_for_token"))
+        pattern_rows = list(record.get("email_patterns") or [])
+        pattern_hit: dict[str, Any] | None = None
+        for prow in pattern_rows:
+            mode = str(prow.get("match_mode") or "domain_suffix").strip().lower()
+            pat = str(prow.get("pattern") or "").strip()
+            if mode == "domain_suffix" and sender_matches_domain_pattern(sender_domain, pat):
+                pattern_hit = prow
+                break
         source = "token"
         score = 0.0
         reason = str(record.get("reason_token") or "identity_token_match")
@@ -185,14 +387,39 @@ def score_entity_records(
             source = "exact_email"
             score = 0.99
             reason = str(record.get("reason_exact") or "identity_exact_email_match")
+        elif sender_email_low and any(email_local_parts_near_match(sender_email_low, exact) for exact in exact_emails):
+            source = "exact_email"
+            score = 0.93
+            reason = str(record.get("reason_exact") or "identity_exact_email_match").replace(
+                "identity_exact_email", "identity_near_email"
+            )
+            if reason == str(record.get("reason_exact") or "identity_exact_email_match"):
+                reason = "identity_near_email_match"
+        elif pattern_hit:
+            source = "pattern"
+            score = 0.88
+            reason = str(pattern_hit.get("reason_code") or "identity_email_pattern_match")
+        elif domain_match and not require_domain_for_token:
+            source = "domain"
+            score = float(record.get("domain_base_score") or 0.74)
+            reason = str(record.get("reason_domain") or "identity_domain_match")
         else:
             for key in list(record.get("keys") or []):
                 normalized_key = normalize_token(key)
                 if normalized_key and normalized_key in normalized_blob:
                     matched_tokens.append(normalized_key)
             if matched_tokens:
+                if require_domain_for_token and not domain_match:
+                    continue
                 base_score = float(record.get("token_base_score") or 0.56)
                 score = min(0.95, base_score + (0.08 * len(matched_tokens)))
+                if domain_match:
+                    score = min(0.97, score + 0.12)
+                    reason = str(record.get("reason_domain_token") or record.get("reason_token") or "identity_domain_token_match")
+            elif domain_match and require_domain_for_token:
+                source = "domain"
+                score = float(record.get("domain_base_score") or 0.72)
+                reason = str(record.get("reason_domain") or "identity_domain_match")
             else:
                 continue
         scored.append(
@@ -205,11 +432,13 @@ def score_entity_records(
                 "reason": reason,
                 "reasons": [f"token:{tok[:48]}" for tok in matched_tokens[:5]],
                 "sort_rank": int(record.get("sort_rank") or 50),
+                "parent_entity_id": str(record.get("parent_entity_id") or "").strip() or None,
+                "parent_entity_kind": str(record.get("parent_entity_kind") or "").strip() or None,
             }
         )
     scored.sort(
         key=lambda row: (
-            -(2 if row.get("source") == "exact_email" else 1),
+            -(3 if row.get("source") == "exact_email" else 2 if row.get("source") == "pattern" else 1),
             -float(row.get("score") or 0.0),
             int(row.get("sort_rank") or 50),
             str(row.get("label") or "").lower(),
@@ -217,6 +446,252 @@ def score_entity_records(
         )
     )
     return scored
+
+
+def _build_identity_entity_records(db: Session) -> list[dict[str, Any]]:
+    contractor_rows = db.execute(select(Contractor).where(Contractor.deleted_at.is_(None))).scalars().all()
+    contractor_contact_rows = db.execute(
+        select(ContractorContact).where(ContractorContact.deleted_at.is_(None))
+    ).scalars().all()
+    supplier_rows = db.execute(select(Supplier).where(Supplier.deleted_at.is_(None))).scalars().all()
+    customer_rows = db.execute(select(Customer).where(Customer.deleted_at.is_(None))).scalars().all()
+    customer_contact_rows = db.execute(select(CustomerContact).where(CustomerContact.deleted_at.is_(None))).scalars().all()
+    mandant_rows = db.execute(select(Mandant).where(Mandant.deleted_at.is_(None))).scalars().all()
+    mandant_contact_rows = db.execute(select(MandantContact).where(MandantContact.deleted_at.is_(None))).scalars().all()
+    supplier_contact_rows = db.execute(select(SupplierContact).where(SupplierContact.deleted_at.is_(None))).scalars().all()
+    customer_by_id = {str(c.id): c for c in customer_rows if c.id is not None}
+    mandant_by_id = {str(m.id): m for m in mandant_rows if m.id is not None}
+    supplier_by_id = {str(s.id): s for s in supplier_rows if s.id is not None}
+    contractor_by_id = {str(c.id): c for c in contractor_rows if c.id is not None}
+
+    contractor_contact_domains: dict[str, set[str]] = {}
+    for cc in contractor_contact_rows:
+        if not cc.contractor_id:
+            continue
+        cid = str(cc.contractor_id)
+        contractor_contact_domains.setdefault(cid, set())
+        domain = extract_email_domain(cc.email)
+        if domain:
+            contractor_contact_domains[cid].add(domain)
+
+    customer_contact_domains: dict[str, set[str]] = {}
+    for cc in customer_contact_rows:
+        if not cc.customer_id:
+            continue
+        cid = str(cc.customer_id)
+        customer_contact_domains.setdefault(cid, set())
+        domain = extract_email_domain(cc.email)
+        if domain:
+            customer_contact_domains[cid].add(domain)
+
+    supplier_contact_domains: dict[str, set[str]] = {}
+    for sc in supplier_contact_rows:
+        if not sc.supplier_id:
+            continue
+        sid = str(sc.supplier_id)
+        supplier_contact_domains.setdefault(sid, set())
+        domain = extract_email_domain(sc.email)
+        if domain:
+            supplier_contact_domains[sid].add(domain)
+
+    mandant_contact_domains: dict[str, set[str]] = {}
+    for mc in mandant_contact_rows:
+        if not mc.mandant_id:
+            continue
+        mid = str(mc.mandant_id)
+        mandant_contact_domains.setdefault(mid, set())
+        domain = extract_email_domain(mc.email)
+        if domain:
+            mandant_contact_domains[mid].add(domain)
+
+    records: list[dict[str, Any]] = []
+    pattern_map = load_entity_email_patterns(db)
+    for c in contractor_rows:
+        exact_emails = [
+            str(email or "").strip().lower()
+            for email in [c.contractor_email, c.contractor_email_alt_1, c.contractor_email_alt_2]
+            if str(email or "").strip()
+        ]
+        domains = collect_entity_domains(email_domain=None, emails=exact_emails)
+        domains.update(contractor_contact_domains.get(str(c.id), set()))
+        records.append(
+            {
+                "kind": "subunternehmer",
+                "entity_id": str(c.id),
+                "label": f"{c.contractor_name} {c.contractor_first_name or ''}".strip(),
+                "keys": [c.contractor_name, c.contractor_first_name, c.contractor_company, *exact_emails],
+                "exact_emails": exact_emails,
+                "domains": domains,
+                "reason_exact": "identity_exact_email_subunternehmer",
+                "reason_token": "identity_token_subunternehmer",
+                "token_base_score": 0.62,
+                "sort_rank": 10,
+            }
+        )
+    for cc in contractor_contact_rows:
+        if not cc.contractor_id:
+            continue
+        parent = contractor_by_id.get(str(cc.contractor_id))
+        contact_label = f"{cc.last_name or ''}, {cc.first_name or ''}".strip(", ")
+        if parent and parent.contractor_name:
+            contact_label = f"{contact_label} ({parent.contractor_name})".strip()
+        records.append(
+            {
+                "kind": "subunternehmerkontakt",
+                "entity_id": str(cc.id),
+                "label": contact_label or str(cc.id),
+                "keys": build_name_keys(cc.first_name, cc.last_name, extra=[cc.position]),
+                "exact_emails": [str(cc.email or "").strip().lower()] if str(cc.email or "").strip() else [],
+                "reason_exact": "identity_exact_email_subunternehmerkontakt",
+                "reason_token": "identity_token_subunternehmerkontakt",
+                "token_base_score": 0.58,
+                "sort_rank": 15,
+                "parent_entity_id": str(cc.contractor_id),
+                "parent_entity_kind": "subunternehmer",
+            }
+        )
+        if cc.email and parent:
+            contact_email = str(cc.email or "").strip().lower()
+            records.append(
+                {
+                    "kind": "subunternehmer",
+                    "entity_id": str(cc.contractor_id),
+                    "label": f"{parent.contractor_name} {parent.contractor_first_name or ''}".strip(),
+                    "keys": [parent.contractor_name, parent.contractor_first_name],
+                    "exact_emails": [contact_email],
+                    "reason_exact": "identity_accounting_contact_proxy",
+                    "reason_token": "identity_accounting_contact_proxy",
+                    "token_base_score": 0.64,
+                    "sort_rank": 12,
+                }
+            )
+    for s in supplier_rows:
+        domains = collect_entity_domains(
+            email_domain=getattr(s, "email_domain", None),
+            emails=[s.email],
+        )
+        domains.update(supplier_contact_domains.get(str(s.id), set()))
+        records.append(
+            {
+                "kind": "lieferant",
+                "entity_id": str(s.id),
+                "label": s.name,
+                "keys": [s.name, s.name_normalized, s.email, getattr(s, "company", None)],
+                "exact_emails": [s.email],
+                "domains": domains,
+                "email_patterns": pattern_map.get(("lieferant", str(s.id)), []),
+                "require_domain_for_token": True,
+                "reason_exact": "identity_exact_email_lieferant",
+                "reason_token": "identity_token_lieferant",
+                "reason_domain": "identity_domain_lieferant",
+                "token_base_score": 0.6,
+                "domain_base_score": 0.74,
+                "sort_rank": 20,
+            }
+        )
+    for sc in supplier_contact_rows:
+        if not sc.supplier_id:
+            continue
+        parent = supplier_by_id.get(str(sc.supplier_id))
+        contact_label = f"{sc.last_name or ''}, {sc.first_name or ''}".strip(", ")
+        if parent and parent.name:
+            contact_label = f"{contact_label} ({parent.name})".strip()
+        records.append(
+            {
+                "kind": "lieferantenkontakt",
+                "entity_id": str(sc.id),
+                "label": contact_label or str(sc.id),
+                "keys": build_name_keys(sc.first_name, sc.last_name, extra=[sc.position]),
+                "exact_emails": [sc.email],
+                "reason_exact": "identity_exact_email_lieferantenkontakt",
+                "reason_token": "identity_token_lieferantenkontakt",
+                "token_base_score": 0.58,
+                "sort_rank": 25,
+            }
+        )
+    for c in customer_rows:
+        domains = collect_entity_domains(
+            email_domain=getattr(c, "customer_domain", None),
+            emails=[],
+        )
+        domains.update(customer_contact_domains.get(str(c.id), set()))
+        records.append(
+            {
+                "kind": "kunde",
+                "entity_id": str(c.id),
+                "label": c.company_name,
+                "keys": [c.company_name, c.company_name_normalized],
+                "exact_emails": [],
+                "domains": domains,
+                "require_domain_for_token": True,
+                "reason_token": "identity_token_kunde",
+                "reason_domain": "identity_domain_kunde",
+                "token_base_score": 0.58,
+                "domain_base_score": 0.72,
+                "sort_rank": 30,
+            }
+        )
+    for cc in customer_contact_rows:
+        if not cc.customer_id:
+            continue
+        parent = customer_by_id.get(str(cc.customer_id))
+        contact_label = f"{cc.last_name or ''}, {cc.first_name or ''}".strip(", ")
+        if parent and parent.company_name:
+            contact_label = f"{contact_label} ({parent.company_name})".strip()
+        records.append(
+            {
+                "kind": "kundenkontakt",
+                "entity_id": str(cc.id),
+                "label": contact_label or str(cc.id),
+                "keys": build_name_keys(cc.first_name, cc.last_name, extra=[cc.position]),
+                "exact_emails": [cc.email],
+                "reason_exact": "identity_exact_email_kundenkontakt",
+                "reason_token": "identity_token_kundenkontakt",
+                "token_base_score": 0.58,
+                "sort_rank": 35,
+            }
+        )
+    for m in mandant_rows:
+        domains = collect_entity_domains(
+            email_domain=getattr(m, "email_domain", None),
+            emails=[],
+        )
+        domains.update(mandant_contact_domains.get(str(m.id), set()))
+        records.append(
+            {
+                "kind": "mandant",
+                "entity_id": str(m.id),
+                "label": m.company_name,
+                "keys": [m.company_name, m.company_name_normalized, m.street, m.postal_code, m.city, m.country],
+                "exact_emails": [],
+                "domains": domains,
+                "require_domain_for_token": True,
+                "reason_token": "identity_token_mandant",
+                "reason_domain": "identity_domain_mandant",
+                "token_base_score": 0.6,
+                "domain_base_score": 0.74,
+                "sort_rank": 40,
+            }
+        )
+    for mc in mandant_contact_rows:
+        if not mc.mandant_id:
+            continue
+        parent = mandant_by_id.get(str(mc.mandant_id))
+        records.append(
+            {
+                "kind": "mandant",
+                "entity_id": str(mc.mandant_id),
+                "label": str(parent.company_name).strip() if parent and parent.company_name else f"{mc.last_name}, {mc.first_name or ''}".strip(", "),
+                "keys": build_name_keys(mc.first_name, mc.last_name, extra=[mc.position]),
+                "exact_emails": [mc.email],
+                "reason_exact": "identity_exact_email_mandant_kontakt",
+                "reason_token": "identity_token_mandant_kontakt",
+                "token_base_score": 0.56,
+                "sort_rank": 45,
+            }
+        )
+
+    return records
 
 
 def resolve_identity_candidates(
@@ -230,125 +705,11 @@ def resolve_identity_candidates(
     attachment_names: list[str],
     recipient_hints: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    contractor_rows = db.execute(select(Contractor).where(Contractor.deleted_at.is_(None))).scalars().all()
-    supplier_rows = db.execute(select(Supplier).where(Supplier.deleted_at.is_(None))).scalars().all()
-    customer_rows = db.execute(select(Customer).where(Customer.deleted_at.is_(None))).scalars().all()
-    customer_contact_rows = db.execute(select(CustomerContact).where(CustomerContact.deleted_at.is_(None))).scalars().all()
-    mandant_rows = db.execute(select(Mandant).where(Mandant.deleted_at.is_(None))).scalars().all()
-    mandant_contact_rows = db.execute(select(MandantContact).where(MandantContact.deleted_at.is_(None))).scalars().all()
-    supplier_contact_rows = db.execute(select(SupplierContact).where(SupplierContact.deleted_at.is_(None))).scalars().all()
-    customer_by_id = {str(c.id): c for c in customer_rows if c.id is not None}
-    mandant_by_id = {str(m.id): m for m in mandant_rows if m.id is not None}
-    supplier_by_id = {str(s.id): s for s in supplier_rows if s.id is not None}
-
-    records: list[dict[str, Any]] = []
-    for c in contractor_rows:
-        records.append(
-            {
-                "kind": "subunternehmer",
-                "entity_id": str(c.id),
-                "label": f"{c.contractor_name} {c.contractor_first_name or ''}".strip(),
-                "keys": [c.contractor_name, c.contractor_first_name, c.contractor_email],
-                "exact_emails": [c.contractor_email],
-                "reason_exact": "identity_exact_email_subunternehmer",
-                "reason_token": "identity_token_subunternehmer",
-                "token_base_score": 0.62,
-                "sort_rank": 10,
-            }
-        )
-    for s in supplier_rows:
-        records.append(
-            {
-                "kind": "lieferant",
-                "entity_id": str(s.id),
-                "label": s.name,
-                "keys": [s.name, s.name_normalized, s.email, getattr(s, "company", None)],
-                "exact_emails": [s.email],
-                "reason_exact": "identity_exact_email_lieferant",
-                "reason_token": "identity_token_lieferant",
-                "token_base_score": 0.6,
-                "sort_rank": 20,
-            }
-        )
-    for sc in supplier_contact_rows:
-        if not sc.supplier_id:
-            continue
-        parent = supplier_by_id.get(str(sc.supplier_id))
-        records.append(
-            {
-                "kind": "lieferant",
-                "entity_id": str(sc.supplier_id),
-                "label": str(parent.name).strip() if parent and parent.name else f"{sc.last_name}, {sc.first_name or ''}".strip(", "),
-                "keys": [sc.first_name, sc.last_name, sc.email, sc.position],
-                "exact_emails": [sc.email],
-                "reason_exact": "identity_exact_email_lieferant_kontakt",
-                "reason_token": "identity_token_lieferant_kontakt",
-                "token_base_score": 0.56,
-                "sort_rank": 25,
-            }
-        )
-    for c in customer_rows:
-        records.append(
-            {
-                "kind": "kunde",
-                "entity_id": str(c.id),
-                "label": c.company_name,
-                "keys": [c.company_name, c.company_name_normalized],
-                "exact_emails": [],
-                "reason_exact": "identity_exact_email_kunde",
-                "reason_token": "identity_token_kunde",
-                "token_base_score": 0.58,
-                "sort_rank": 30,
-            }
-        )
-    for cc in customer_contact_rows:
-        if not cc.customer_id:
-            continue
-        parent = customer_by_id.get(str(cc.customer_id))
-        records.append(
-            {
-                "kind": "kunde",
-                "entity_id": str(cc.customer_id),
-                "label": str(parent.company_name).strip() if parent and parent.company_name else f"{cc.last_name}, {cc.first_name or ''}".strip(", "),
-                "keys": [cc.first_name, cc.last_name, cc.email, cc.position],
-                "exact_emails": [cc.email],
-                "reason_exact": "identity_exact_email_kundenkontakt",
-                "reason_token": "identity_token_kundenkontakt",
-                "token_base_score": 0.56,
-                "sort_rank": 35,
-            }
-        )
-    for m in mandant_rows:
-        records.append(
-            {
-                "kind": "mandant",
-                "entity_id": str(m.id),
-                "label": m.company_name,
-                "keys": [m.company_name, m.company_name_normalized, m.street, m.postal_code, m.city, m.country],
-                "exact_emails": [],
-                "reason_exact": "identity_exact_email_mandant",
-                "reason_token": "identity_token_mandant",
-                "token_base_score": 0.6,
-                "sort_rank": 40,
-            }
-        )
-    for mc in mandant_contact_rows:
-        if not mc.mandant_id:
-            continue
-        parent = mandant_by_id.get(str(mc.mandant_id))
-        records.append(
-            {
-                "kind": "mandant",
-                "entity_id": str(mc.mandant_id),
-                "label": str(parent.company_name).strip() if parent and parent.company_name else f"{mc.last_name}, {mc.first_name or ''}".strip(", "),
-                "keys": [mc.first_name, mc.last_name, mc.email, mc.position],
-                "exact_emails": [mc.email],
-                "reason_exact": "identity_exact_email_mandant_kontakt",
-                "reason_token": "identity_token_mandant_kontakt",
-                "token_base_score": 0.56,
-                "sort_rank": 45,
-            }
-        )
+    cache_key = id(db)
+    records = _IDENTITY_RECORDS_CACHE.get(cache_key)
+    if records is None:
+        records = _build_identity_entity_records(db)
+        _IDENTITY_RECORDS_CACHE[cache_key] = records
 
     token_blob = build_matching_token_blob(
         sender_email=sender_email,
@@ -376,10 +737,45 @@ def resolve_identity_candidates(
                 "score": float(cand.get("score") or 0.0),
                 "source": str(cand.get("source") or "token"),
                 "reason": str(cand.get("reason") or "identity_token_match"),
+                "parent_entity_id": cand.get("parent_entity_id"),
+                "parent_entity_kind": cand.get("parent_entity_kind"),
             }
     out = list(merged.values())
-    out.sort(key=lambda row: (-(2 if row["source"] == "exact_email" else 1), -float(row["score"]), row["kind"], row["entity_id"]))
+    out.sort(key=lambda row: (-(3 if row["source"] == "exact_email" else 2 if row["source"] == "pattern" else 1), -float(row["score"]), row["kind"], row["entity_id"]))
     return out
+
+
+def _collapse_related_exact_email_candidates(exact: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop contact rows when the same email also exact-matches their parent entity."""
+    if len(exact) <= 1:
+        return exact
+    kontakt_to_parent = {
+        "subunternehmerkontakt": "subunternehmer",
+        "lieferantenkontakt": "lieferant",
+        "kundenkontakt": "kunde",
+    }
+    drop_ids: set[tuple[str, str]] = set()
+    for kontakt in exact:
+        kontakt_kind = str(kontakt.get("kind") or "")
+        parent_kind = kontakt_to_parent.get(kontakt_kind)
+        parent_id = str(kontakt.get("parent_entity_id") or "").strip()
+        if not parent_kind or not parent_id:
+            continue
+        parent_hits = [
+            row
+            for row in exact
+            if str(row.get("kind") or "") == parent_kind and str(row.get("entity_id") or "") == parent_id
+        ]
+        if len(parent_hits) == 1:
+            drop_ids.add((kontakt_kind, str(kontakt.get("entity_id") or "")))
+    if not drop_ids:
+        return exact
+    collapsed = [
+        row
+        for row in exact
+        if (str(row.get("kind") or ""), str(row.get("entity_id") or "")) not in drop_ids
+    ]
+    return collapsed or exact
 
 
 def choose_identity_candidate(candidates: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, bool]:
@@ -387,6 +783,7 @@ def choose_identity_candidate(candidates: list[dict[str, Any]]) -> tuple[dict[st
         return None, False
     exact = [c for c in candidates if c.get("source") == "exact_email"]
     if exact:
+        exact = _collapse_related_exact_email_candidates(exact)
         unique_exact = {(str(c.get("kind")), str(c.get("entity_id"))) for c in exact}
         if len(unique_exact) > 1:
             return None, True
@@ -473,6 +870,15 @@ def apply_identity_first_resolution(
         item.prematch_label = str(best.get("label") or "").strip() or None
         item.prematch_confidence = score
         item.prematch_reason = str(best.get("reason") or "identity_resolved")
+        if selected_kind == "subunternehmerkontakt":
+            for rec in candidates:
+                if (
+                    str(rec.get("kind") or "") == "subunternehmer"
+                    and str(rec.get("entity_id") or "") != str(best.get("entity_id") or "")
+                    and rec.get("source") == "exact_email"
+                ):
+                    reasons["identity_parent_entity_id"] = str(rec.get("entity_id") or "")
+                    break
         item.matching_status = "matched" if item.prematch_entity_id else "needs_review"
         item.matching_score = score if item.prematch_entity_id else None
         item.matching_quality = quality_from_score(item.matching_score)
@@ -501,8 +907,11 @@ def _match_document_type_terms(
     subject: str | None,
     body_preview: str | None,
     attachment_names: list[str],
+    document_text: str | None = None,
 ) -> tuple[str | None, list[str]]:
-    blob = " ".join([subject or "", body_preview or "", " ".join(attachment_names or [])]).lower()
+    blob = " ".join(
+        [subject or "", body_preview or "", document_text or "", " ".join(attachment_names or [])]
+    ).lower()
     term_catalog: list[tuple[str, tuple[str, ...]]] = [
         ("a1", ("a1", "bescheinigung", "zaswiadczenie", "zaświadczenie", "certificate")),
         ("first_aid_certificate", ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")),
@@ -520,12 +929,17 @@ def _match_document_type_terms(
         ),
         ("insurance", ("versicherung", "insurance", "oc polisa", "polisa")),
         ("forklift_license", ("staplerschein", "forklift", "wozek widlowy")),
-        ("lift_platform_license", ("hubarbeitsbühne", "lift platform", "podest ruchomy")),
+        ("lift_platform_license", ("hubarbeitsbühne", "hubarbeitsbuehne", "hebebühne", "hebebuehne", "arbeitsbühne", "arbeitsbuehne", "lift platform", "podest ruchomy")),
         ("welder_pass", ("schweisser", "spawacz", "welder")),
         ("contract", ("vertrag", "verträge", "contract", "rahmenvertrag")),
         ("customer_timesheet", ("customer timesheet", "timesheet customer", "kundenzeiten")),
         ("subcontractor_timesheet", ("stundenzettel", "timesheet", "godziny")),
         ("subcontractor_invoice", ("rechnung", "invoice", "faktura", "fv/")),
+        ("purchase_order", ("bestellung", "purchase order", "po-", "auftrag", "order number")),
+        ("bank_statement", ("kontoauszug", "bank statement", "kontoumsätze", "kontoumsaetze")),
+        ("order_attachment", ("anhang bestellung", "attachment order", "bestellung anhang")),
+        ("contract_attachment", ("anhang vertrag", "attachment contract", "vertrag anhang")),
+        ("construction_plan", ("baustellenplan", "bauplan", "construction plan")),
     ]
     best_code: str | None = None
     best_hits: list[str] = []
@@ -539,8 +953,14 @@ def _match_document_type_terms(
     return best_code, best_hits
 
 
-def _classify_message_fallback(subject: str | None, sender: str | None, attachment_names: list[str]) -> str:
-    hay = " ".join([subject or "", sender or "", " ".join(attachment_names)]).lower()
+def _classify_message_fallback(
+    subject: str | None,
+    sender: str | None,
+    attachment_names: list[str],
+    *,
+    document_text: str | None = None,
+) -> str:
+    hay = " ".join([subject or "", sender or "", document_text or "", " ".join(attachment_names)]).lower()
     sender_l = (sender or "").strip().lower()
     sender_domain = sender_l.split("@")[-1] if "@" in sender_l else sender_l
     polish_mail_domains = {
@@ -580,7 +1000,7 @@ def _classify_message_fallback(subject: str | None, sender: str | None, attachme
         return "insurance"
     if any(k in hay for k in ("staplerschein", "forklift", "wozek widlowy")):
         return "forklift_license"
-    if any(k in hay for k in ("hubarbeitsbühne", "lift platform", "podest ruchomy")):
+    if any(k in hay for k in ("hubarbeitsbühne", "hubarbeitsbuehne", "hebebühne", "hebebuehne", "arbeitsbühne", "arbeitsbuehne", "lift platform", "podest ruchomy")):
         return "lift_platform_license"
     if any(k in hay for k in ("schweisser", "spawacz", "welder")):
         return "welder_pass"
@@ -590,6 +1010,10 @@ def _classify_message_fallback(subject: str | None, sender: str | None, attachme
         if any(k in hay for k in ("kunde", "customer")):
             return "customer_timesheet"
         return "subcontractor_timesheet"
+    if any(k in hay for k in ("kontoauszug", "kontoumsätze", "kontoumsaetze", "bank statement")):
+        return "bank_statement"
+    if any(k in hay for k in ("bestellung", "purchase order", "po-", "auftrag")):
+        return "purchase_order"
     if any(k in hay for k in ("rechnung", "invoice", "faktura", "fv/")):
         if any(k in hay for k in ("subunternehmer", "su")):
             return "subcontractor_invoice"
@@ -597,8 +1021,6 @@ def _classify_message_fallback(subject: str | None, sender: str | None, attachme
         if is_polish_sender or any(k in hay for k in ("faktura", "sprzedawca", "nabywca", "nip", "rachunek")):
             return "subcontractor_invoice"
         return "supplier_invoice"
-    if any(k in hay for k in ("bestellung", "purchase order", "po-")):
-        return "purchase_order"
     if any(k in hay for k in ("schein", "a1", "versicherung", "steuerbescheinigung")):
         return "other_proof"
     return "other"
@@ -609,15 +1031,18 @@ def classify_mail_heuristic(
     sender: str | None,
     body_preview: str | None,
     attachment_names: list[str],
+    *,
+    document_text: str | None = None,
 ) -> str:
     term_code, _term_hits = _match_document_type_terms(
         subject=subject,
         body_preview=body_preview,
         attachment_names=attachment_names,
+        document_text=document_text,
     )
     if term_code and term_code not in {"other", "other_proof"}:
         return term_code
-    return _classify_message_fallback(subject, sender, attachment_names)
+    return _classify_message_fallback(subject, sender, attachment_names, document_text=document_text)
 
 
 def build_email_first_stage_cache(
@@ -661,34 +1086,39 @@ def build_email_first_stage_cache(
 
 
 def document_type_codes_for_classification(db: Session) -> list[str]:
-    rows = db.execute(
-        select(DocumentType.code)
-        .where(DocumentType.deleted_at.is_(None))
-        .order_by(DocumentType.created_at.desc())
-    ).scalars().all()
-    out: list[str] = []
-    for code in rows:
-        normalized = effective_doc_type_code(str(code or "").strip())
-        if normalized and normalized not in out:
-            out.append(normalized)
-    return out
+    classification, _email = _cached_document_type_code_lists(db)
+    return classification
 
 
 def document_type_codes_for_email_storage(db: Session) -> list[str]:
+    _classification, email = _cached_document_type_code_lists(db)
+    return email
+
+
+def _cached_document_type_code_lists(db: Session) -> tuple[list[str], list[str]]:
+    cache_key = id(db)
+    cached = _DOC_TYPE_CODES_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
     rows = db.execute(
         select(DocumentType.code, DocumentType.storage_data_table, DocumentType.storage_target_table)
         .where(DocumentType.deleted_at.is_(None))
         .order_by(DocumentType.created_at.desc())
     ).all()
-    out: list[str] = []
+    classification: list[str] = []
+    email_storage: list[str] = []
     for code, storage_data_table, storage_target_table in rows:
-        storage = str(storage_data_table or storage_target_table or "").strip().lower()
-        if storage != "documents_email":
-            continue
         normalized = effective_doc_type_code(str(code or "").strip())
-        if normalized and normalized not in out:
-            out.append(normalized)
-    return out
+        if not normalized:
+            continue
+        if normalized not in classification:
+            classification.append(normalized)
+        storage = str(storage_data_table or storage_target_table or "").strip().lower()
+        if storage == "documents_email" and normalized not in email_storage:
+            email_storage.append(normalized)
+    result = (classification, email_storage)
+    _DOC_TYPE_CODES_CACHE[cache_key] = result
+    return result
 
 
 def looks_out_of_office(
@@ -720,21 +1150,61 @@ def looks_out_of_office(
     return any(token in blob for token in tokens)
 
 
-def looks_email_newsletter(*, subject: str | None, body_preview: str | None) -> bool:
-    blob = " ".join([subject or "", body_preview or ""]).lower()
-    if not blob.strip():
-        return False
-    tokens = (
+def _default_newsletter_tokens() -> tuple[str, ...]:
+    return (
         "newsletter",
         "unsubscribe",
         "abmelden",
+        "abbestellen",
+        "austragen",
         "mailing list",
         "no-reply@",
         "noreply@",
         "marketing@",
         "email preferences",
     )
-    return any(token in blob for token in tokens)
+
+
+def _load_newsletter_tokens(db: Session | None) -> list[tuple[str, bool]]:
+    if db is None:
+        return [(token, False) for token in _default_newsletter_tokens()]
+    rows = db.execute(
+        select(
+            DocumentValueBuzzword.pattern,
+            DocumentValueBuzzword.is_regex,
+        )
+        .where(
+            DocumentValueBuzzword.deleted_at.is_(None),
+            DocumentValueBuzzword.field_key == "email_newsletter",
+            DocumentValueBuzzword.is_active.is_(True),
+        )
+        .order_by(DocumentValueBuzzword.priority.desc(), DocumentValueBuzzword.created_at.asc())
+    ).all()
+    if not rows:
+        return [(token, False) for token in _default_newsletter_tokens()]
+    return [(str(pattern or "").strip(), bool(is_regex)) for pattern, is_regex in rows if str(pattern or "").strip()]
+
+
+def looks_email_newsletter(
+    *,
+    subject: str | None,
+    body_preview: str | None,
+    sender_email: str | None = None,
+    db: Session | None = None,
+) -> bool:
+    blob = " ".join([subject or "", body_preview or "", sender_email or ""]).lower()
+    if not blob.strip():
+        return False
+    for pattern, is_regex in _load_newsletter_tokens(db):
+        if is_regex:
+            try:
+                if re.search(pattern, blob, flags=re.I):
+                    return True
+            except re.error:
+                continue
+        elif pattern.lower() in blob:
+            return True
+    return False
 
 
 def resolve_no_attachment_classification(
@@ -753,13 +1223,18 @@ def resolve_no_attachment_classification(
         if "abwesenheitsnotiz" in allowed_codes:
             return "abwesenheitsnotiz", "no_attachment_ooo_heuristic"
 
+    if looks_email_newsletter(
+        subject=subject,
+        body_preview=body_preview,
+        sender_email=sender_email,
+        db=db,
+    ):
+        if "emailnewsletter" in allowed_codes:
+            return "emailnewsletter", "no_attachment_newsletter_heuristic"
+
     mapped = ENTITY_KIND_TO_EMAIL_DOC_TYPE.get(str(locked_entity_kind or "").strip())
     if mapped and mapped in allowed_codes:
         return mapped, f"no_attachment_identity:{locked_entity_kind}"
-
-    if looks_email_newsletter(subject=subject, body_preview=body_preview):
-        if "emailnewsletter" in allowed_codes:
-            return "emailnewsletter", "no_attachment_newsletter_heuristic"
 
     llm_text = "\n".join(
         [
@@ -792,6 +1267,35 @@ def resolve_no_attachment_classification(
     return "abwesenheitsnotiz", "no_attachment_fallback_default"
 
 
+SU_SCHEINE_CLASSIFICATION_CODES = {
+    "a1",
+    "first_aid_certificate",
+    "trade_registration",
+    "forklift_license",
+    "welder_pass",
+    "lift_platform_license",
+    "insurance",
+    "tax_certificate",
+    "other_proof",
+}
+
+
+def _detect_multi_su_scheine_attachments(attachment_names: list[str]) -> bool:
+    if len(attachment_names or []) < 2:
+        return False
+    distinct: set[str] = set()
+    for name in attachment_names or []:
+        code, _ = _match_document_type_terms(
+            subject=None,
+            body_preview=None,
+            attachment_names=[name],
+        )
+        effective = effective_doc_type_code(code or "")
+        if effective in SU_SCHEINE_CLASSIFICATION_CODES:
+            distinct.add(effective)
+    return len(distinct) >= 2
+
+
 def resolve_message_classification(
     db: Session,
     *,
@@ -812,12 +1316,17 @@ def resolve_message_classification(
             locked_entity_kind=locked_entity_kind,
         )
 
+    if locked_entity_kind == "subunternehmer" and _detect_multi_su_scheine_attachments(attachment_names):
+        return "su_scheine", "multi_scheine_attachments"
+
     term_code, term_hits = _match_document_type_terms(
         subject=subject,
         body_preview=body_preview,
         attachment_names=attachment_names,
     )
     if term_code and term_code not in {"other", "other_proof"}:
+        if term_code in SU_SCHEINE_CLASSIFICATION_CODES and locked_entity_kind == "subunternehmer" and len(attachment_names) >= 2:
+            return "su_scheine", f"term_match_su_bundle:{','.join(term_hits[:3])}"
         if term_code == "subcontractor_invoice" and locked_entity_kind == "lieferant":
             return "supplier_invoice", f"term_match_identity_override:{','.join(term_hits[:3])}"
         if term_code == "subcontractor_invoice" and locked_entity_kind == "subunternehmer":
@@ -876,13 +1385,202 @@ def entity_from_classification(classification: str) -> str:
     if classification in {"subcontractor_timesheet", "subcontractor_invoice"}:
         return "subunternehmer"
     if classification == "supplier_invoice":
-        # Do not pre-bias to supplier; require an explicit entity hit.
-        return "unknown"
+        return "lieferant"
     if classification in {"customer_timesheet", "purchase_order"}:
         return "kunde"
+    if classification == "bank_statement":
+        return "mandant"
     if classification == "contract":
         return "kunde"
     return "unknown"
+
+
+_INVOICE_TIMESHEET_CLASSIFICATIONS = INVOICE_CLASSIFICATIONS | {"subcontractor_timesheet"}
+
+
+def apply_classification_entity_lock(
+    item: MailStageItem,
+    classification: str,
+    *,
+    identity_state: str | None,
+) -> None:
+    locked_kind = entity_from_classification(classification)
+    if locked_kind == "unknown":
+        return
+    if identity_state == "resolved" and classification in INVOICE_CLASSIFICATIONS:
+        if locked_kind == "subunternehmer" and item.entity_kind in {"lieferant", "lieferantenkontakt", "unknown"}:
+            item.entity_kind = locked_kind
+            item.prematch_entity_id = None
+            item.prematch_label = None
+            item.prematch_confidence = None
+            item.prematch_reason = "classification_entity_lock_override"
+        elif locked_kind == "lieferant" and item.entity_kind in {"subunternehmer", "subunternehmerkontakt", "unknown"}:
+            item.entity_kind = locked_kind
+            item.prematch_entity_id = None
+            item.prematch_label = None
+            item.prematch_confidence = None
+            item.prematch_reason = "classification_entity_lock_override"
+        return
+    if identity_state != "resolved":
+        item.entity_kind = locked_kind
+
+
+def remap_contact_prematch_for_classification(item: MailStageItem, classification: str) -> None:
+    if item.entity_kind == "subunternehmerkontakt" and classification in {"subcontractor_invoice", "subcontractor_timesheet"}:
+        reasons = dict(item.matching_reasons or {})
+        parent_id = str(reasons.get("identity_parent_entity_id") or "").strip()
+        if not parent_id:
+            from app.models.contractor_contact import ContractorContact as _CC
+
+            session = object_session(item)
+            if session and item.prematch_entity_id:
+                cc = session.get(_CC, item.prematch_entity_id)
+                if cc and cc.contractor_id:
+                    parent_id = str(cc.contractor_id)
+        if parent_id:
+            item.entity_kind = "subunternehmer"
+            item.prematch_entity_id = parent_id
+            item.prematch_reason = "identity_accounting_contact_proxy"
+            if item.prematch_confidence is not None:
+                item.prematch_confidence = min(float(item.prematch_confidence), 0.88)
+    if item.entity_kind == "lieferantenkontakt" and classification == "supplier_invoice":
+        from app.models.supplier_contact import SupplierContact as _SC
+
+        session = object_session(item)
+        if session and item.prematch_entity_id:
+            sc = session.get(_SC, item.prematch_entity_id)
+            if sc and sc.supplier_id:
+                item.entity_kind = "lieferant"
+                item.prematch_entity_id = str(sc.supplier_id)
+                item.prematch_reason = "identity_supplier_contact_proxy"
+
+
+def resolve_subject_pattern_prematch(
+    db: Session,
+    *,
+    subject: str | None,
+    attachment_names: list[str],
+    classification: str,
+) -> dict[str, Any] | None:
+    if classification not in _INVOICE_TIMESHEET_CLASSIFICATIONS:
+        return None
+    blob = build_matching_token_blob(
+        sender_email=None,
+        sender_name=None,
+        subject=subject,
+        body_preview=None,
+        signature_text=None,
+        attachment_names=attachment_names,
+    )
+    normalized_blob = normalize_token(blob)
+    if not normalized_blob:
+        return None
+
+    candidates: list[dict[str, Any]] = []
+    if classification in {"subcontractor_invoice", "subcontractor_timesheet"}:
+        rows = db.execute(select(Contractor).where(Contractor.deleted_at.is_(None))).scalars().all()
+        entity_kind = "subunternehmer"
+        for row in rows:
+            keys = [row.contractor_name, row.contractor_first_name]
+            candidates.append({"entity_id": str(row.id), "label": row.contractor_name, "keys": keys, "kind": entity_kind})
+    elif classification == "supplier_invoice":
+        rows = db.execute(select(Supplier).where(Supplier.deleted_at.is_(None))).scalars().all()
+        entity_kind = "lieferant"
+        for row in rows:
+            keys = [row.name, row.name_normalized]
+            candidates.append({"entity_id": str(row.id), "label": row.name, "keys": keys, "kind": entity_kind})
+    else:
+        return None
+
+    scored: list[dict[str, Any]] = []
+    for cand in candidates:
+        matched = 0
+        for key in cand.get("keys") or []:
+            token = normalize_token(str(key or ""))
+            if len(token) >= 4 and token in normalized_blob:
+                matched += 1
+        if matched <= 0:
+            continue
+        score = min(0.65, 0.42 + (0.08 * matched))
+        scored.append({**cand, "score": score, "matched_tokens": matched})
+
+    if not scored:
+        return None
+    scored.sort(key=lambda row: (-float(row["score"]), str(row.get("label") or "").lower()))
+    best = scored[0]
+    ambiguous = len(scored) > 1 and abs(float(scored[0]["score"]) - float(scored[1]["score"])) < 0.06
+    if ambiguous and str(scored[0]["entity_id"]) != str(scored[1]["entity_id"]):
+        return {
+            "entity_kind": best["kind"],
+            "entity_id": best["entity_id"],
+            "label": best["label"],
+            "score": float(best["score"]),
+            "reason": "subject_pattern_ambiguous",
+            "needs_review": True,
+        }
+    return {
+        "entity_kind": best["kind"],
+        "entity_id": best["entity_id"],
+        "label": best["label"],
+        "score": float(best["score"]),
+        "reason": "subject_pattern_prematch",
+        "needs_review": float(best["score"]) < 0.55,
+    }
+
+
+def apply_post_classification_matching(
+    db: Session,
+    *,
+    item: MailStageItem,
+    classification: str,
+    identity_result: dict[str, Any],
+    subject: str | None,
+    attachment_names: list[str],
+    body_preview: str | None = None,
+    attachment_texts: list[str] | None = None,
+) -> bool:
+    apply_classification_entity_lock(
+        item,
+        classification,
+        identity_state=str(identity_result.get("state") or ""),
+    )
+    remap_contact_prematch_for_classification(item, classification)
+
+    identity_state = str(identity_result.get("state") or "")
+    if item.prematch_entity_id:
+        return False
+
+    if identity_state in {"conflict", "none"}:
+        from app.services.matchers.identity_edge_resolver import (
+            apply_edge_identity_resolution,
+            detect_duplicate_email_context,
+            resolve_identity_edge_cases,
+        )
+
+        duplicate_context = detect_duplicate_email_context(db, sender_email=item.sender_email)
+        edge_resolution = resolve_identity_edge_cases(
+            db,
+            identity_state=identity_state,
+            sender_email=item.sender_email,
+            sender_name=item.sender_name,
+            subject=subject,
+            body_preview=body_preview if body_preview is not None else item.body_preview,
+            signature_text=item.signature_text,
+            attachment_names=attachment_names,
+            classification=classification,
+            attachment_texts=attachment_texts,
+            recipient_hints=extract_recipient_hints(item.body_preview),
+        )
+        if edge_resolution:
+            apply_edge_identity_resolution(
+                item,
+                edge_resolution,
+                duplicate_context=duplicate_context if edge_resolution.edge_case == "duplicate_contact" else None,
+            )
+            return True
+        return False
+
+    return False
 
 
 def quality_from_score(score: float | None) -> str | None:
@@ -991,6 +1689,24 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         priority_hits.append("entity_conflict")
     else:
         reasons.append("identity_not_found")
+
+    classification_code = effective_doc_type_code(item.classification_type) or str(item.classification_type or "").strip()
+    post_classification_applied = False
+    if classification_code:
+        post_classification_applied = apply_post_classification_matching(
+            db,
+            item=item,
+            classification=classification_code,
+            identity_result=identity_result,
+            subject=item.subject,
+            attachment_names=[str(a.attachment_name or "") for a in attachments],
+            body_preview=item.body_preview,
+        )
+        if post_classification_applied and item.prematch_confidence is not None:
+            confidence = max(confidence, float(item.prematch_confidence))
+            reasons.append(str(item.prematch_reason or "post_classification_prematch"))
+            priority_hits.append("entity_signal")
+
     # Hard identity-first lock for invoice subtype if entity kind is resolved.
     if identity_result.get("state") == "resolved" and identity_result.get("identity_kind") in {"subunternehmer", "lieferant"}:
         current_code = effective_doc_type_code(item.classification_type)
@@ -1031,8 +1747,11 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         merged_reasons["attachment_class_distribution"] = class_conflict_detail
     item.matching_reasons = merged_reasons
 
-    identity_resolved = identity_result.get("state") == "resolved"
-    if item.prematch_entity_id and (
+    identity_resolved = identity_result.get("state") == "resolved" or post_classification_applied
+    if post_classification_applied and item.prematch_entity_id:
+        item.matching_score = round(min(max(confidence, 0.0), 0.99), 3)
+        item.matching_quality = quality_from_score(item.matching_score)
+    elif item.prematch_entity_id and (
         item.matching_score >= 0.85
         or (identity_resolved and finalize_complete_hits > 0)
         or (identity_resolved and hash_matches > 0)

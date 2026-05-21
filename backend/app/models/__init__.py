@@ -3,11 +3,18 @@ from app.models.audit_log import AuditLog
 from app.models.billing_run import BillingRun, BillingRunFile, BillingRunResult
 from app.models.construction_site import ConstructionSite
 from app.models.contractor import Contractor, ContractorDocumentRequirement
+from app.models.contractor_contact import ContractorContact
 from app.models.customer import Customer
 from app.models.customer_contact import CustomerContact
 from app.models.customer_timesheet_entry import CustomerTimesheetEntry
 from app.models.document import Document, DocumentType
+from app.models.document_contract import DocumentContract
+from app.models.document_customer import DocumentCustomer
 from app.models.document_invoice import DocumentInvoice
+from app.models.document_bank_statement import DocumentBankStatement
+from app.models.document_order import DocumentOrder
+from app.models.document_timesheet import DocumentTimesheet
+from app.models.document_timesheet_line import DocumentTimesheetLine
 from app.models.document_value_buzzword import DocumentValueBuzzword
 from app.models.documents_email import (
     DocumentsEmail,
@@ -23,11 +30,13 @@ from app.models.mail_stage import MailStageActionEvent, MailStageAttachment, Mai
 from app.models.mail_to_classify import MailToClassify
 from app.models.mail_storage import MailStorage, MailStorageAttachment
 from app.models.mandant import Mandant
+from app.models.mandant_bank import MandantBank
 from app.models.mandant_contact import MandantContact
 from app.models.refresh_token import RefreshToken
 from app.models.review_task import ReviewTask
 from app.models.subcontractor_invoice_entry import SubcontractorInvoiceEntry
 from app.models.supplier import Supplier
+from app.models.entity_email_match_pattern import EntityEmailMatchPattern
 from app.models.supplier_contact import SupplierContact
 from app.models.user import User
 
@@ -39,12 +48,19 @@ __all__ = [
     "BillingRunResult",
     "ConstructionSite",
     "Contractor",
+    "ContractorContact",
     "ContractorDocumentRequirement",
     "Customer",
     "CustomerContact",
     "CustomerTimesheetEntry",
     "Document",
+    "DocumentContract",
+    "DocumentCustomer",
     "DocumentInvoice",
+    "DocumentBankStatement",
+    "DocumentOrder",
+    "DocumentTimesheet",
+    "DocumentTimesheetLine",
     "DocumentValueBuzzword",
     "DocumentType",
     "DocumentsEmail",
@@ -65,11 +81,13 @@ __all__ = [
     "MailStorage",
     "MailStorageAttachment",
     "Mandant",
+    "MandantBank",
     "MandantContact",
     "RefreshToken",
     "ReviewTask",
     "SubcontractorInvoiceEntry",
     "Supplier",
     "SupplierContact",
+    "EntityEmailMatchPattern",
     "User",
 ]

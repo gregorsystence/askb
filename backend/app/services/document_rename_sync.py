@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.models._base import OwnerKind
 from app.models.contractor import Contractor
 from app.models.document import Document, DocumentType
+from app.services.contractor_sharepoint_folders import upload_scheine_document_to_sharepoint
 from app.services.document_import import _build_target_filename
 from app.services.ingestion_sources import get_ingestion_source
 
@@ -158,6 +159,24 @@ def apply_sync(
             "message": "",
         }
         if not c.can_apply:
+            if c.issue == "missing_sharepoint_linkage":
+                doc = db.get(Document, c.document_id)
+                dtype = db.get(DocumentType, doc.document_type_id) if doc else None
+                contractor = db.execute(
+                    select(Contractor).where(Contractor.id == doc.owner_id)
+                ).scalar_one_or_none() if doc and doc.owner_id else None
+                if doc and dtype and contractor and upload_scheine_document_to_sharepoint(
+                    db, document=doc, contractor=contractor, document_type=dtype
+                ):
+                    applied += 1
+                    row["status"] = "applied"
+                    row["message"] = "uploaded_to_contractor_folder"
+                else:
+                    failed += 1
+                    row["status"] = "failed"
+                    row["message"] = c.issue or "upload_failed"
+                results.append(row)
+                continue
             skipped += 1
             row["message"] = c.issue or "candidate_not_applicable"
             results.append(row)
@@ -213,10 +232,64 @@ def apply_sync(
             row["message"] = "renamed_and_db_synced"
             results.append(row)
         except Exception as exc:  # noqa: BLE001
+            doc = db.get(Document, c.document_id)
+            dtype = db.get(DocumentType, doc.document_type_id) if doc else None
+            contractor = db.execute(
+                select(Contractor).where(Contractor.id == doc.owner_id)
+            ).scalar_one_or_none() if doc and doc.owner_id else None
+            if doc and dtype and contractor and upload_scheine_document_to_sharepoint(
+                db, document=doc, contractor=contractor, document_type=dtype
+            ):
+                applied += 1
+                row["status"] = "applied"
+                row["message"] = f"rename_failed_upload_ok: {exc}"
+            else:
+                failed += 1
+                row["status"] = "failed"
+                row["message"] = str(exc)
+            results.append(row)
+
+    pending_rows = db.execute(
+        select(Document, DocumentType, Contractor)
+        .join(DocumentType, Document.document_type_id == DocumentType.id)
+        .join(
+            Contractor,
+            (Document.owner_kind == OwnerKind.contractor.value) & (Document.owner_id == Contractor.id),
+        )
+        .where(Document.deleted_at.is_(None))
+        .where(
+            (Document.sharepoint_copy_status.is_(None)) | (Document.sharepoint_copy_status != "done")
+        )
+        .order_by(Document.created_at.asc())
+        .limit(max(0, limit - len(results)))
+    ).all()
+    for doc, dtype, contractor in pending_rows:
+        row = {
+            "document_id": str(doc.id),
+            "contractor_name": contractor.contractor_name,
+            "db_filename_before": doc.original_filename or "",
+            "sharepoint_filename_before": None,
+            "target_name": _target_name(doc, dtype, contractor.contractor_name),
+            "status": "skipped",
+            "message": "",
+        }
+        storage = str(dtype.storage_data_table or dtype.storage_target_table or "").strip().lower()
+        if storage != "documents":
+            skipped += 1
+            row["message"] = "not_scheine_storage"
+            results.append(row)
+            continue
+        if upload_scheine_document_to_sharepoint(
+            db, document=doc, contractor=contractor, document_type=dtype
+        ):
+            applied += 1
+            row["status"] = "applied"
+            row["message"] = "pending_upload_ok"
+        else:
             failed += 1
             row["status"] = "failed"
-            row["message"] = str(exc)
-            results.append(row)
+            row["message"] = "pending_upload_failed"
+        results.append(row)
 
     db.commit()
     return {

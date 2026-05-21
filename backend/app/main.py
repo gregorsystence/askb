@@ -6,17 +6,24 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import auth as auth_routes
 from app.api.routes import buchhaltungsbutler_sync as buchhaltungsbutler_sync_routes
+from app.api.routes import contacts as contacts_routes
 from app.api.routes import customer_contacts as customer_contacts_routes
 from app.api.routes import customers as customers_routes
+from app.api.routes import contractor_contacts as contractor_contacts_routes
 from app.api.routes import contractors as contractors_routes
 from app.api.routes import documents as documents_routes
 from app.api.routes import documents_invoices as documents_invoices_routes
+from app.api.routes import documents_typed_storage as documents_typed_storage_routes
 from app.api.routes import email_stage as email_stage_routes
 from app.api.routes import mail_stage as mail_stage_routes
 from app.api.routes import health as health_routes
+from app.api.routes import mandant_banks as mandant_banks_routes
 from app.api.routes import mandant_contacts as mandant_contacts_routes
 from app.api.routes import mandants as mandants_routes
+from app.api.routes import storage_paths as storage_paths_routes
 from app.api.routes import supplier_contacts as supplier_contacts_routes
+from app.tools.imageeditor import routes as imageeditor_routes
+from app.tools.email import routes as email_tool_routes
 from app.api.routes import suppliers as suppliers_routes
 from app.core.config import get_settings
 
@@ -47,14 +54,24 @@ app.add_middleware(
 app.include_router(health_routes.router)
 app.include_router(auth_routes.router, prefix="/api/v1")
 app.include_router(contractors_routes.router, prefix="/api/v1")
+app.include_router(contractor_contacts_routes.router, prefix="/api/v1")
 app.include_router(documents_routes.router, prefix="/api/v1")
 app.include_router(documents_invoices_routes.router, prefix="/api/v1")
+app.include_router(documents_typed_storage_routes.timesheets_router, prefix="/api/v1")
+app.include_router(documents_typed_storage_routes.contracts_router, prefix="/api/v1")
+app.include_router(documents_typed_storage_routes.orders_router, prefix="/api/v1")
+app.include_router(documents_typed_storage_routes.customers_router, prefix="/api/v1")
 app.include_router(customers_routes.router, prefix="/api/v1")
 app.include_router(customer_contacts_routes.router, prefix="/api/v1")
 app.include_router(mandants_routes.router, prefix="/api/v1")
 app.include_router(mandant_contacts_routes.router, prefix="/api/v1")
+app.include_router(mandant_banks_routes.router, prefix="/api/v1")
 app.include_router(suppliers_routes.router, prefix="/api/v1")
 app.include_router(supplier_contacts_routes.router, prefix="/api/v1")
+app.include_router(email_tool_routes.router, prefix="/api/v1")
+app.include_router(imageeditor_routes.router, prefix="/api/v1")
+app.include_router(contacts_routes.router, prefix="/api/v1")
+app.include_router(storage_paths_routes.router, prefix="/api/v1")
 app.include_router(email_stage_routes.router, prefix="/api/v1")
 app.include_router(mail_stage_routes.router, prefix="/api/v1")
 app.include_router(buchhaltungsbutler_sync_routes.router, prefix="/api/v1")

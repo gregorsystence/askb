@@ -1,7 +1,7 @@
 """Orchestration for single-invoice BB sync actions."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from uuid import UUID
 
@@ -78,6 +78,27 @@ def list_sync_invoices(
     if bb_paid is not None:
         rows = [row for row in rows if row.bb_paid is bb_paid]
     return [serialize_invoice_row(row) for row in rows]
+
+
+def find_prior_year_sample_invoice(db: Session) -> dict[str, Any] | None:
+    prior_year = date.today().year - 1
+    row = db.execute(
+        select(DocumentInvoice)
+        .where(
+            DocumentInvoice.deleted_at.is_(None),
+            DocumentInvoice.classification_status == "finalized",
+            DocumentInvoice.invoice_date.is_not(None),
+            func.extract("year", DocumentInvoice.invoice_date) == prior_year,
+        )
+        .order_by(DocumentInvoice.invoice_date.desc(), DocumentInvoice.created_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if row is None:
+        return None
+    payload = serialize_invoice_row(row)
+    payload["sample_prior_year"] = True
+    payload["sample_prior_year_label"] = f"Test-Rechnung {prior_year}"
+    return payload
 
 
 def preflight(db: Session) -> dict[str, Any]:

@@ -16,7 +16,7 @@ from sqlalchemy import (
     Text,
     DateTime,
 )
-from sqlalchemy.dialects.postgresql import UUID as PGUUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.db import Base
@@ -51,6 +51,7 @@ class DocumentType(Base, TimestampMixin, SoftDeleteMixin):
     storage_data_table: Mapped[str | None] = mapped_column(String(64), nullable=True)
     has_expiry: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_mandatory_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    allowed_entity_kinds: Mapped[list[str] | None] = mapped_column(ARRAY(String(64)), nullable=True)
 
 
 class Document(Base, TimestampMixin, SoftDeleteMixin):
@@ -69,6 +70,9 @@ class Document(Base, TimestampMixin, SoftDeleteMixin):
     new_filename: Mapped[str | None] = mapped_column(String(512), nullable=True)
     mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
     size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    source_file_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    source_original_filename: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    source_mime_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
 
     source: Mapped[str] = mapped_column(
         SAEnum(

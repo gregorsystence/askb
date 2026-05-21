@@ -1,8 +1,10 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { authApi, contractorsApi, customerContactsApi, customersApi, documentsApi, emailStageApi, mandantsApi, supplierContactsApi, suppliersApi } from '../lib/api'
+import { formatEuroDE, formatMoneyDE, parseMoneyDE } from '../lib/currencyFormat'
 import { useBatchStatus } from '../app/BatchStatusContext'
 import { ClassificationWorkspace } from './email_import/ClassificationWorkspace'
+import { StageItemDetailPanel } from './email_import/StageItemDetailPanel'
 
 const ENTITY_OPTIONS = [
   { value: 'unknown', label: 'Unbekannt' },
@@ -13,6 +15,29 @@ const ENTITY_OPTIONS = [
   { value: 'lieferant', label: 'Lieferant' },
   { value: 'lieferantenkontakt', label: 'Lieferantenkontakt' },
 ]
+const MATCHING_HIERARCHY_STEPS = [
+  { key: 'mail', label: 'Mail' },
+  { key: 'entity', label: 'Entität' },
+  { key: 'prematch', label: 'Prematch' },
+  { key: 'classification', label: 'Klassifizierung' },
+]
+
+function matchingHierarchyStep(row) {
+  if (!row?.entity_kind || row.entity_kind === 'unknown') return 1
+  if (!row?.prematch_entity_id) return 2
+  const cls = String(row.classification_type || '').trim()
+  if (!cls || cls === 'other') return 3
+  return 4
+}
+
+function classificationAllowedForEntity(documentTypes, code, entityKind) {
+  const dt = documentTypes.find((d) => String(d.code) === String(code))
+  const allowed = dt?.allowed_entity_kinds
+  if (!allowed?.length) return true
+  const kind = String(entityKind || '').trim()
+  if (!kind || kind === 'unknown') return false
+  return allowed.includes(kind)
+}
 const MATCHING_STATUS_OPTIONS = [
   { value: 'needs_review', label: 'Pruefen' },
   { value: 'matched', label: 'Gematcht' },
@@ -37,32 +62,33 @@ function clip(value, max = 140) {
   return `${text.slice(0, max)}…`
 }
 
-function actionButtonsForClassification(classification) {
+function actionButtonsForClassification(classification, row) {
+  let actions
   if (classification === 'subcontractor_timesheet' || classification === 'stundenzettel_subunternehmer') {
-    return ['link_entity', 'create_subunternehmer']
+    actions = ['link_entity', 'create_subunternehmer']
+  } else if (classification === 'other_proof' || classification === 'scheine_subunternehmer') {
+    actions = ['mark_schein_processed', 'link_entity', 'create_subunternehmer']
+  } else if (classification === 'subcontractor_invoice' || classification === 'eingangsrechnung_subunternehmer') {
+    actions = ['create_eingangsrechnung', 'link_entity', 'create_subunternehmer', 'create_lieferant', 'create_lieferantenkontakt']
+  } else if (classification === 'supplier_invoice' || classification === 'eingangsrechnung_lieferant') {
+    actions = ['link_entity', 'create_lieferant', 'create_lieferantenkontakt']
+  } else if (classification === 'mahnungseingang') {
+    actions = ['mark_mahnung', 'link_entity']
+  } else if (classification === 'customer_timesheet' || classification === 'stundenabrechnung_kunde') {
+    actions = ['link_entity', 'create_kunde', 'create_mandant', 'create_kundenkontakt']
+  } else if (classification === 'purchase_order' || classification === 'bestellung_kunde') {
+    actions = ['link_entity', 'create_kunde', 'create_mandant', 'create_kundenkontakt', 'create_subunternehmer']
+  } else if (classification === 'bank_statement') {
+    actions = ['link_entity', 'create_mandant']
+  } else if (classification === 'contract') {
+    actions = ['link_entity', 'create_kunde', 'create_mandant', 'create_lieferant', 'create_kundenkontakt', 'create_lieferantenkontakt']
+  } else {
+    actions = ['link_entity', 'create_subunternehmer', 'create_kunde', 'create_mandant', 'create_lieferant', 'create_kundenkontakt', 'create_lieferantenkontakt']
   }
-  if (classification === 'other_proof' || classification === 'scheine_subunternehmer') {
-    return ['mark_schein_processed', 'link_entity', 'create_subunternehmer']
+  if (row?.entity_kind === 'subunternehmer' && row?.prematch_entity_id && !actions.includes('create_subunternehmerkontakt')) {
+    actions = [...actions, 'create_subunternehmerkontakt']
   }
-  if (classification === 'subcontractor_invoice' || classification === 'eingangsrechnung_subunternehmer') {
-    return ['create_eingangsrechnung', 'link_entity', 'create_subunternehmer', 'create_lieferant', 'create_lieferantenkontakt']
-  }
-  if (classification === 'supplier_invoice' || classification === 'eingangsrechnung_lieferant') {
-    return ['link_entity', 'create_lieferant', 'create_lieferantenkontakt']
-  }
-  if (classification === 'mahnungseingang') {
-    return ['mark_mahnung', 'link_entity']
-  }
-  if (classification === 'customer_timesheet' || classification === 'stundenabrechnung_kunde') {
-    return ['link_entity', 'create_kunde', 'create_mandant', 'create_kundenkontakt']
-  }
-  if (classification === 'purchase_order' || classification === 'bestellung_kunde') {
-    return ['link_entity', 'create_kunde', 'create_mandant', 'create_kundenkontakt']
-  }
-  if (classification === 'contract') {
-    return ['link_entity', 'create_kunde', 'create_mandant', 'create_lieferant', 'create_kundenkontakt', 'create_lieferantenkontakt']
-  }
-  return ['link_entity', 'create_subunternehmer', 'create_kunde', 'create_mandant', 'create_lieferant', 'create_kundenkontakt', 'create_lieferantenkontakt']
+  return actions
 }
 
 function isInvoiceClassification(classification, targetTable) {
@@ -142,6 +168,7 @@ function attachmentKind(attachment) {
   const name = (attachment?.attachment_name || '').toLowerCase()
   const isImage = mime.startsWith('image/') || /\.(png|jpg|jpeg|gif|webp|bmp)$/i.test(name)
   const isPdf = mime.includes('pdf') || /\.pdf$/i.test(name)
+  if (attachment?.preview_pdf_available) return 'pdf'
   if (isImage) return 'image'
   if (isPdf) return 'pdf'
   return 'other'
@@ -151,6 +178,26 @@ function isSpreadsheetAttachment(attachment) {
   const name = (attachment?.attachment_name || '').toLowerCase()
   const mime = (attachment?.mime_type || '').toLowerCase()
   return name.endsWith('.xls') || name.endsWith('.xlsx') || mime.includes('spreadsheet') || mime.includes('excel')
+}
+
+function isPdfAttachment(attachment) {
+  const mime = (attachment?.mime_type || '').toLowerCase()
+  const name = (attachment?.attachment_name || '').toLowerCase()
+  return mime.includes('pdf') || /\.pdf$/i.test(name)
+}
+
+function isPdfNoTextLayerAttachment(attachment) {
+  if (!attachment?.text_is_empty || !isPdfAttachment(attachment)) return false
+  const ocr = String(attachment?.ocr_status || '').toLowerCase()
+  const analysis = String(attachment?.analysis_status || '').toLowerCase()
+  return ['queued', 'failed', 'pending', 'processing'].includes(ocr)
+    || ['pending', 'processing'].includes(analysis)
+}
+
+function commitWarningForRow(row) {
+  if (!row || !isInvoiceClassification(row.classification_type, row.storage_target_table)) return null
+  if (Number(row.invoice_fillable_count || 0) > 0) return null
+  return 'Rechnung erkannt, aber noch keine Felder extrahiert (Text leer / OCR ausstehend). Commit möglich, Daten können unvollständig sein.'
 }
 
 function qualityBadgeClass(quality) {
@@ -206,6 +253,17 @@ function stageRowAttachmentLabel(row) {
   if (count > 0) return `${count} Anhänge`
   if (rowHasAttachments(row)) return 'mit Anhängen'
   return '0 Anhänge'
+}
+
+function sortRowsByPinnedOrder(rows, orderById) {
+  return [...rows].sort((a, b) => {
+    const aId = String(a.id || '')
+    const bId = String(b.id || '')
+    const aOrder = orderById.has(aId) ? orderById.get(aId) : Number.MAX_SAFE_INTEGER
+    const bOrder = orderById.has(bId) ? orderById.get(bId) : Number.MAX_SAFE_INTEGER
+    if (aOrder !== bOrder) return aOrder - bOrder
+    return aId.localeCompare(bId)
+  })
 }
 
 function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
@@ -289,6 +347,44 @@ const STRICT_FINALIZE_FIELDS = [
   'tax_exchange',
 ]
 
+const MONEY_FIELDS = new Set(['value_euro', 'value_net_euro', 'value_vat_euro', 'value_gross_euro'])
+
+const SU_SCHEINE_DOC_CODES = new Set([
+  'a1',
+  'first_aid_certificate',
+  'trade_registration',
+  'forklift_license',
+  'welder_pass',
+  'lift_platform_license',
+  'insurance',
+  'tax_certificate',
+  'other_proof',
+])
+
+function formatMoneyField(value, currency = 'EUR') {
+  if (value == null || value === '') return ''
+  const parsed = parseMoneyDE(value)
+  if (parsed == null) return String(value)
+  return formatMoneyDE(parsed, currency)
+}
+
+function invoiceMoneyLabel(fieldKey, currency = 'EUR') {
+  const code = String(currency || 'EUR').toUpperCase()
+  const labels = {
+    value_euro: code === 'PLN' ? 'Betrag PLN' : 'Betrag EUR',
+    value_net_euro: code === 'PLN' ? 'Netto PLN' : 'Netto EUR',
+    value_vat_euro: code === 'PLN' ? 'USt PLN' : 'USt EUR',
+    value_gross_euro: code === 'PLN' ? 'Brutto PLN' : 'Brutto EUR',
+  }
+  return labels[fieldKey] || INVOICE_FIELD_LABELS[fieldKey] || fieldKey
+}
+
+function canonicalMoneyField(value) {
+  const parsed = parseMoneyDE(value)
+  if (parsed == null) return value
+  return parsed.toFixed(2)
+}
+
 const INVOICE_FIELD_LABELS = {
   sender_type: 'Absender-Typ',
   sender_reference_id: 'Absender-Referenz',
@@ -332,6 +428,9 @@ const CREATE_ENTITY_FIELD_LABELS = {
   sendercity: 'Ort',
   sendercountry: 'Land',
   senderemail: 'E-Mail',
+  contractor_email_alt_1: 'E-Mail (Alt 1)',
+  contractor_email_alt_2: 'E-Mail (Alt 2)',
+  contractor_id: 'Subunternehmer',
   customer_id: 'Kunde',
   supplier_id: 'Lieferant',
   first_name: 'Kontakt Vorname',
@@ -372,6 +471,9 @@ function orderedCreateEntityFields(action) {
   if (action === 'create_lieferantenkontakt') {
     return ['supplier_id', 'first_name', 'last_name', 'senderemail', 'phone', 'position']
   }
+  if (action === 'create_subunternehmerkontakt') {
+    return ['contractor_id', 'first_name', 'last_name', 'senderemail', 'phone', 'position']
+  }
   return [
     'contractor_first_name',
     'contractor_name',
@@ -382,6 +484,8 @@ function orderedCreateEntityFields(action) {
     'sendercity',
     'sendercountry',
     'senderemail',
+    'contractor_email_alt_1',
+    'contractor_email_alt_2',
   ]
 }
 
@@ -391,6 +495,7 @@ function createEntityModalTitle(action) {
   if (action === 'create_lieferant') return 'Lieferant anlegen'
   if (action === 'create_kundenkontakt') return 'Kundenkontakt anlegen'
   if (action === 'create_lieferantenkontakt') return 'Lieferantenkontakt anlegen'
+  if (action === 'create_subunternehmerkontakt') return 'Subunternehmer-Kontakt anlegen'
   if (action === 'create_kunde') return 'Kunde anlegen'
   if (action === 'create_mandant') return 'Mandant anlegen'
   return action || 'Übernahmeformular'
@@ -435,8 +540,19 @@ export function EmailImportWizardPage() {
   // Shape: { [stageItemId]: { fields: { classification_type?, entity_kind?, ... } } }
   const [userEditsById, setUserEditsById] = useState({})
   const [dismissedStageIds, setDismissedStageIds] = useState(() => new Set())
+  // Session-pinned row order: first time a stage item appears it keeps its slot
+  // for the whole run session — matching/classification edits must never reshuffle.
+  const stageRowOrderRef = useRef(new Map())
+  const stageRowOrderCounterRef = useRef(0)
+  const lastPinnedRunIdRef = useRef(null)
   // runId is session-only for the active scan progress + live list.
   const [runId, setRunId] = useState(null)
+  useEffect(() => {
+    if (runId === lastPinnedRunIdRef.current) return
+    stageRowOrderRef.current = new Map()
+    stageRowOrderCounterRef.current = 0
+    lastPinnedRunIdRef.current = runId
+  }, [runId])
   useEffect(() => {
     // One-time legacy cleanup of stale runId persistence from older builds.
     try {
@@ -460,26 +576,32 @@ export function EmailImportWizardPage() {
   const contractorsQuery = useQuery({
     queryKey: ['contractors-for-email-prematch'],
     queryFn: contractorsApi.list,
+    enabled: Boolean(expandedId),
   })
   const customersQuery = useQuery({
     queryKey: ['customers-for-email-prematch'],
     queryFn: () => customersApi.list({}),
+    enabled: Boolean(expandedId),
   })
   const mandantsQuery = useQuery({
     queryKey: ['mandants-for-email-prematch'],
     queryFn: () => mandantsApi.list({}),
+    enabled: Boolean(expandedId),
   })
   const suppliersQuery = useQuery({
     queryKey: ['suppliers-for-email-prematch'],
     queryFn: () => suppliersApi.list({}),
+    enabled: Boolean(expandedId),
   })
   const customerContactsQuery = useQuery({
     queryKey: ['customer-contacts-for-email-prematch'],
     queryFn: () => customerContactsApi.list({}),
+    enabled: Boolean(expandedId),
   })
   const supplierContactsQuery = useQuery({
     queryKey: ['supplier-contacts-for-email-prematch'],
     queryFn: () => supplierContactsApi.list({}),
+    enabled: Boolean(expandedId),
   })
   const documentTypesQuery = useQuery({
     queryKey: ['document-types-for-email-stage'],
@@ -550,7 +672,7 @@ export function EmailImportWizardPage() {
     queryKey: ['email-stage-run-live-log', runId],
     queryFn: () => emailStageApi.getRunLiveLog(runId),
     enabled: Boolean(runId),
-    refetchInterval: runQuery.data?.status === 'running' ? 1500 : 4000,
+    refetchInterval: runQuery.data?.status === 'running' ? 1500 : false,
   })
 
   const reconnectListQuery = useQuery({
@@ -632,7 +754,8 @@ export function EmailImportWizardPage() {
   const trackingQuery = useQuery({
     queryKey: ['email-stage-tracking'],
     queryFn: emailStageApi.tracking,
-    refetchInterval: 8000,
+    enabled: runQuery.data?.status === 'running',
+    refetchInterval: runQuery.data?.status === 'running' ? 8000 : false,
   })
   const timesheetConceptQuery = useQuery({
     queryKey: ['email-stage-timesheet-concept'],
@@ -751,7 +874,10 @@ export function EmailImportWizardPage() {
 
 
   const enrichMutation = useMutation({
-    mutationFn: () => emailStageApi.enrichAttachments({ limit: 500 }),
+    mutationFn: () => {
+      if (!runId) throw new Error('run_id_required')
+      return emailStageApi.enrichAttachments({ run_id: runId, limit: 500 })
+    },
     onSuccess: (data) => {
       setNotice(`Enrichment fertig: ${data.processed} verarbeitet, ${data.failed} Fehler, ${data.remaining} offen`)
       invalidateRunLiveQueries()
@@ -862,18 +988,19 @@ export function EmailImportWizardPage() {
   })
 
   const blobQuery = useQuery({
-    queryKey: ['mail-stage-attachment-blob', selectedAttachment?.id],
+    queryKey: ['mail-stage-attachment-blob', selectedAttachment?.id, selectedAttachment?.preview_pdf_available],
     enabled: Boolean(selectedAttachment?.id),
     queryFn: async ({ queryKey }) => {
       const attachmentId = queryKey?.[1]
       if (!attachmentId) return null
+      const variant = queryKey?.[2] ? 'preview' : undefined
       try {
-        const { blob } = await emailStageApi.attachmentFileBlob(attachmentId)
+        const { blob } = await emailStageApi.attachmentFileBlob(attachmentId, { variant })
         return URL.createObjectURL(blob)
       } catch (err) {
         if (err?.response?.status === 401) {
           await authApi.refresh()
-          const { blob } = await emailStageApi.attachmentFileBlob(attachmentId)
+          const { blob } = await emailStageApi.attachmentFileBlob(attachmentId, { variant })
           return URL.createObjectURL(blob)
         }
         throw err
@@ -888,14 +1015,22 @@ export function EmailImportWizardPage() {
     },
   })
 
+  const spreadsheetPreviewQuery = useQuery({
+    queryKey: ['mail-stage-spreadsheet-preview', selectedAttachment?.id],
+    enabled: Boolean(selectedAttachment?.id && isSpreadsheetAttachment(selectedAttachment)),
+    queryFn: () => emailStageApi.spreadsheetPreview(selectedAttachment.id),
+    staleTime: 30_000,
+    retry: 1,
+  })
+
   const downloadAttachmentMutation = useMutation({
-    mutationFn: async ({ id, filename }) => {
+    mutationFn: async ({ id, filename, params = {} }) => {
       try {
-        await emailStageApi.downloadAttachmentFile(id, filename)
+        await emailStageApi.downloadAttachmentFile(id, filename, params)
       } catch (err) {
         if (err?.response?.status === 401) {
           await authApi.refresh()
-          await emailStageApi.downloadAttachmentFile(id, filename)
+          await emailStageApi.downloadAttachmentFile(id, filename, params)
           return
         }
         throw err
@@ -948,7 +1083,13 @@ export function EmailImportWizardPage() {
       return merged
     })
     const sourceRows = liveMapped.length ? liveMapped : reconnectRows
-    return sourceRows.filter((row) => !dismissedStageIds.has(String(row.id)))
+    const visibleRows = sourceRows.filter((row) => !dismissedStageIds.has(String(row.id)))
+    for (const row of visibleRows) {
+      const id = String(row.id || '').trim()
+      if (!id || stageRowOrderRef.current.has(id)) continue
+      stageRowOrderRef.current.set(id, stageRowOrderCounterRef.current++)
+    }
+    return sortRowsByPinnedOrder(visibleRows, stageRowOrderRef.current)
   }, [
     runId,
     runLiveLogData,
@@ -1036,6 +1177,11 @@ export function EmailImportWizardPage() {
 
       for (let index = 0; index < ids.length; index += 1) {
         const id = ids[index]
+        const row = stageAllRows.find((r) => String(r.stage_item_id || r.id || '') === id)
+        const commitWarn = commitWarningForRow(row)
+        if (commitWarn) {
+          setConfirmErrorById((prev) => ({ ...prev, [id]: commitWarn }))
+        }
         setCommitProgress((prev) => {
           if (!prev) return prev
           return {
@@ -1155,10 +1301,41 @@ export function EmailImportWizardPage() {
       byValue.set(value, {
         value,
         label: docType.label_de || value,
+        allowed_entity_kinds: docType.allowed_entity_kinds || null,
       })
     }
     return [...byValue.values()]
   }, [documentTypes])
+
+  function classificationSelectOptionsForRow(row, { collapseSuScheine = true } = {}) {
+    const byValue = new Map(classificationOptions.map((opt) => [String(opt.value), opt]))
+    const rowValue = String(row.classification_type || '').trim()
+    if (rowValue && !byValue.has(rowValue)) {
+      byValue.set(rowValue, {
+        value: rowValue,
+        label: row.classification_label_de || rowValue,
+      })
+    }
+    let options = [...byValue.values()].filter((opt) =>
+      classificationAllowedForEntity(documentTypes, opt.value, row.entity_kind),
+    )
+    if (collapseSuScheine && row.entity_kind === 'subunternehmer') {
+      const suOption = options.find((opt) => opt.value === 'su_scheine')
+      const granularScheine = options.filter((opt) => SU_SCHEINE_DOC_CODES.has(opt.value))
+      if (suOption && granularScheine.length > 1) {
+        options = options.filter((opt) => !SU_SCHEINE_DOC_CODES.has(opt.value) || opt.value === 'su_scheine')
+      }
+    }
+    return options
+  }
+
+  function listClassificationSelectValue(row) {
+    const code = String(row.classification_type || '').trim()
+    if (row.entity_kind === 'subunternehmer' && SU_SCHEINE_DOC_CODES.has(code)) {
+      return 'su_scheine'
+    }
+    return code
+  }
   const contractors = contractorsQuery.data || []
   const customers = customersQuery.data || []
   const mandants = mandantsQuery.data || []
@@ -1306,6 +1483,10 @@ export function EmailImportWizardPage() {
     } else if (bestSupplierHit?.entity_id) {
       supplierId = bestSupplierHit.entity_id
     }
+    let contractorId = ''
+    if (row.entity_kind === 'subunternehmer') {
+      contractorId = row.prematch_entity_id || ''
+    }
     setCreateEntityForm({
       rowId: row.id,
       action,
@@ -1319,8 +1500,11 @@ export function EmailImportWizardPage() {
         sendercity: suggestion.sender_city || '',
         sendercountry: suggestion.sender_country || 'Deutschland',
         senderemail: suggestion.sender_email || row.sender_email || '',
+        contractor_email_alt_1: '',
+        contractor_email_alt_2: '',
         customer_id: customerId,
         supplier_id: supplierId,
+        contractor_id: contractorId,
         first_name: firstName || '',
         last_name: lastName || fallbackName || '',
         phone: suggestion.sender_phone || '',
@@ -1354,7 +1538,6 @@ export function EmailImportWizardPage() {
           email: v.senderemail || row.sender_email || '',
           phone: String(v.phone || '').trim() || null,
           position: String(v.position || '').trim() || null,
-          notes: `source=mail_stage row=${row.id}`,
         },
       })
     } else if (createEntityForm.action === 'create_lieferantenkontakt') {
@@ -1374,7 +1557,25 @@ export function EmailImportWizardPage() {
           email: v.senderemail || row.sender_email || '',
           phone: String(v.phone || '').trim() || null,
           position: String(v.position || '').trim() || null,
-          notes: `source=mail_stage row=${row.id}`,
+        },
+      })
+    } else if (createEntityForm.action === 'create_subunternehmerkontakt') {
+      const contractorId = String(v.contractor_id || row.prematch_entity_id || '').trim()
+      const lastName = String(v.last_name || row.sender_name || '').trim()
+      if (!contractorId || !lastName) {
+        setNotice('Für Subunternehmer-Kontakt sind Subunternehmer und Nachname erforderlich.')
+        return
+      }
+      applyActionMutation.mutate({
+        id: row.id,
+        action_type: createEntityForm.action,
+        payload: {
+          contractor_id: contractorId,
+          first_name: String(v.first_name || '').trim() || null,
+          last_name: lastName,
+          email: v.senderemail || row.sender_email || '',
+          phone: String(v.phone || '').trim() || null,
+          position: String(v.position || '').trim() || null,
         },
       })
     } else {
@@ -1387,7 +1588,10 @@ export function EmailImportWizardPage() {
           label: row.prematch_label,
           contractor_name: v.contractor_name || row.sender_name || 'Unbekannt',
           contractor_first_name: v.contractor_first_name || '',
+          contractor_company: v.sendercompany || '',
           contractor_email: v.senderemail || row.sender_email || '',
+          contractor_email_alt_1: String(v.contractor_email_alt_1 || '').trim() || null,
+          contractor_email_alt_2: String(v.contractor_email_alt_2 || '').trim() || null,
           contractor_street: v.senderstreet || '',
           contractor_house_number: v.senderhausnr || '',
           contractor_postal_code: v.senderplz || '',
@@ -1396,7 +1600,6 @@ export function EmailImportWizardPage() {
           company_name: v.sendercompany || row.sender_name || 'Neue Firma',
           name: v.sendercompany || row.sender_name || 'Neuer Lieferant',
           email: v.senderemail || row.sender_email || '',
-          notes: `source=mail_stage row=${row.id}`,
         },
       })
     }
@@ -1412,21 +1615,24 @@ export function EmailImportWizardPage() {
           : row?.entity_kind === 'kunde'
           ? 'kunde'
           : 'subunternehmer'
+    const invoiceCurrency = String(suggestion.currency || 'EUR').toUpperCase()
     setInvoiceForm({
       attachmentId: attachment.id,
+      currency: invoiceCurrency,
       values: {
         sender_type: senderType,
         sender_reference_id: row?.prematch_entity_id || '',
         invoice_type: 'incoming',
         paid_status: 'open',
         classification_status: 'not_finalized',
+        currency: invoiceCurrency,
         invoice_nr: suggestion.invoice_nr || '',
         invoice_date: suggestion.invoice_date || '',
         tax_id: suggestion.tax_id || '',
-        value_euro: suggestion.value_euro || '',
-        value_net_euro: suggestion.value_net_euro || '',
-        value_vat_euro: suggestion.value_vat_euro || '',
-        value_gross_euro: suggestion.value_gross_euro || '',
+        value_euro: formatMoneyField(suggestion.value_euro || '', invoiceCurrency),
+        value_net_euro: formatMoneyField(suggestion.value_net_euro || '', invoiceCurrency),
+        value_vat_euro: formatMoneyField(suggestion.value_vat_euro || '', invoiceCurrency),
+        value_gross_euro: formatMoneyField(suggestion.value_gross_euro || '', invoiceCurrency),
         tax_exchange: suggestion.tax_exchange ?? false,
         sender_name: suggestion.sender_name || '',
         sender_firstname: suggestion.sender_firstname || '',
@@ -1455,6 +1661,9 @@ export function EmailImportWizardPage() {
     const payload = {
       ...invoiceForm.values,
       classification_status: mode === 'finalize' ? 'finalized' : invoiceForm.values.classification_status || 'not_finalized',
+    }
+    for (const key of MONEY_FIELDS) {
+      if (key in payload) payload[key] = canonicalMoneyField(payload[key])
     }
     if (mode === 'finalize') {
       const missing = STRICT_FINALIZE_FIELDS.filter((k) => !String(payload[k] ?? '').trim())
@@ -1836,15 +2045,15 @@ export function EmailImportWizardPage() {
         <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Filter</p>
         <div className="mt-3 grid gap-3 md:grid-cols-4">
           <input className="askb-input" placeholder="Suche Betreff/Absender..." value={q} onChange={(e) => setQ(e.target.value)} />
-          <select className="askb-input" value={classificationType} onChange={(e) => setClassificationType(e.target.value)}>
-            <option value="">Klassifizierung: alle</option>
-            {classificationOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
-          </select>
           <select className="askb-input" value={entityKind} onChange={(e) => setEntityKind(e.target.value)}>
             <option value="">Entität: alle</option>
             {ENTITY_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>{opt.label}</option>
+            ))}
+          </select>
+          <select className="askb-input" value={classificationType} onChange={(e) => setClassificationType(e.target.value)}>
+            <option value="">Klassifizierung: alle</option>
+            {classificationOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
             ))}
           </select>
@@ -1932,9 +2141,9 @@ export function EmailImportWizardPage() {
                 <th className="border-b border-border-glow px-2 py-2 text-left">Betreff</th>
                 <th className="border-b border-border-glow px-2 py-2 text-left">Body-Preview</th>
                 <th className="border-b border-border-glow px-2 py-2 text-left">Ordner</th>
-                <th className="border-b border-border-glow px-2 py-2 text-left">Klassifizierung</th>
                 <th className="border-b border-border-glow px-2 py-2 text-left">Entität</th>
                 <th className="border-b border-border-glow px-2 py-2 text-left">Prematch</th>
+                <th className="border-b border-border-glow px-2 py-2 text-left">Klassifizierung</th>
                 <th className="border-b border-border-glow px-2 py-2 text-left">Status</th>
                 <th className="border-b border-border-glow px-2 py-2 text-left">Anhänge</th>
                 <th className="border-b border-border-glow px-2 py-2 text-left">Commit</th>
@@ -1943,17 +2152,9 @@ export function EmailImportWizardPage() {
             <tbody>
               {stageRows.map((row) => {
                 const entityChoices = entityOptionsByKind[row.entity_kind] || []
-                const classificationSelectOptions = (() => {
-                  const byValue = new Map(classificationOptions.map((opt) => [String(opt.value), opt]))
-                  const rowValue = String(row.classification_type || '').trim()
-                  if (rowValue && !byValue.has(rowValue)) {
-                    byValue.set(rowValue, {
-                      value: rowValue,
-                      label: row.classification_label_de || rowValue,
-                    })
-                  }
-                  return [...byValue.values()]
-                })()
+                const classificationSelectOptions = classificationSelectOptionsForRow(row, { collapseSuScheine: true })
+                const documentClassificationSelectOptions = classificationSelectOptionsForRow(row, { collapseSuScheine: false })
+                const hierarchyStep = matchingHierarchyStep(row)
                 const expanded = expandedId === row.id
                 const liveMail = liveMailByMessageId.get(String(row.message_id))
                 const isActiveProcessing = Boolean(
@@ -2035,7 +2236,7 @@ export function EmailImportWizardPage() {
                   <Fragment key={row.id}>
                     <tr
                       key={row.id}
-                      className="border-b border-border-glow/40 align-top hover:bg-bg-base/20"
+                      className={`border-b border-border-glow/40 align-top hover:bg-bg-base/20 ${expanded ? 'border-l-4 border-accent bg-accent/10' : ''}`}
                       onClick={() => setExpandedId(expanded ? null : row.id)}
                     >
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
@@ -2104,33 +2305,15 @@ export function EmailImportWizardPage() {
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
                         <select
                           className={TABLE_SELECT_CLASS}
-                          value={row.classification_type}
-                          onChange={(e) =>
-                            patchMutation.mutate({
-                              id: row.id,
-                              payload: { classification_type: e.target.value },
-                            })
-                          }
-                        >
-                          {classificationSelectOptions.map((opt) => (
-                            <option key={opt.value} value={opt.value}>{opt.label}</option>
-                          ))}
-                        </select>
-                        <div className="mt-1 flex items-center gap-1">
-                          <span className={storageConceptBadgeClass(row.storage_concept_status)}>
-                            {row.storage_concept_status || 'n/a'}
-                          </span>
-                          <span className="text-[10px] text-text-muted">{row.storage_concept_label || '—'}</span>
-                        </div>
-                      </td>
-                      <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
-                        <select
-                          className={TABLE_SELECT_CLASS}
                           value={row.entity_kind}
                           onChange={(e) =>
                             patchMutation.mutate({
                               id: row.id,
-                              payload: { entity_kind: e.target.value },
+                              payload: {
+                                entity_kind: e.target.value,
+                                prematch_entity_id: null,
+                                prematch_label: null,
+                              },
                             })
                           }
                         >
@@ -2160,6 +2343,28 @@ export function EmailImportWizardPage() {
                           ))}
                         </select>
                         <p className="mt-1 text-[10px] text-text-muted">{prematchDisplayLabel(row, entityOptionsByKind)}</p>
+                      </td>
+                      <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
+                        <select
+                          className={TABLE_SELECT_CLASS}
+                          value={listClassificationSelectValue(row)}
+                          onChange={(e) =>
+                            patchMutation.mutate({
+                              id: row.id,
+                              payload: { classification_type: e.target.value },
+                            })
+                          }
+                        >
+                          {classificationSelectOptions.map((opt) => (
+                            <option key={opt.value} value={opt.value}>{opt.label}</option>
+                          ))}
+                        </select>
+                        <div className="mt-1 flex items-center gap-1">
+                          <span className={storageConceptBadgeClass(row.storage_concept_status)}>
+                            {row.storage_concept_status || 'n/a'}
+                          </span>
+                          <span className="text-[10px] text-text-muted">{row.storage_concept_label || '—'}</span>
+                        </div>
                       </td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
                         <select
@@ -2205,139 +2410,28 @@ export function EmailImportWizardPage() {
                     {expanded && (
                       <tr className="border-b border-border-glow/20 bg-bg-base/20">
                         <td colSpan={12} className="px-3 py-3 text-xs">
-                          <div className="mb-2 rounded border border-border-glow/40 bg-bg-base/30 p-2">
-                            <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Mail-Inhalt</p>
-                            <p className="mt-1 text-text-muted">Betreff</p>
-                            <p className="text-text-primary break-words">{row.subject || '—'}</p>
-                            <p className="mt-2 text-text-muted">Mailtext</p>
-                            <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs text-text-primary">
-                              {[row.body_preview, row.signature_text].filter(Boolean).join('\n\n') || '—'}
-                            </pre>
-                          </div>
-                          {(() => {
-                            const emailFirst = row?.matching_reasons?.email_first_cache || {}
-                            const sender = emailFirst?.sender || {}
-                            const docTerms = emailFirst?.doc_type_terms || {}
-                            const recipientHints = Array.isArray(emailFirst?.recipient_hints) ? emailFirst.recipient_hints : []
-                            return (
-                              <div className="mb-2 rounded border border-accent-soft/40 bg-bg-base/30 p-2">
-                                <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Email-First Evidence</p>
-                                <p className="mt-1 text-text-primary">
-                                  Sender: {sender.email || '—'} {sender.name ? `(${sender.name})` : ''}
-                                </p>
-                                <p className="text-text-primary">
-                                  Doc-Type Terms: {docTerms.code || '—'} ({(docTerms.hits || []).join(', ') || 'no-hits'})
-                                </p>
-                                <p className="text-text-primary">
-                                  Recipient Hints: {recipientHints.join(', ') || '—'}
-                                </p>
-                              </div>
-                            )
-                          })()}
-                          <div className="grid gap-2 md:grid-cols-2">
-                            <p className="text-text-muted">Message ID: <span className="break-all text-text-primary">{row.message_id}</span></p>
-                            <p className="text-text-muted">Internet Message ID: <span className="break-all text-text-primary">{row.internet_message_id || '—'}</span></p>
-                            <p className="text-text-muted">Run ID: <span className="break-all text-text-primary">{row.run_id || '—'}</span></p>
-                            <p className="text-text-muted">Ordnerpfad: <span className="break-all text-text-primary">{row.source_folder_path || '—'}</span></p>
-                            <p className="text-text-muted">Prematch Reason: <span className="text-text-primary">{row.prematch_reason || '—'}</span></p>
-                            <p className="text-text-muted">Prematch Confidence: <span className="text-text-primary">{row.prematch_confidence ?? '—'}</span></p>
-                            <p className="text-text-muted">Matching Reasons: <span className="text-text-primary break-all">{JSON.stringify(row.matching_reasons || {})}</span></p>
-                            <p className="text-text-muted">Committed at: <span className="text-text-primary">{row.committed_at || '—'}</span></p>
-                          </div>
-                          {!!row.stage_timeline?.length && (
-                            <div className="mt-2 rounded border border-border-glow/40 bg-bg-base/20 p-2">
-                              <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Pipeline Status</p>
-                              <div className="mt-1 grid gap-1 md:grid-cols-2">
-                                {row.stage_timeline.map((step) => (
-                                  <p key={`${row.id}-${step.stage}`} className="text-text-primary">
-                                    {step.stage}: {step.status} ({step.detail})
-                                  </p>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-
-                          {researchQuery.data && expandedId === row.id && (
-                            <div className="mt-3 grid gap-2 rounded border border-accent-soft/40 bg-bg-base/20 p-2 md:grid-cols-2">
-                              <div>
-                                <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Querresearch beste Treffer</p>
-                                <p className="mt-1 text-text-primary">Subunternehmer: {(researchQuery.data.best.subunternehmer || []).map((h) => h.label).join(' | ') || '—'}</p>
-                                <p className="text-text-primary">Kunden: {(researchQuery.data.best.kunde || []).map((h) => h.label).join(' | ') || '—'}</p>
-                                <p className="text-text-primary">Kontakte: {(researchQuery.data.best.kundenkontakt || []).map((h) => h.label).join(' | ') || '—'}</p>
-                                <p className="text-text-primary">Lieferanten: {(researchQuery.data.best.lieferant || []).map((h) => h.label).join(' | ') || '—'}</p>
-                                <p className="text-text-primary">Lieferantenkontakte: {(researchQuery.data.best.lieferantenkontakt || []).map((h) => h.label).join(' | ') || '—'}</p>
-                              </div>
-                              <div>
-                                <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Datei-Hash Bestand</p>
-                                {(researchQuery.data.best.documents_by_hash || []).map((docHit) => (
-                                  <p key={docHit.attachment_id} className="text-text-primary">
-                                    {docHit.attachment_name}: {docHit.existing_document_id} ({docHit.reason})
-                                  </p>
-                                ))}
-                                {!researchQuery.data.best.documents_by_hash?.length && (
-                                  <p className="text-text-muted">Keine vorhandenen Dokumente per Hash gefunden.</p>
-                                )}
-                                {!!researchQuery.data.alternatives?.documents_by_hash?.length && (
-                                  <div className="mt-1">
-                                    <p className="text-[10px] text-text-muted">
-                                      Ohne Treffer ({researchQuery.data.alternatives.documents_by_hash.length})
-                                    </p>
-                                    {researchQuery.data.alternatives.documents_by_hash.slice(0, 5).map((docHit) => (
-                                      <p key={`alt-${docHit.attachment_id}`} className="text-text-muted">
-                                        {docHit.attachment_name}: {docHit.reason}
-                                      </p>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            </div>
-                          )}
-                          {expandedId === row.id && (
-                            <div className="mt-3">
-                              <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Übernahmeaktionen</p>
-                              <div className="mt-2 flex flex-wrap gap-2">
-                                {actionButtonsForClassification(row.classification_type).map((action) => (
-                                  <button
-                                    key={action}
-                                    type="button"
-                                    className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-bg-base/40"
-                                    onClick={() => {
-                                      if (action.startsWith('create_')) {
-                                        openCreateForm(row, action, researchQuery.data?.takeover_suggestion || {}, researchQuery.data)
-                                        return
-                                      }
-                                      applyActionMutation.mutate({
-                                        id: row.id,
-                                        action_type: action,
-                                        payload: {
-                                          entity_id: row.prematch_entity_id,
-                                          entity_kind: row.entity_kind,
-                                          label: row.prematch_label,
-                                          contractor_name: row.sender_name || 'Unbekannt',
-                                          company_name: row.sender_name || 'Neue Firma',
-                                          name: row.sender_name || 'Neuer Lieferant',
-                                          email: row.sender_email,
-                                          last_name: row.sender_name || 'Kontakt',
-                                          customer_id: row.prematch_entity_id,
-                                        },
-                                      })
-                                    }}
-                                    disabled={applyActionMutation.isPending}
-                                  >
-                                    {action}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          )}
+                          <StageItemDetailPanel
+                            row={row}
+                            hierarchyStep={hierarchyStep}
+                            research={researchQuery.data && expandedId === row.id ? researchQuery.data : null}
+                          />
                           {expandedId === row.id && (
                             <ClassificationWorkspace
                               itemId={row.id}
                               classificationType={row.classification_type}
-                              onCreateEntity={({ kind }) => {
-                                const action = kind === 'lieferant' ? 'create_lieferant' : 'create_subunternehmer'
-                                openCreateForm(row, action, researchQuery.data?.takeover_suggestion || {}, researchQuery.data)
+                              row={row}
+                              takeoverActions={actionButtonsForClassification(row.classification_type, row)}
+                              onApplyAction={({ action_type, payload }) => {
+                                applyActionMutation.mutate({
+                                  id: row.id,
+                                  action_type,
+                                  payload,
+                                })
                               }}
+                              onOpenCreateForm={(action, suggestion, research) => {
+                                openCreateForm(row, action, suggestion, research)
+                              }}
+                              research={researchQuery.data}
                             />
                           )}
                           {expandedId === row.id && (
@@ -2413,6 +2507,11 @@ export function EmailImportWizardPage() {
                                     <p className="text-text-muted">
                                       OCR: {(a.analysis_status === 'ready' && !a.text_is_empty) ? 'nicht erforderlich' : a.ocr_status} | Text leer: {a.text_is_empty ? 'ja' : 'nein'}
                                     </p>
+                                    {isPdfNoTextLayerAttachment(a) && (
+                                      <p className="text-warning">
+                                        PDF sichtbar, aber kein Textlayer — Vision-OCR ausstehend. Bitte „OCR/Analyse“ starten.
+                                      </p>
+                                    )}
                                     {a.analysis_status && (
                                       <p className="text-text-muted">Analyse: {a.analysis_status}</p>
                                     )}
@@ -2438,8 +2537,8 @@ export function EmailImportWizardPage() {
                                       <p className="text-text-muted break-all">Übersetzung (DE): {clip(a.translation_text_de, 220)}</p>
                                     )}
                                     {isSpreadsheetAttachment(a) && (
-                                      <p className="text-warning">
-                                        XLS/XLSX: sichere Download-Strategie aktiv (Inline-Vorschau optionaler Folgeschritt).
+                                      <p className="text-text-muted">
+                                        Excel: Tabellenvorschau im Dokument-Viewer verfügbar.
                                       </p>
                                     )}
                                     <div className="mt-1 flex items-center gap-2">
@@ -2505,8 +2604,66 @@ export function EmailImportWizardPage() {
                                         <p className="mb-2 text-xs text-text-muted">
                                           Dokument: {currentAttachment?.attachment_name || selectedAttachment.attachment_name}
                                         </p>
+                                        {(currentAttachment?.office_source_note || selectedAttachment?.office_source_note) && (
+                                          <p className="mb-2 text-xs text-text-muted">
+                                            {currentAttachment?.office_source_note || selectedAttachment?.office_source_note}
+                                          </p>
+                                        )}
                                         {(blobQuery.isPending || blobQuery.isLoading) && <p className="text-xs text-text-muted">Lade Dokument…</p>}
                                         {blobQuery.isError && <p className="text-xs text-warning">{attachmentBlobErrorText(blobQuery.error)}</p>}
+                                        {isPdfNoTextLayerAttachment(currentAttachment || selectedAttachment) && (
+                                          <p className="mb-2 text-xs text-warning">
+                                            PDF sichtbar, aber kein Textlayer — Vision-OCR ausstehend.
+                                          </p>
+                                        )}
+                                        {isSpreadsheetAttachment(currentAttachment || selectedAttachment) && (
+                                          <div className="mb-2">
+                                            {(spreadsheetPreviewQuery.isPending || spreadsheetPreviewQuery.isLoading) && (
+                                              <p className="text-xs text-text-muted">Lade Tabellenvorschau…</p>
+                                            )}
+                                            {spreadsheetPreviewQuery.isError && (
+                                              <p className="text-xs text-warning">
+                                                Tabellenvorschau nicht verfügbar — Download nutzen.
+                                              </p>
+                                            )}
+                                            {spreadsheetPreviewQuery.data?.sheets?.map((sheet) => (
+                                              <div key={sheet.name || 'sheet'} className="mb-3">
+                                                <p className="mb-1 text-[10px] uppercase tracking-[0.16em] text-text-muted">
+                                                  {sheet.name || 'Sheet'}
+                                                </p>
+                                                <div className="max-h-[50vh] overflow-auto">
+                                                  <table className="w-full border-collapse text-xs">
+                                                    {!!sheet.headers?.length && (
+                                                      <thead>
+                                                        <tr>
+                                                          {sheet.headers.map((header, idx) => (
+                                                            <th key={`h-${idx}`} className="border border-border-glow/40 px-1 py-0.5 text-left font-medium">
+                                                              {header || '—'}
+                                                            </th>
+                                                          ))}
+                                                        </tr>
+                                                      </thead>
+                                                    )}
+                                                    <tbody>
+                                                      {(sheet.rows || []).map((rowCells, rowIdx) => (
+                                                        <tr key={`r-${rowIdx}`}>
+                                                          {(rowCells || []).map((cell, cellIdx) => (
+                                                            <td key={`c-${rowIdx}-${cellIdx}`} className="border border-border-glow/30 px-1 py-0.5">
+                                                              {cell || ''}
+                                                            </td>
+                                                          ))}
+                                                        </tr>
+                                                      ))}
+                                                    </tbody>
+                                                  </table>
+                                                </div>
+                                              </div>
+                                            ))}
+                                            {spreadsheetPreviewQuery.data?.truncated && (
+                                              <p className="text-[10px] text-text-muted">Vorschau gekürzt (max. 50 Zeilen).</p>
+                                            )}
+                                          </div>
+                                        )}
                                         {blobQuery.data && attachmentKind(currentAttachment || selectedAttachment) === 'image' && (
                                           <img src={blobQuery.data} alt={(currentAttachment || selectedAttachment).attachment_name} className="max-h-[70vh] w-auto" />
                                         )}
@@ -2517,6 +2674,38 @@ export function EmailImportWizardPage() {
                                           <a className="text-sm text-accent-soft underline" href={blobQuery.data} target="_blank" rel="noreferrer">
                                             Download / In neuem Tab öffnen
                                           </a>
+                                        )}
+                                        {(currentAttachment?.preview_pdf_available || selectedAttachment?.preview_pdf_available) && (
+                                          <div className="mt-2 flex flex-wrap gap-2">
+                                            <button
+                                              type="button"
+                                              className="text-[10px] uppercase tracking-[0.16em] text-accent-soft underline"
+                                              onClick={() =>
+                                                downloadAttachmentMutation.mutate({
+                                                  id: (currentAttachment || selectedAttachment).id,
+                                                  filename: `${((currentAttachment || selectedAttachment).attachment_name || 'document').replace(/\.[^.]+$/, '')}.pdf`,
+                                                  params: { variant: 'preview' },
+                                                })
+                                              }
+                                              disabled={downloadAttachmentMutation.isPending}
+                                            >
+                                              PDF herunterladen
+                                            </button>
+                                            <button
+                                              type="button"
+                                              className="text-[10px] uppercase tracking-[0.16em] text-accent-soft underline"
+                                              onClick={() =>
+                                                downloadAttachmentMutation.mutate({
+                                                  id: (currentAttachment || selectedAttachment).id,
+                                                  filename: (currentAttachment || selectedAttachment).attachment_name || 'original.docx',
+                                                  params: { variant: 'source' },
+                                                })
+                                              }
+                                              disabled={downloadAttachmentMutation.isPending}
+                                            >
+                                              Original DOCX
+                                            </button>
+                                          </div>
                                         )}
                                       </div>
                                       <div className="rounded border border-border-glow/40 bg-bg-base/20 p-2">
@@ -2529,13 +2718,15 @@ export function EmailImportWizardPage() {
                                               <>
                                                 <div className="grid gap-2 md:grid-cols-2">
                                                   {Object.entries(invoiceForm.values).map(([key, value]) => {
+                                                    if (key === 'currency') return null
                                                     const meta = currentAttachment?.invoice_field_meta?.[key] || {}
                                                     const state = meta.validation_state || (String(value || '').trim() ? 'filled' : 'empty')
                                                     const isBooleanField = key === 'tax_exchange'
+                                                    const invoiceCurrency = String(invoiceForm.currency || invoiceForm.values.currency || 'EUR').toUpperCase()
                                                     return (
                                                       <label key={key} className="flex flex-col gap-1">
                                                         <div className="flex items-center justify-between gap-2">
-                                                          <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{INVOICE_FIELD_LABELS[key] || key}</span>
+                                                          <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{invoiceMoneyLabel(key, invoiceCurrency)}</span>
                                                           <span className={invoiceFieldStatusClass(state)}>
                                                             {state} / {meta.source || 'manual'} / {meta.confidence ?? 0}
                                                           </span>
@@ -2567,12 +2758,25 @@ export function EmailImportWizardPage() {
                                                           <input
                                                             className="askb-input"
                                                             value={value || ''}
+                                                            type="text"
+                                                            inputMode={MONEY_FIELDS.has(key) ? 'decimal' : undefined}
+                                                            placeholder={MONEY_FIELDS.has(key) ? (invoiceCurrency === 'PLN' ? '34.560,00 zł' : '34.560,00 €') : undefined}
                                                             onChange={(e) =>
                                                               setInvoiceForm((prev) => ({
                                                                 ...prev,
                                                                 values: { ...prev.values, [key]: e.target.value },
                                                               }))
                                                             }
+                                                            onBlur={() => {
+                                                              if (!MONEY_FIELDS.has(key)) return
+                                                              setInvoiceForm((prev) => ({
+                                                                ...prev,
+                                                                values: {
+                                                                  ...prev.values,
+                                                                  [key]: formatMoneyField(prev.values[key], prev.currency || prev.values.currency || 'EUR'),
+                                                                },
+                                                              }))
+                                                            }}
                                                           />
                                                         )}
                                                       </label>
@@ -2637,7 +2841,7 @@ export function EmailImportWizardPage() {
                                                     })
                                                   }
                                                 >
-                                                  {classificationSelectOptions.map((opt) => (
+                                                  {documentClassificationSelectOptions.map((opt) => (
                                                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                                                   ))}
                                                 </select>
@@ -2883,6 +3087,31 @@ export function EmailImportWizardPage() {
                         <option value="">— Lieferant wählen —</option>
                         {suppliers.map((supplier) => (
                           <option key={supplier.id} value={supplier.id}>{supplier.name}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )
+                }
+                if (key === 'contractor_id') {
+                  return (
+                    <label key={key} className="flex flex-col gap-1 md:col-span-2">
+                      <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{label}</span>
+                      <select
+                        className="askb-input"
+                        value={value}
+                        onChange={(e) =>
+                          setCreateEntityForm((prev) => ({
+                            ...prev,
+                            values: { ...prev.values, contractor_id: e.target.value },
+                          }))
+                        }
+                      >
+                        <option value="">— Subunternehmer wählen —</option>
+                        {contractors.map((contractor) => (
+                          <option key={contractor.id} value={contractor.id}>
+                            {`${contractor.contractor_name} ${contractor.contractor_first_name || ''}`.trim()}
+                            {contractor.contractor_company ? ` (${contractor.contractor_company})` : ''}
+                          </option>
                         ))}
                       </select>
                     </label>

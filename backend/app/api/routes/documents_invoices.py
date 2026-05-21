@@ -9,9 +9,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import FileResponse
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, get_current_user_from_bearer_or_query
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.models.document import Document
@@ -104,6 +105,7 @@ def _serialize_document_invoice(
         "value_vat_euro": float(row.value_vat_euro) if row.value_vat_euro is not None else None,
         "value_vat_percent": float(row.value_vat_percent) if row.value_vat_percent is not None else None,
         "value_gross_euro": float(row.value_gross_euro) if row.value_gross_euro is not None else None,
+        "currency": row.currency or "EUR",
         "invoices_text_original": row.invoices_text_original,
         "invoice_text_german": row.invoice_text_german,
         "policy_contract": row.policy_contract,
@@ -317,6 +319,12 @@ def upsert_invoice_by_id_route(
         )
     except ValueError as exc:
         raise _invoice_validation_http_error(exc) from exc
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="invoice_update_conflict") from exc
+    except SQLAlchemyError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="invoice_update_failed") from exc
     doc = db.get(Document, row.document_id) if row.document_id else None
     return _serialize_document_invoice(db, row, document_row=doc)
 
@@ -346,7 +354,7 @@ def delete_invoice_by_id_route(
 def get_invoice_file(
     invoice_id: UUID,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(get_current_user_from_bearer_or_query),
 ) -> FileResponse:
     row = db.execute(
         select(DocumentInvoice).where(

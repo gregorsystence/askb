@@ -15,7 +15,7 @@ DOC_TYPE_TO_MATCHER: dict[str, str] = {
     "welder_pass": "welder_certificate",
     "insurance": "insurance_certificate",
     "tax_certificate": "tax_certificate",
-    "first_aid_certificate": "certificate",
+    "first_aid_certificate": "first_aid_certificate",
     "other_proof": "subschein",
 }
 

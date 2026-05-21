@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -17,6 +17,7 @@ from app.schemas.customer import (
     CustomerContactRead,
     CustomerContactUpdate,
 )
+from app.services.entity_crm_enrichment_jobs import schedule_customer_contact_crm_enrichment
 
 
 router = APIRouter(prefix="/customer-contacts", tags=["customer-contacts"])
@@ -58,6 +59,7 @@ def list_customer_contacts(
 @router.post("", response_model=CustomerContactRead, status_code=201, summary="Create customer contact")
 def create_customer_contact(
     payload: CustomerContactCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> CustomerContactRead:
@@ -78,6 +80,7 @@ def create_customer_contact(
     db.add(row)
     db.commit()
     db.refresh(row)
+    background_tasks.add_task(schedule_customer_contact_crm_enrichment, row.id)
     return CustomerContactRead.model_validate(row)
 
 

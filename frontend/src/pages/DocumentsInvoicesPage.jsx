@@ -1,7 +1,8 @@
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { invoicesApi, mandantsApi } from '../lib/api'
-import { formatEuroDE } from '../lib/currencyFormat'
+import { EmailLink } from '../components/EmailLink'
+import { formatEuroDE, parseMoneyDE } from '../lib/currencyFormat'
 
 const MANDANT_STORAGE_KEY = 'askb.invoices.mandantId'
 
@@ -249,6 +250,10 @@ export function DocumentsInvoicesPage() {
     const trimmed = String(value ?? '').trim()
     if (!trimmed) return null
     if (BOOLEAN_FIELDS.has(field)) return ['true', '1', 'yes', 'ja'].includes(trimmed.toLowerCase())
+    if (MONEY_FIELDS.has(field)) {
+      const parsed = parseMoneyDE(trimmed)
+      return parsed == null ? null : parsed
+    }
     return trimmed
   }
 
@@ -274,7 +279,7 @@ export function DocumentsInvoicesPage() {
     try {
       await saveFieldMutation.mutateAsync({
         row,
-        payload: { [field]: parseFieldValue(field, draft) },
+        payload: { [field]: parseFieldValue(field, draft), manual_override: true },
       })
       setFieldMode(row.id, field, { mode: 'saved', error: '' })
       window.setTimeout(() => {
@@ -327,6 +332,14 @@ export function DocumentsInvoicesPage() {
             />
             {state.error && <p className="mt-1 text-[11px] text-danger">{state.error}</p>}
           </>
+        ) : field === 'sender_email' ? (
+          <button
+            type="button"
+            className="mt-1 w-full text-left text-sm text-text-primary hover:text-accent"
+            onClick={() => startEdit(row, field)}
+          >
+            <EmailLink email={raw} className="text-sm" />
+          </button>
         ) : (
           <button
             type="button"

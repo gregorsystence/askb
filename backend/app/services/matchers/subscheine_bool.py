@@ -30,6 +30,7 @@ _CERT_TYPE_LABELS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("welder_certificate", ("schweisserpass", "schweißerpass", "świadectwo spawacza", "welding certificate")),
     ("insurance_certificate", ("versicherung", "versicherungsbestätigung", "haftpflicht", "ubezpieczenie", "insurance certificate")),
     ("tax_certificate", ("steuerbescheinigung", "freistellungsbescheinigung", "zaświadczenie podatkowe", "tax certificate")),
+    ("first_aid_certificate", ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")),
 )
 
 _VALID_FROM_LABELS = (

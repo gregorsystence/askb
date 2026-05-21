@@ -470,7 +470,14 @@ export function BuchhaltungsbutlerSyncWizardPage() {
                         className={`cursor-pointer border-t border-border-glow/30 ${isExpanded ? 'bg-accent/10' : 'hover:bg-bg-base/30'}`}
                         onClick={() => setExpandedRowId((prev) => (prev === row.id ? null : row.id))}
                       >
-                        <td className="px-2 py-2">{clip(row.invoice_nr, 24)}</td>
+                        <td className="px-2 py-2">
+                          {row.sample_prior_year ? (
+                            <span className="mr-2 rounded border border-accent/40 px-1.5 py-0.5 text-[10px] uppercase tracking-wider text-accent">
+                              Test Vorjahr
+                            </span>
+                          ) : null}
+                          {clip(row.invoice_nr, 24)}
+                        </td>
                         <td className="px-2 py-2">{row.invoice_date || '—'}</td>
                         <td className="px-2 py-2">{clip(row.sender_company || row.sender_name)}</td>
                         <td className="px-2 py-2">{formatEuroDE(row.display_amount)}</td>

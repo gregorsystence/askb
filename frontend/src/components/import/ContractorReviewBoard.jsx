@@ -28,6 +28,20 @@ function groupCandidates(candidates) {
   return { groups: groupedArr, solos }
 }
 
+function documentStorageTable(row) {
+  return String(row?.storage_data_table || row?.storage_target_table || 'documents').toLowerCase()
+}
+
+/** SharePoint-Scheineimport: alle DB-Typen mit storage_data_table=documents. */
+function scheineSelectDocumentTypes(allTypes) {
+  return (allTypes || [])
+    .filter((row) => documentStorageTable(row) === 'documents')
+    .slice()
+    .sort((a, b) =>
+      String(a.label_de || a.code).localeCompare(String(b.label_de || b.code), 'de'),
+    )
+}
+
 function pickBestDerivedContact(candidates) {
   let best = -Infinity
   let agg = null
@@ -104,12 +118,15 @@ export function ContractorReviewBoard({
     queryFn: documentsApi.documentTypes,
     staleTime: 60_000,
   })
-  const docTypes = docTypesQuery.data || []
+  const scheineDocTypes = useMemo(
+    () => scheineSelectDocumentTypes(docTypesQuery.data || []),
+    [docTypesQuery.data],
+  )
   const docTypeLabelByCode = useMemo(() => {
     const m = new Map()
-    for (const t of docTypes) m.set(t.code, t.label_de)
+    for (const t of scheineDocTypes) m.set(t.code, t.label_de)
     return m
-  }, [docTypes])
+  }, [scheineDocTypes])
 
   const validateMutation = useMutation({
     mutationFn: ({ id, payload }) => importApi.patchCandidate(id, payload),
@@ -363,7 +380,8 @@ export function ContractorReviewBoard({
                   onReject={() => rejectMutation.mutate(c.id)}
                   onDelete={() => requestDelete(c)}
                   busy={mutationBusy}
-                  docTypes={docTypes}
+                  docTypes={scheineDocTypes}
+                  docTypesLoading={docTypesQuery.isLoading}
                   docTypeLabelByCode={docTypeLabelByCode}
                   showPageBadge
                 />
@@ -383,7 +401,8 @@ export function ContractorReviewBoard({
               onReject={() => rejectMutation.mutate(c.id)}
               onDelete={() => requestDelete(c)}
               busy={mutationBusy}
-              docTypes={docTypes}
+              docTypes={scheineDocTypes}
+              docTypesLoading={docTypesQuery.isLoading}
               docTypeLabelByCode={docTypeLabelByCode}
             />
           ))}
@@ -466,6 +485,7 @@ function CandidateCard({
   busy,
   showPageBadge,
   docTypes = [],
+  docTypesLoading = false,
   docTypeLabelByCode,
 }) {
   const extracted = candidate.extracted || {}
@@ -473,16 +493,37 @@ function CandidateCard({
   const derAddr = derived.address || {}
   const raw = candidate.raw_payload || {}
   const [tab, setTab] = useState('felder')
-  const [typeCode, setTypeCode] = useState(
-    extracted.document_type_code || 'other',
-  )
+  const [typeCode, setTypeCode] = useState(extracted.document_type_code || '')
   const [issueDate, setIssueDate] = useState(extracted.issue_date || '')
   const [expiry, setExpiry] = useState(extracted.expiry_date || '')
   const [schein, setSchein] = useState(extracted.schein_number || '')
 
+  useEffect(() => {
+    setTypeCode(extracted.document_type_code || '')
+    setIssueDate(extracted.issue_date || '')
+    setExpiry(extracted.expiry_date || '')
+    setSchein(extracted.schein_number || '')
+  }, [
+    candidate.id,
+    extracted.document_type_code,
+    extracted.issue_date,
+    extracted.expiry_date,
+    extracted.schein_number,
+  ])
+
   const isValidated = candidate.review_status === 'validated'
   const previewUrl = importApi.candidatePreviewUrl(candidate.id)
   const currentTypeLabel = docTypeLabelByCode?.get?.(typeCode) || typeCode
+  const typeOptions = useMemo(() => {
+    const opts = docTypes.slice()
+    if (typeCode && !opts.some((row) => row.code === typeCode)) {
+      opts.unshift({
+        code: typeCode,
+        label_de: currentTypeLabel || typeCode,
+      })
+    }
+    return opts
+  }, [docTypes, typeCode, currentTypeLabel])
 
   return (
     <div
@@ -546,14 +587,18 @@ function CandidateCard({
             <select
               className="askb-input py-1.5 text-xs"
               value={typeCode}
+              disabled={docTypesLoading && typeOptions.length === 0}
               onChange={(e) => setTypeCode(e.target.value)}
             >
-              {docTypes.length === 0 && (
-                <option value={typeCode}>{currentTypeLabel}</option>
+              {!typeCode && (
+                <option value="">— Dokumenttyp waehlen —</option>
               )}
-              {docTypes.map((opt) => (
+              {docTypesLoading && typeOptions.length === 0 && (
+                <option value="">Lade Dokumenttypen …</option>
+              )}
+              {typeOptions.map((opt) => (
                 <option key={opt.code} value={opt.code}>
-                  {opt.label_de}
+                  {opt.label_de || opt.code}
                 </option>
               ))}
             </select>

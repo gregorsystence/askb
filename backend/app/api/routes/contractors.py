@@ -85,13 +85,22 @@ def create_contractor(
         contractor_name=name[:255],
         contractor_first_name=first[:255] if first else None,
         contractor_name_normalized=normalized[:255],
+        contractor_company=(payload.contractor_company or "").strip()[:255] or None,
         contractor_email=(payload.contractor_email or "").strip().lower() or None,
+        contractor_email_alt_1=(payload.contractor_email_alt_1 or "").strip().lower() or None,
+        contractor_email_alt_2=(payload.contractor_email_alt_2 or "").strip().lower() or None,
         contractor_phone=(payload.contractor_phone or "").strip() or None,
         contractor_active=bool(payload.contractor_active),
     )
     db.add(row)
     db.commit()
     db.refresh(row)
+    try:
+        from app.services.contractor_sharepoint_folders import ensure_contractor_sharepoint_folder
+
+        ensure_contractor_sharepoint_folder(row)
+    except Exception:
+        pass
     return ContractorRead.model_validate(row)
 
 
@@ -118,10 +127,14 @@ def update_contractor(
     if not row or row.deleted_at is not None:
         raise HTTPException(status_code=404, detail="Contractor not found")
     data = payload.model_dump(exclude_unset=True)
+    email_keys = {"contractor_email", "contractor_email_alt_1", "contractor_email_alt_2"}
     text_keys = {
         "contractor_name": 255,
         "contractor_first_name": 255,
+        "contractor_company": 255,
         "contractor_email": 255,
+        "contractor_email_alt_1": 255,
+        "contractor_email_alt_2": 255,
         "contractor_phone": 64,
         "contractor_house_number": 32,
         "contractor_postal_code": 32,
@@ -137,7 +150,7 @@ def update_contractor(
                 setattr(row, key, None)
             else:
                 v = str(value).strip()
-                if key == "contractor_email":
+                if key in email_keys:
                     v = v.lower()
                 if key == "contractor_tax_id_pl_nip":
                     v = re.sub(r"[\s\-]+", "", v)
@@ -156,6 +169,18 @@ def update_contractor(
     )[:255]
     db.commit()
     db.refresh(row)
+    if {"contractor_name", "contractor_first_name"} & set(data.keys()):
+        try:
+            from app.services.contractor_sharepoint_folders import (
+                ensure_contractor_sharepoint_folder,
+                upload_pending_contractor_scheine,
+            )
+
+            ensure_contractor_sharepoint_folder(row)
+            upload_pending_contractor_scheine(db, row)
+            db.commit()
+        except Exception:  # noqa: BLE001
+            pass
     return ContractorRead.model_validate(row)
 
 

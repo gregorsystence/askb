@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Card } from '../components/ui/Card'
-import { contractorsApi, documentsApi } from '../lib/api'
+import { EmailLink } from '../components/EmailLink'
+import { PencilIcon } from '../features/suppliers/PencilIcon'
+import { contractorContactsApi, contractorsApi, documentsApi } from '../lib/api'
 
 function StatusBadge({ active }) {
   return (
@@ -64,8 +66,11 @@ function readableError(error) {
 const CONTRACTOR_EDIT_FIELDS = [
   { key: 'contractor_name', label: 'Nachname' },
   { key: 'contractor_first_name', label: 'Vorname' },
+  { key: 'contractor_company', label: 'Firma' },
   { key: 'contractor_phone', label: 'Telefon' },
   { key: 'contractor_email', label: 'E-Mail' },
+  { key: 'contractor_email_alt_1', label: 'E-Mail (Alt 1)' },
+  { key: 'contractor_email_alt_2', label: 'E-Mail (Alt 2)' },
   { key: 'contractor_sstart', label: 'Start (YYYY-MM-DD)' },
   { key: 'contractor_street', label: 'Straße' },
   { key: 'contractor_house_number', label: 'Hausnummer' },
@@ -87,12 +92,499 @@ function preferredDocumentName(doc) {
 function normalizeContractorValue(field, value) {
   const trimmed = String(value ?? '').trim()
   if (!trimmed) return null
-  if (field === 'contractor_email') return trimmed.toLowerCase()
+  if (field === 'contractor_email' || field === 'contractor_email_alt_1' || field === 'contractor_email_alt_2') {
+    return trimmed.toLowerCase()
+  }
   return trimmed
 }
 
-function getInvoiceFilename(invoiceRow) {
-  return invoiceRow.document_stored_name || invoiceRow.document_file_name || '—'
+function computeCompletenessAmpel(certificates) {
+  const required = (certificates || []).filter((c) => c.is_required)
+  if (!required.length) return { level: 'unknown', label: '—' }
+  if (required.some((c) => !c.present)) return { level: 'red', label: 'Dokumente fehlen' }
+  return { level: 'green', label: 'Dokumente komplett' }
+}
+
+function computeExpiryAmpel(certificates) {
+  const requiredPresent = (certificates || []).filter((c) => c.is_required && c.present)
+  if (!requiredPresent.length) return { level: 'green', label: 'Kein Ablauf' }
+  let hasExpired = false
+  let hasSoon = false
+  for (const c of requiredPresent) {
+    if (!c.expiry_date) continue
+    const st = docStatus(c.expiry_date)
+    if (st === 'expired') hasExpired = true
+    else if (st === 'soon') hasSoon = true
+  }
+  if (hasExpired) return { level: 'red', label: 'Dokumente abgelaufen' }
+  if (hasSoon) return { level: 'yellow', label: 'Dokumente Verlängerung' }
+  return { level: 'green', label: 'Kein Ablauf' }
+}
+
+function missingRequiredDocuments(certificates) {
+  return (certificates || []).filter((c) => c.is_required && !c.present)
+}
+
+function certificateGapItems(certificates) {
+  return (certificates || []).filter((c) => {
+    if (!c.is_required) return false
+    if (!c.present) return true
+    if (c.expiry_date && docStatus(c.expiry_date) === 'expired') return true
+    return false
+  })
+}
+
+function ampelClass(level) {
+  if (level === 'red') return 'bg-danger shadow-[0_0_14px_rgba(239,68,68,0.85)] ring-2 ring-danger/40'
+  if (level === 'yellow') return 'bg-warning shadow-[0_0_14px_rgba(234,179,8,0.7)] ring-2 ring-warning/35'
+  if (level === 'green') return 'bg-success shadow-[0_0_14px_rgba(34,197,94,0.75)] ring-2 ring-success/35'
+  return 'bg-text-faint/50 ring-1 ring-border-glow/40'
+}
+
+function ampelCellClass(level) {
+  if (level === 'red') return 'border-danger/55 bg-danger/15 text-danger'
+  if (level === 'yellow') return 'border-warning/55 bg-warning/15 text-warning'
+  if (level === 'green') return 'border-success/55 bg-success/15 text-success'
+  return 'border-border-glow/45 bg-bg-base/25 text-text-muted'
+}
+
+function AmpelCell({ level, label, onClick }) {
+  const content = (
+    <span className={`inline-flex min-w-[178px] items-center gap-3 rounded-lg border-2 px-3 py-2.5 shadow-md ${ampelCellClass(level)}`}>
+      <span className={`inline-block h-5 w-5 shrink-0 rounded-full ${ampelClass(level)}`} />
+      <span className="text-xs font-bold leading-tight">{label}</span>
+    </span>
+  )
+  if (!onClick) return content
+  return (
+    <button
+      type="button"
+      title={label}
+      className="text-left transition hover:brightness-110"
+      onClick={onClick}
+    >
+      {content}
+    </button>
+  )
+}
+
+function TrashIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+      <path
+        d="M6 7h12l-1 14H7L6 7zm3-3h6l1 2H8l1-2z"
+        fill="currentColor"
+      />
+    </svg>
+  )
+}
+
+function CertificateGapModal({ contractor, certificates, onClose }) {
+  const gaps = certificateGapItems(certificates)
+  const email = contractor.contractor_email || contractor.contractor_email_alt_1 || ''
+  const contractorLabel = [contractor.contractor_first_name, contractor.contractor_name].filter(Boolean).join(' ')
+
+  const requestMail = (cert) => {
+    const subject = `Pflichtdokument fehlt: ${cert.document_type_label || cert.document_type_code}`
+    const body = [
+      `Guten Tag ${contractorLabel || ''},`,
+      '',
+      `bitte senden Sie uns das folgende Dokument:`,
+      `- ${cert.document_type_label || cert.document_type_code}`,
+      cert.present && cert.expiry_date ? `(abgelaufen am ${formatDate(cert.expiry_date)})` : '',
+      '',
+      'Vielen Dank.',
+    ].filter(Boolean).join('\n')
+    window.location.href = `mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+      <section
+        className="askb-card max-h-[85vh] w-full max-w-xl overflow-auto p-5"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-border-glow pb-3">
+          <div>
+            <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Pflichtdokumente</p>
+            <p className="mt-1 text-sm text-text-primary">{contractorLabel || 'Subunternehmer'}</p>
+          </div>
+          <button type="button" className="text-xs uppercase tracking-[0.16em] text-text-muted hover:text-text-primary" onClick={onClose}>
+            Schließen
+          </button>
+        </div>
+        {!gaps.length ? (
+          <p className="mt-4 text-sm text-text-muted">Keine fehlenden oder abgelaufenen Pflichtdokumente.</p>
+        ) : (
+          <ul className="mt-4 space-y-3">
+            {gaps.map((cert) => (
+              <li key={cert.document_type_code} className="rounded border border-border-glow/50 bg-bg-base/30 p-3">
+                <p className="text-sm text-text-primary">{cert.document_type_label || cert.document_type_code}</p>
+                <p className="mt-1 text-xs text-text-muted">
+                  {!cert.present ? 'Fehlt' : `Abgelaufen (${formatDate(cert.expiry_date)})`}
+                </p>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <a
+                    href="/inbox/email-import"
+                    className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
+                  >
+                    Upload / Klassifizierung
+                  </a>
+                  {email ? (
+                    <button
+                      type="button"
+                      className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-muted hover:text-text-primary"
+                      onClick={() => requestMail(cert)}
+                    >
+                      E-Mail anfordern
+                    </button>
+                  ) : (
+                    <span className="text-[10px] uppercase tracking-[0.16em] text-text-faint">Keine E-Mail hinterlegt</span>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </div>
+  )
+}
+
+function ContractorPortraitBlock({ contractor, onNotice }) {
+  const portraitSrc = contractor.contractor_photo_path
+    ? `/api/v1/tools/imageeditor/contractors/${contractor.id}/portrait?t=${contractor.updated_at || ''}`
+    : null
+
+  return (
+    <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-2">
+      <p className="mb-2 text-[9px] uppercase tracking-[0.16em] text-text-faint">Portrait</p>
+      <div className="flex items-center gap-3">
+        {portraitSrc ? (
+          <img src={portraitSrc} alt="Portrait" className="h-16 w-16 rounded object-cover border border-border-glow" />
+        ) : (
+          <div className="flex h-16 w-16 items-center justify-center rounded border border-dashed border-border-glow text-[10px] text-text-muted">
+            Kein Bild
+          </div>
+        )}
+        <button
+          type="button"
+          className="rounded border border-border-glow px-2 py-1 text-xs"
+          onClick={async () => {
+            const { default: openCropPortrait } = await import('../tools/imageeditor/openCropPortrait.jsx')
+            openCropPortrait({
+              contractorId: contractor.id,
+              onSaved: () => onNotice?.('Portrait gespeichert'),
+            })
+          }}
+        >
+          Bild hinzufügen / bearbeiten
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function ContractorContactsPanel({ contractorId, onNotice }) {
+  const qc = useQueryClient()
+  const [editId, setEditId] = useState(null)
+  const [editForm, setEditForm] = useState(null)
+  const [showCreate, setShowCreate] = useState(false)
+  const [createForm, setCreateForm] = useState({
+    first_name: '',
+    last_name: '',
+    email: '',
+    phone: '',
+    position: '',
+    notes: '',
+    active: true,
+  })
+
+  const contactsQuery = useQuery({
+    queryKey: ['contractor-contacts', contractorId],
+    queryFn: () => contractorContactsApi.list({ contractor_id: contractorId }),
+    enabled: Boolean(contractorId),
+  })
+
+  const createMutation = useMutation({
+    mutationFn: (payload) => contractorContactsApi.create(payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['contractor-contacts', contractorId] })
+      onNotice?.('Kontakt angelegt.')
+      setShowCreate(false)
+      setCreateForm({
+        first_name: '',
+        last_name: '',
+        email: '',
+        phone: '',
+        position: '',
+        notes: '',
+        active: true,
+      })
+    },
+    onError: (err) => onNotice?.(`Kontakt anlegen fehlgeschlagen: ${readableError(err)}`),
+  })
+
+  const updateMutation = useMutation({
+    mutationFn: ({ id, payload }) => contractorContactsApi.update(id, payload),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['contractor-contacts', contractorId] })
+      onNotice?.('Kontakt gespeichert.')
+      setEditId(null)
+      setEditForm(null)
+    },
+    onError: (err) => onNotice?.(`Kontakt speichern fehlgeschlagen: ${readableError(err)}`),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (id) => contractorContactsApi.delete(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['contractor-contacts', contractorId] })
+      onNotice?.('Kontakt gelöscht.')
+      setEditId(null)
+      setEditForm(null)
+    },
+    onError: (err) => onNotice?.(`Kontakt löschen fehlgeschlagen: ${readableError(err)}`),
+  })
+
+  const contacts = contactsQuery.data || []
+
+  const renderContactField = (label, value, onChange) => (
+    <label className="block">
+      <span className="text-[9px] uppercase tracking-[0.1em] text-text-muted">{label}</span>
+      <input
+        className="askb-input mt-0.5 h-7 w-full py-1 text-xs"
+        value={value}
+        onClick={(event) => event.stopPropagation()}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </label>
+  )
+
+  return (
+    <div className="mt-3 border-t border-border-glow/40 pt-3">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-[9px] uppercase tracking-[0.16em] text-text-faint">
+          Subunternehmerkontakte ({contacts.length})
+        </p>
+        <button
+          type="button"
+          className="rounded border border-border-glow/60 px-2 py-0.5 text-[9px] uppercase tracking-[0.12em] text-text-muted hover:text-text-primary"
+          onClick={(event) => {
+            event.stopPropagation()
+            setShowCreate((prev) => !prev)
+          }}
+        >
+          {showCreate ? 'Abbrechen' : '+ Kontakt'}
+        </button>
+      </div>
+
+      {contactsQuery.isLoading && (
+        <p className="mt-2 text-xs text-text-muted">Kontakte werden geladen…</p>
+      )}
+      {contactsQuery.isError && (
+        <p className="mt-2 text-xs text-danger">{readableError(contactsQuery.error)}</p>
+      )}
+
+      {!contactsQuery.isLoading && !contacts.length && !showCreate && (
+        <p className="mt-2 text-xs text-text-muted">Keine Kontakte vorhanden.</p>
+      )}
+
+      {contacts.length > 0 && (
+        <div className="mt-2 overflow-x-auto rounded border border-border-glow/30">
+          <table className="w-full text-xs">
+            <thead className="bg-bg-base/40 text-[9px] uppercase tracking-[0.12em] text-text-muted">
+              <tr>
+                <th className="px-2 py-1 text-left">Name</th>
+                <th className="px-2 py-1 text-left">Position</th>
+                <th className="px-2 py-1 text-left">E-Mail</th>
+                <th className="px-2 py-1 text-left">Telefon</th>
+                <th className="px-2 py-1 text-right">Aktion</th>
+              </tr>
+            </thead>
+            <tbody>
+              {contacts.map((contact) => {
+                const isEditing = editId === contact.id
+                const name = [contact.first_name, contact.last_name].filter(Boolean).join(' ') || contact.last_name
+                return (
+                  <tr key={contact.id} className="border-t border-border-glow/20">
+                    {isEditing && editForm ? (
+                      <td colSpan={5} className="px-2 py-2">
+                        <div className="grid gap-1.5 md:grid-cols-2">
+                          {renderContactField('Vorname', editForm.first_name, (v) => setEditForm((p) => ({ ...p, first_name: v })))}
+                          {renderContactField('Nachname', editForm.last_name, (v) => setEditForm((p) => ({ ...p, last_name: v })))}
+                          {renderContactField('Position', editForm.position, (v) => setEditForm((p) => ({ ...p, position: v })))}
+                          {renderContactField('E-Mail', editForm.email, (v) => setEditForm((p) => ({ ...p, email: v })))}
+                          {renderContactField('Telefon', editForm.phone, (v) => setEditForm((p) => ({ ...p, phone: v })))}
+                          {renderContactField('Notizen', editForm.notes, (v) => setEditForm((p) => ({ ...p, notes: v })))}
+                        </div>
+                        <div className="mt-2 flex gap-2">
+                          <button
+                            type="button"
+                            className="rounded border border-accent-soft/60 px-2 py-0.5 text-[9px] uppercase tracking-[0.12em] text-text-primary"
+                            disabled={!editForm.last_name?.trim() || updateMutation.isPending}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              updateMutation.mutate({ id: contact.id, payload: editForm })
+                            }}
+                          >
+                            Speichern
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded border border-border-glow/60 px-2 py-0.5 text-[9px] uppercase tracking-[0.12em] text-text-muted"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setEditId(null)
+                              setEditForm(null)
+                            }}
+                          >
+                            Abbrechen
+                          </button>
+                        </div>
+                      </td>
+                    ) : (
+                      <>
+                        <td className="px-2 py-1 text-text-primary">{name}</td>
+                        <td className="px-2 py-1 text-text-muted">{contact.position || '—'}</td>
+                        <td className="px-2 py-1">
+                          <EmailLink email={contact.email} className="text-xs" stopPropagation />
+                        </td>
+                        <td className="px-2 py-1 text-text-muted">{contact.phone || '—'}</td>
+                        <td className="px-2 py-1">
+                          <div className="flex justify-end gap-1">
+                            <button
+                              type="button"
+                              className="rounded border border-border-glow/60 p-1 text-text-muted hover:text-text-primary"
+                              aria-label="Kontakt bearbeiten"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setEditId(contact.id)
+                                setEditForm({
+                                  first_name: contact.first_name || '',
+                                  last_name: contact.last_name || '',
+                                  email: contact.email || '',
+                                  phone: contact.phone || '',
+                                  position: contact.position || '',
+                                  notes: contact.notes || '',
+                                  active: Boolean(contact.active),
+                                })
+                              }}
+                            >
+                              <PencilIcon />
+                            </button>
+                            <button
+                              type="button"
+                              className="rounded border border-danger/40 p-1 text-danger/80 hover:text-danger"
+                              aria-label="Kontakt löschen"
+                              disabled={deleteMutation.isPending}
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                if (window.confirm(`Kontakt „${name}“ wirklich löschen?`)) {
+                                  deleteMutation.mutate(contact.id)
+                                }
+                              }}
+                            >
+                              <TrashIcon />
+                            </button>
+                          </div>
+                        </td>
+                      </>
+                    )}
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+
+      {showCreate && (
+        <div className="mt-2 rounded border border-border-glow/40 bg-bg-base/20 p-2">
+          <div className="grid gap-1.5 md:grid-cols-2">
+            {renderContactField('Vorname', createForm.first_name, (v) => setCreateForm((p) => ({ ...p, first_name: v })))}
+            {renderContactField('Nachname', createForm.last_name, (v) => setCreateForm((p) => ({ ...p, last_name: v })))}
+            {renderContactField('Position', createForm.position, (v) => setCreateForm((p) => ({ ...p, position: v })))}
+            {renderContactField('E-Mail', createForm.email, (v) => setCreateForm((p) => ({ ...p, email: v })))}
+            {renderContactField('Telefon', createForm.phone, (v) => setCreateForm((p) => ({ ...p, phone: v })))}
+            {renderContactField('Notizen', createForm.notes, (v) => setCreateForm((p) => ({ ...p, notes: v })))}
+          </div>
+          <button
+            type="button"
+            className="mt-2 rounded border border-accent-soft/60 px-2 py-0.5 text-[9px] uppercase tracking-[0.12em] text-text-primary"
+            disabled={!createForm.last_name.trim() || createMutation.isPending}
+            onClick={(event) => {
+              event.stopPropagation()
+              createMutation.mutate({
+                contractor_id: contractorId,
+                ...createForm,
+                last_name: createForm.last_name.trim(),
+              })
+            }}
+          >
+            Kontakt anlegen
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function InlineDocumentViewer({ documentId }) {
+  const [blobUrl, setBlobUrl] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!documentId) {
+      setBlobUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev)
+        return ''
+      })
+      setError('')
+      setLoading(false)
+      return undefined
+    }
+
+    let cancelled = false
+    setLoading(true)
+    setError('')
+    const load = async () => {
+      try {
+        const result = await documentsApi.fileBlob(documentId)
+        if (cancelled) return
+        const nextUrl = URL.createObjectURL(result.blob)
+        setBlobUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev)
+          return nextUrl
+        })
+      } catch (err) {
+        if (!cancelled) setError(readableError(err))
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    load()
+    return () => {
+      cancelled = true
+      setBlobUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev)
+        return ''
+      })
+    }
+  }, [documentId])
+
+  if (!documentId) return <p className="text-xs text-text-muted">Kein Dokument ausgewählt.</p>
+  if (loading) return <p className="text-xs text-text-muted">Dokument wird geladen…</p>
+  if (error) return <p className="text-xs text-danger">Viewer-Fehler: {error}</p>
+  if (!blobUrl) return <p className="text-xs text-text-muted">Keine Vorschau verfügbar.</p>
+  return (
+    <iframe
+      title={`contractor-inline-viewer-${documentId}`}
+      src={blobUrl}
+      className="h-[460px] w-full bg-white"
+    />
+  )
 }
 
 export function SubunternehmerPage() {
@@ -101,19 +593,16 @@ export function SubunternehmerPage() {
     queryKey: ['contractors'],
     queryFn: contractorsApi.list,
   })
-  const docsQuery = useQuery({
-    queryKey: ['documents-sub-list'],
-    queryFn: () => documentsApi.list({ limit: 1000, storage_data_table: 'documents' }),
-  })
-  const invoicesQuery = useQuery({
-    queryKey: ['documents-invoices-sub-list'],
-    queryFn: () => documentsApi.listInvoices({ limit: 1000, sender_type: 'subunternehmer' }),
+  const certStatusQuery = useQuery({
+    queryKey: ['contractor-certificate-status'],
+    queryFn: documentsApi.certificateStatus,
   })
   const docTypesQuery = useQuery({
     queryKey: ['documents-types-sub-list'],
     queryFn: documentsApi.documentTypes,
   })
   const [openRows, setOpenRows] = useState({})
+  const [gapModalContractor, setGapModalContractor] = useState(null)
   const [filters, setFilters] = useState({
     name: '',
     firstName: '',
@@ -170,27 +659,17 @@ export function SubunternehmerPage() {
     return map
   }, [docTypesQuery.data])
 
-  const documentsByContractor = useMemo(() => {
+  const certStatusByContractor = useMemo(() => {
     const map = new Map()
-    for (const row of docsQuery.data || []) {
-      if (row.owner_kind !== 'contractor' || !row.owner_id) continue
-      const arr = map.get(String(row.owner_id)) || []
-      arr.push(row)
-      map.set(String(row.owner_id), arr)
+    for (const row of certStatusQuery.data || []) {
+      map.set(String(row.contractor_id), row.certificates || [])
     }
     return map
-  }, [docsQuery.data])
+  }, [certStatusQuery.data])
 
-  const invoicesByContractor = useMemo(() => {
-    const map = new Map()
-    for (const row of invoicesQuery.data || []) {
-      if (!row.sender_reference_id) continue
-      const arr = map.get(String(row.sender_reference_id)) || []
-      arr.push(row)
-      map.set(String(row.sender_reference_id), arr)
-    }
-    return map
-  }, [invoicesQuery.data])
+  const gapModalCertificates = gapModalContractor
+    ? certStatusByContractor.get(String(gapModalContractor.id)) || []
+    : []
 
   const updateFilter = (key, value) => {
     setFilters((prev) => ({ ...prev, [key]: value }))
@@ -213,7 +692,7 @@ export function SubunternehmerPage() {
           Liste
         </h1>
         <p className="mt-2 text-sm text-text-muted">
-          Aufklappbare Uebersicht mit den wichtigsten Stammdaten.
+          Aufklappbare Uebersicht mit Stammdaten und Scheinen (Rechnungen siehe Rechnungsliste).
         </p>
       </header>
 
@@ -245,7 +724,7 @@ export function SubunternehmerPage() {
 
           <section className="askb-card p-0">
             <div className="overflow-x-auto">
-              <table className="min-w-[1080px] w-full border-collapse text-sm">
+              <table className="min-w-[1380px] w-full border-collapse text-sm">
                 <thead className="bg-bg-elev/60 text-text-muted">
                   <tr className="border-b border-border-glow text-[10px] uppercase tracking-[0.22em]">
                     <th className="px-3 py-2 text-left">Name</th>
@@ -254,6 +733,8 @@ export function SubunternehmerPage() {
                     <th className="px-3 py-2 text-left">E-Mail</th>
                     <th className="px-3 py-2 text-left">Start</th>
                     <th className="px-3 py-2 text-left">Vertragsnummern</th>
+                    <th className="px-3 py-2 text-left">Dokumente</th>
+                    <th className="px-3 py-2 text-left">Ablauf</th>
                     <th className="px-3 py-2 text-left">Status</th>
                   </tr>
                   <tr className="border-b border-border-glow bg-bg-base/40">
@@ -291,6 +772,8 @@ export function SubunternehmerPage() {
                     </th>
                     <th className="px-2 py-2" />
                     <th className="px-2 py-2" />
+                    <th className="px-2 py-2" />
+                    <th className="px-2 py-2" />
                     <th className="px-2 py-2">
                       <select
                         className="askb-input py-1.5 text-xs"
@@ -308,17 +791,23 @@ export function SubunternehmerPage() {
                 <tbody>
                   {filteredRows.map((item) => {
                     const isOpen = !!openRows[item.id]
+                    const certificates = certStatusByContractor.get(String(item.id)) || []
+                    const completenessAmpel = computeCompletenessAmpel(certificates)
+                    const expiryAmpel = computeExpiryAmpel(certificates)
                     return (
                       <FragmentRows
                         key={item.id}
                         contractor={item}
                         isOpen={isOpen}
+                        certificates={certificates}
+                        completenessAmpel={completenessAmpel}
+                        expiryAmpel={expiryAmpel}
+                        onOpenGapModal={() => setGapModalContractor(item)}
+                        onNotice={setNotice}
                         onToggle={() => toggleRow(item.id)}
                         onToggleActive={(active) => toggleActiveMutation.mutate({ row: item, active })}
                         activeSaving={toggleActiveMutation.isPending}
                         onSaveField={saveField}
-                        contractorDocs={documentsByContractor.get(String(item.id)) || []}
-                        contractorInvoices={invoicesByContractor.get(String(item.id)) || []}
                         docTypeMap={docTypeMap}
                       />
                     )
@@ -333,6 +822,14 @@ export function SubunternehmerPage() {
               <p className="text-sm text-text-muted">Keine Subunternehmer fuer den Filter gefunden.</p>
             </Card>
           )}
+
+          {gapModalContractor && (
+            <CertificateGapModal
+              contractor={gapModalContractor}
+              certificates={gapModalCertificates}
+              onClose={() => setGapModalContractor(null)}
+            />
+          )}
         </>
       )}
     </div>
@@ -343,62 +840,44 @@ export function SubunternehmerPage() {
 function FragmentRows({
   contractor,
   isOpen,
+  certificates,
+  completenessAmpel,
+  expiryAmpel,
+  onOpenGapModal,
+  onNotice,
   onToggle,
   onToggleActive,
   activeSaving,
   onSaveField,
-  contractorDocs,
-  contractorInvoices,
   docTypeMap,
 }) {
+  const docsQuery = useQuery({
+    queryKey: ['contractor-docs', contractor.id],
+    queryFn: () => documentsApi.list({
+      contractor_id: contractor.id,
+      limit: 500,
+      storage_data_table: 'documents',
+    }),
+    enabled: isOpen,
+  })
+  const contractorDocs = docsQuery.data || []
+  const missingDocs = useMemo(() => missingRequiredDocuments(certificates), [certificates])
   const [fieldState, setFieldState] = useState({})
   const [selectedDocId, setSelectedDocId] = useState(null)
-  const [selectedInvoiceId, setSelectedInvoiceId] = useState(null)
 
-  const invoiceDocIds = useMemo(() => new Set(contractorInvoices.map((row) => row.document_id)), [contractorInvoices])
-  const generalDocs = useMemo(
-    () => contractorDocs.filter((doc) => !invoiceDocIds.has(doc.id) && !INVOICE_DOCUMENT_TYPES.has(docTypeMap.get(String(doc.document_type_id))?.code)),
-    [contractorDocs, docTypeMap, invoiceDocIds],
+  const scheineDocs = useMemo(
+    () => contractorDocs.filter((doc) => !INVOICE_DOCUMENT_TYPES.has(docTypeMap.get(String(doc.document_type_id))?.code)),
+    [contractorDocs, docTypeMap],
   )
 
-  const preferredDocId = generalDocs[0]?.id || null
-  const preferredInvoiceId = contractorInvoices[0]?.id || null
-  const knownDocIds = useMemo(() => {
-    const out = new Set()
-    for (const row of contractorInvoices) out.add(row.document_id)
-    for (const row of generalDocs) out.add(row.id)
-    return out
-  }, [contractorInvoices, generalDocs])
-  const effectiveSelectedDocId = selectedDocId && knownDocIds.has(selectedDocId) ? selectedDocId : preferredDocId
-  const knownInvoiceIds = useMemo(() => new Set(contractorInvoices.map((row) => row.id)), [contractorInvoices])
-  const effectiveSelectedInvoiceId = selectedInvoiceId && knownInvoiceIds.has(selectedInvoiceId) ? selectedInvoiceId : preferredInvoiceId
-  const selectedKind = effectiveSelectedInvoiceId ? 'invoice' : (effectiveSelectedDocId ? 'document' : null)
-  const docBlobQuery = useQuery({
-    queryKey: ['sub-contractor-doc-blob', selectedKind, effectiveSelectedDocId, effectiveSelectedInvoiceId],
-    queryFn: () => {
-      if (selectedKind === 'invoice' && effectiveSelectedInvoiceId) {
-        return documentsApi.invoiceFileBlob(effectiveSelectedInvoiceId)
-      }
-      return documentsApi.fileBlob(effectiveSelectedDocId)
-    },
-    enabled: Boolean(selectedKind && (effectiveSelectedInvoiceId || effectiveSelectedDocId)),
-  })
-  const viewerBlobUrl = useMemo(() => {
-    if (!docBlobQuery.data?.blob) return ''
-    return URL.createObjectURL(docBlobQuery.data.blob)
-  }, [docBlobQuery.data])
-  useEffect(() => {
-    return () => {
-      if (viewerBlobUrl) URL.revokeObjectURL(viewerBlobUrl)
-    }
-  }, [viewerBlobUrl])
+  const effectiveSelectedDocId = selectedDocId && scheineDocs.some((row) => row.id === selectedDocId)
+    ? selectedDocId
+    : (scheineDocs[0]?.id || null)
 
   const currentDocName = useMemo(() => {
-    const invoice = contractorInvoices.find((row) => row.id === effectiveSelectedInvoiceId)
-    if (invoice) return getInvoiceFilename(invoice)
-    const doc = generalDocs.find((row) => row.id === effectiveSelectedDocId)
+    const doc = scheineDocs.find((row) => row.id === effectiveSelectedDocId)
     return preferredDocumentName(doc)
-  }, [contractorInvoices, generalDocs, effectiveSelectedDocId, effectiveSelectedInvoiceId])
+  }, [scheineDocs, effectiveSelectedDocId])
 
   const setFieldMode = (key, patch) => {
     setFieldState((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), ...patch } }))
@@ -438,12 +917,12 @@ function FragmentRows({
     const isEditing = state.mode === 'edit' || state.mode === 'error'
     const isSaving = state.mode === 'saving'
     return (
-      <div key={field.key} className="rounded border border-border-glow/40 bg-bg-base/20 p-2">
-        <p className="text-[10px] uppercase tracking-[0.12em] text-text-muted">{field.label}</p>
+      <div key={field.key} className="rounded border border-border-glow/30 bg-bg-base/15 px-1.5 py-1">
+        <p className="text-[9px] uppercase tracking-[0.1em] text-text-muted">{field.label}</p>
         {isEditing ? (
           <>
             <input
-              className="askb-input mt-1 h-9"
+              className="askb-input mt-0.5 h-7 w-full py-1 text-xs"
               autoFocus
               value={state.draft ?? ''}
               disabled={isSaving}
@@ -461,12 +940,23 @@ function FragmentRows({
                 }
               }}
             />
-            {state.error && <p className="mt-1 text-[11px] text-danger">{state.error}</p>}
+            {state.error && <p className="mt-0.5 text-[10px] text-danger">{state.error}</p>}
           </>
+        ) : field.key === 'contractor_email' || field.key === 'contractor_email_alt_1' || field.key === 'contractor_email_alt_2' ? (
+          <button
+            type="button"
+            className="mt-0.5 w-full text-left text-xs text-text-primary hover:text-accent-soft"
+            onClick={(event) => {
+              event.stopPropagation()
+              enterEdit(field.key)
+            }}
+          >
+            <EmailLink email={contractor[field.key]} className="text-xs" />
+          </button>
         ) : (
           <button
             type="button"
-            className="mt-1 w-full text-left text-sm text-text-primary hover:text-accent-soft"
+            className="mt-0.5 w-full text-left text-xs text-text-primary hover:text-accent-soft"
             onClick={(event) => {
               event.stopPropagation()
               enterEdit(field.key)
@@ -475,9 +965,11 @@ function FragmentRows({
             {displayValue}
           </button>
         )}
-        <p className="mt-1 text-[10px] uppercase tracking-[0.12em] text-text-faint">
-          {isSaving ? 'saving' : state.mode === 'saved' ? 'saved' : state.mode === 'error' ? 'error' : 'view'}
-        </p>
+        {(isSaving || state.mode === 'saved' || state.mode === 'error') && (
+          <p className="mt-0.5 text-[9px] uppercase tracking-[0.1em] text-text-faint">
+            {isSaving ? 'saving' : state.mode === 'saved' ? 'saved' : 'error'}
+          </p>
+        )}
       </div>
     )
   }
@@ -492,20 +984,24 @@ function FragmentRows({
         <td className="px-3 py-2 text-text-primary">{contractor.contractor_first_name || '—'}</td>
         <td className="px-3 py-2 text-text-primary">{contractor.contractor_phone || '—'}</td>
         <td className="px-3 py-2">
-          {contractor.contractor_email ? (
-            <a
-              className="askb-link"
-              href={`mailto:${contractor.contractor_email}`}
-              onClick={(e) => e.stopPropagation()}
-            >
-              {contractor.contractor_email}
-            </a>
-          ) : (
-            <span className="text-text-primary">—</span>
-          )}
+          <EmailLink email={contractor.contractor_email} stopPropagation />
         </td>
         <td className="px-3 py-2 text-text-primary">{formatDate(contractor.contractor_sstart)}</td>
         <td className="px-3 py-2 text-text-primary">{contractsText(contractor)}</td>
+        <td className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
+          <AmpelCell
+            level={completenessAmpel.level}
+            label={completenessAmpel.label}
+            onClick={onOpenGapModal}
+          />
+        </td>
+        <td className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
+          <AmpelCell
+            level={expiryAmpel.level}
+            label={expiryAmpel.label}
+            onClick={onOpenGapModal}
+          />
+        </td>
         <td className="px-3 py-2">
           <label
             className="inline-flex items-center gap-2 text-xs text-text-primary"
@@ -525,37 +1021,33 @@ function FragmentRows({
 
       {isOpen && (
         <tr className="border-b border-border-glow/50 bg-bg-elev/30">
-          <td colSpan={7} className="px-3 py-3">
+          <td colSpan={9} className="px-3 py-3">
             <div className="grid gap-4 xl:grid-cols-[52%_48%]">
-              <div className="rounded border border-border-glow bg-bg-base/30 p-3">
-                <p className="text-[10px] uppercase tracking-[0.2em] text-text-faint">Dokumente</p>
-                <div className="mt-2 space-y-2">
+              <div className="rounded border border-border-glow bg-bg-base/30 p-2.5">
+                <p className="text-[9px] uppercase tracking-[0.16em] text-text-faint">Scheine & Nachweise</p>
+                {docsQuery.isLoading && (
+                  <p className="mt-1.5 text-xs text-text-muted">Dokumente werden geladen…</p>
+                )}
+                {docsQuery.isError && (
+                  <p className="mt-1.5 text-xs text-danger">
+                    {readableError(docsQuery.error)}
+                  </p>
+                )}
+                <div className="mt-1.5 space-y-2">
                   <div>
-                    <p className="text-[10px] uppercase tracking-[0.12em] text-text-muted">
-                      Rechnungen ({contractorInvoices.length})
+                    <p className="text-[9px] uppercase tracking-[0.1em] text-text-muted">
+                      Fehlende Dokumente ({missingDocs.length})
                     </p>
-                    {!contractorInvoices.length ? (
-                      <p className="mt-1 text-xs text-text-muted">Keine Rechnungen vorhanden.</p>
+                    {!missingDocs.length ? (
+                      <p className="mt-1 text-xs text-text-muted">Keine fehlenden Pflichtdokumente.</p>
                     ) : (
-                      <div className="mt-1 max-h-36 overflow-auto rounded border border-border-glow/30">
+                      <div className="mt-1 max-h-28 overflow-auto rounded border border-danger/30 bg-danger/5">
                         <table className="w-full text-xs">
                           <tbody>
-                            {contractorInvoices.map((row) => (
-                              <tr key={row.id} className="border-t border-border-glow/20">
-                                <td className="px-2 py-1 text-text-primary">{getInvoiceFilename(row)}</td>
-                                <td className="px-2 py-1 text-text-muted">{row.invoice_date || '—'}</td>
-                                <td className="px-2 py-1">
-                                  <button
-                                    type="button"
-                                    className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
-                                    onClick={(event) => {
-                                      event.stopPropagation()
-                                      setSelectedInvoiceId(row.id)
-                                      setSelectedDocId(null)
-                                    }}
-                                  >
-                                    Viewer
-                                  </button>
+                            {missingDocs.map((cert) => (
+                              <tr key={cert.document_type_code} className="border-t border-danger/20 first:border-t-0">
+                                <td className="px-2 py-1 text-text-primary">
+                                  {cert.document_type_label || cert.document_type_code}
                                 </td>
                               </tr>
                             ))}
@@ -566,15 +1058,15 @@ function FragmentRows({
                   </div>
                   <div>
                     <p className="text-[10px] uppercase tracking-[0.12em] text-text-muted">
-                      Allgemeine Dokumente ({generalDocs.length})
+                      Scheine ({scheineDocs.length})
                     </p>
-                    {!generalDocs.length ? (
-                      <p className="mt-1 text-xs text-text-muted">Keine allgemeinen Dokumente vorhanden.</p>
+                    {!scheineDocs.length ? (
+                      <p className="mt-1 text-xs text-text-muted">Keine Scheine vorhanden.</p>
                     ) : (
                       <div className="mt-1 max-h-36 overflow-auto rounded border border-border-glow/30">
                         <table className="w-full text-xs">
                           <tbody>
-                            {generalDocs.map((doc) => {
+                            {scheineDocs.map((doc) => {
                               const status = docStatus(doc.valid_until)
                               const type = docTypeMap.get(String(doc.document_type_id))
                               return (
@@ -595,7 +1087,6 @@ function FragmentRows({
                                       onClick={(event) => {
                                         event.stopPropagation()
                                         setSelectedDocId(doc.id)
-                                        setSelectedInvoiceId(null)
                                       }}
                                     >
                                       Viewer
@@ -611,40 +1102,26 @@ function FragmentRows({
                   </div>
                 </div>
                 <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-2">
-                  {!selectedKind ? (
-                    <p className="text-xs text-text-muted">Kein Dokument ausgewählt.</p>
+                  {!effectiveSelectedDocId ? (
+                    <p className="text-xs text-text-muted">Kein Schein ausgewählt.</p>
                   ) : (
                     <>
                       <p className="mb-2 text-xs text-text-muted">{currentDocName}</p>
-                      {docBlobQuery.isLoading && (
-                        <p className="mb-2 text-xs text-text-muted">Datei wird geladen…</p>
-                      )}
-                      {docBlobQuery.isError && (
-                        <p className="mb-2 text-xs text-danger">
-                          Viewer-Fehler: {readableError(docBlobQuery.error)}
-                        </p>
-                      )}
-                      {viewerBlobUrl ? (
-                        <iframe
-                          title={`contractor-inline-viewer-${contractor.id}`}
-                          src={viewerBlobUrl}
-                          className="h-[460px] w-full bg-white"
-                        />
-                      ) : (
-                        <p className="text-xs text-text-muted">Keine Viewer-Vorschau verfügbar.</p>
-                      )}
+                      <InlineDocumentViewer documentId={effectiveSelectedDocId} />
                     </>
                   )}
                 </div>
               </div>
 
-              <div className="rounded border border-border-glow bg-bg-base/30 p-3">
-                <p className="mb-2 text-[10px] uppercase tracking-[0.2em] text-text-faint">
-                  Werte (Inline editierbar)
+              <div className="rounded border border-border-glow bg-bg-base/30 p-2.5">
+                <p className="mb-1.5 text-[9px] uppercase tracking-[0.16em] text-text-faint">
+                  Stammdaten (Klick zum Bearbeiten)
                 </p>
-                <div className="grid gap-2 md:grid-cols-2">
+                <div className="grid gap-1 md:grid-cols-3">
                   {CONTRACTOR_EDIT_FIELDS.map((field) => renderEditableField(field))}
                 </div>
+                <ContractorContactsPanel contractorId={contractor.id} onNotice={onNotice} />
+                <ContractorPortraitBlock contractor={contractor} onNotice={onNotice} />
               </div>
             </div>
           </td>

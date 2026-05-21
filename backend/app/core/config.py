@@ -27,6 +27,8 @@ class Settings(BaseSettings):
 
     access_token_ttl_minutes: int = Field(default=30)
     refresh_token_ttl_days: int = Field(default=14)
+    refresh_token_ttl_minutes: int = Field(default=60)
+    session_absolute_ttl_minutes: int = Field(default=60)
     email_otp_ttl_minutes: int = Field(default=10)
 
     postgres_host: str = "127.0.0.1"
@@ -51,7 +53,7 @@ class Settings(BaseSettings):
     ms_graph_root_path: str = "/"
     ms_graph_mailbox_user: str = "kai@askb.eu"
     ms_graph_mail_folder_scope_mode: str = "allowlist"
-    ms_graph_mail_folder_allowlist: str = "Posteingang,polnische mitarbeiter,Rene Eisner"
+    ms_graph_mail_folder_allowlist: str = "Posteingang,polnische mitarbeiter,Rene Eisner,Gesendete Elemente,Sent Items"
 
     openai_api_key: str | None = None
     openai_model: str = "gpt-4o-mini"
@@ -62,6 +64,18 @@ class Settings(BaseSettings):
     sharepoint_invoice_archive_url: str = (
         "https://anlagenservicekaibischoff.sharepoint.com/:f:/s/"
         "AnlagenserviceKaiBischoff2/IgCtnXEI7oEIS7v5d-IGCzlSAXI6Z9JYEwvHGw4InWM0am8?e=Uq2pPR"
+    )
+    sharepoint_order_customer_url: str = (
+        "https://anlagenservicekaibischoff.sharepoint.com/:f:/s/"
+        "AnlagenserviceKaiBischoff2/IgB-TzRYehKlSLWo8Rx40TIHAXKx3_62Rd3tVswIoOheg8E?e=pW8y8N"
+    )
+    sharepoint_order_subcontractor_url: str = (
+        "https://anlagenservicekaibischoff.sharepoint.com/:f:/s/"
+        "AnlagenserviceKaiBischoff2/IgA0PMUhk6f9SK7gVBuqMILAAZa_QqC4uAuPGx43M3-urD0?e=qsBV0A"
+    )
+    sharepoint_bank_statement_url: str = (
+        "https://anlagenservicekaibischoff.sharepoint.com/:f:/s/"
+        "AnlagenserviceKaiBischoff2/IgCdsDnLtKI5T7SMb2GuWz39AVer8r59MRDZ79RltO-DLSQ?e=yMnMhR"
     )
     buchhaltungsbutler_api_base: str = "https://app.buchhaltungsbutler.de/api/v1"
     buchhaltungsbutler_api_client: str | None = None

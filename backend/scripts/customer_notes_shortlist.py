@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import re
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 
 from sqlalchemy import select
@@ -14,15 +13,11 @@ if str(ROOT) not in sys.path:
 
 from app.core.db import SessionLocal  # noqa: E402
 from app.models.customer import Customer  # noqa: E402
+from app.services.customer_notes_format import append_customer_notes_html  # noqa: E402
 
 
 def normalize_name(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.strip().lower()).strip("_")
-
-
-def append_note(existing: str | None, addition: str) -> str:
-    existing_clean = (existing or "").strip()
-    return f"{existing_clean}\n\n{addition}".strip()
 
 
 def main() -> None:
@@ -48,17 +43,15 @@ def main() -> None:
             db.add(row)
             db.flush()
 
-        ts = datetime.now(UTC).isoformat()
-        shortlist = (
-            f"[{ts}] source=web_research_shortlist\n"
-            "- Website: https://www.exentec.net/\n"
-            "- Parent/Group context: Exyte Technology & Services brand (launched 2020)\n"
-            "- HQ address hint: Rosine Starz Str. 2-4, 71272 Renningen, Germany\n"
-            "- Positioning: mission-critical cleanroom and high-tech process technology\n"
-            "- Industries: semiconductor, PV/battery, life sciences\n"
-            "- Production footprint (public claims): Germany + Czech Republic sites"
+        shortlist_html = (
+            '<p><strong>Website:</strong> <a href="https://www.exentec.net/">https://www.exentec.net/</a></p>'
+            "<p><strong>Parent/Group context:</strong> Exyte Technology &amp; Services brand (launched 2020)</p>"
+            "<p><strong>HQ address hint:</strong> Rosine Starz Str. 2-4, 71272 Renningen, Germany</p>"
+            "<p><strong>Positioning:</strong> mission-critical cleanroom and high-tech process technology</p>"
+            "<p><strong>Industries:</strong> semiconductor, PV/battery, life sciences</p>"
+            "<p><strong>Production footprint (public claims):</strong> Germany + Czech Republic sites</p>"
         )
-        row.notes = append_note(row.notes, shortlist)
+        row.notes = append_customer_notes_html(row.notes, shortlist_html)
         db.commit()
         print(f"Customer shortlist updated: {row.id} ({row.company_name})")
     finally:
@@ -67,4 +60,3 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
-

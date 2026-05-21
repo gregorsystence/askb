@@ -16,6 +16,7 @@ class MandantBase(BaseModel):
     country: str = Field(default="Deutschland", max_length=128)
     status: str = Field(default="active", max_length=32)
     notes: str | None = Field(default=None, max_length=20000)
+    email_domain: str | None = Field(default=None, max_length=255)
 
 
 class MandantCreate(MandantBase):
@@ -31,6 +32,7 @@ class MandantUpdate(BaseModel):
     country: str | None = Field(default=None, max_length=128)
     status: str | None = Field(default=None, max_length=32)
     notes: str | None = Field(default=None, max_length=20000)
+    email_domain: str | None = Field(default=None, max_length=255)
 
 
 class MandantRead(MandantBase):
@@ -72,6 +74,39 @@ class MandantContactRead(MandantContactBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    created_at: datetime
+    updated_at: datetime
+
+
+class MandantBankBase(BaseModel):
+    mandant_id: UUID
+    bankname: str = Field(min_length=1, max_length=255)
+    blz: str | None = Field(default=None, max_length=32)
+    iban: str | None = Field(default=None, max_length=64)
+    kontonummer: str | None = Field(default=None, max_length=64)
+    adresse: str | None = Field(default=None, max_length=10000)
+    bank_aktiv: bool = True
+
+
+class MandantBankCreate(MandantBankBase):
+    pass
+
+
+class MandantBankUpdate(BaseModel):
+    mandant_id: UUID | None = None
+    bankname: str | None = Field(default=None, min_length=1, max_length=255)
+    blz: str | None = Field(default=None, max_length=32)
+    iban: str | None = Field(default=None, max_length=64)
+    kontonummer: str | None = Field(default=None, max_length=64)
+    adresse: str | None = Field(default=None, max_length=10000)
+    bank_aktiv: bool | None = None
+
+
+class MandantBankRead(MandantBankBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    mandant_firma: str | None = None
     created_at: datetime
     updated_at: datetime
 

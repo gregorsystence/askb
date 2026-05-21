@@ -1,3 +1,5 @@
+import { EmailLink } from '../../components/EmailLink'
+
 export function SupplierContactsTable({ contacts, onRowClick, selectedContactId = null }) {
   if (!contacts.length) {
     return <p className="mt-2 text-xs text-text-muted">Keine Ansprechpartner hinterlegt.</p>
@@ -24,7 +26,7 @@ export function SupplierContactsTable({ contacts, onRowClick, selectedContactId 
               <td className="px-1 py-2 align-top">{contact.first_name || '—'}</td>
               <td className="px-1 py-2 align-top">{contact.last_name || '—'}</td>
               <td className="px-1 py-2 align-top">{contact.phone || '—'}</td>
-              <td className="px-1 py-2 align-top break-all">{contact.email || '—'}</td>
+              <td className="px-1 py-2 align-top break-all"><EmailLink email={contact.email} stopPropagation /></td>
             </tr>
           ))}
         </tbody>

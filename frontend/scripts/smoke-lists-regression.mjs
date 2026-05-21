@@ -31,8 +31,10 @@ requireContains(nav, "to: '/dokumente/klassifizierung'", 'navigation is missing 
 requireNotContains(subPage, 'PlaceholderPage', 'SubunternehmerPage regressed to PlaceholderPage')
 requireContains(subPage, 'contractorsApi.list', 'SubunternehmerPage no longer loads contractors list')
 requireContains(subPage, 'documentsApi.list', 'SubunternehmerPage no longer loads contractor documents')
-requireContains(subPage, '.fileBlob(', 'Subunternehmer viewer no longer uses bearer-auth blob loading')
-requireNotContains(subPage, 'documentsApi.fileUrl(', 'SubunternehmerPage should not use token query iframe URL')
+requireContains(subPage, 'documentsApi.fileUrl(', 'Subunternehmer viewer must use path-based document file URL')
+requireContains(subPage, 'documentsApi.invoiceFileUrl(', 'Subunternehmer viewer must use path-based invoice file URL')
+requireNotContains(subPage, 'invoiceFileBlob(', 'Subunternehmer viewer must not load invoice files via blob API')
+requireNotContains(subPage, 'URL.createObjectURL', 'Subunternehmer viewer must not use blob object URLs')
 
 requireContains(overviewPage, 'documentsOverviewApi.list', 'Documents overview must load overview API')
 requireNotContains(overviewPage, 'emailStageApi', 'Documents overview must not depend on mail-stage API')

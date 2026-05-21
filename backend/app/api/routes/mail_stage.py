@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import mimetypes
 import threading
-import time
 from pathlib import Path
 from datetime import datetime, timezone
+from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -25,6 +26,7 @@ from app.models.documents_email import (
     DocumentsEmailRecipient,
 )
 from app.models.mail_stage import MailStageAttachment, MailStageItem, MailStageRun
+from app.models.mail_to_classify import MailToClassify
 from app.models.user import User
 from app.schemas.email_stage import (
     EmailStageAttachmentAnalyzeRequest,
@@ -93,6 +95,7 @@ from app.services.email_stage import (
     batch_commit_stage_items,
     build_stage_kpis,
     build_queue_stats,
+    build_queue_graph_reconciliation,
     build_reconciliation,
     get_cron_state,
     patch_cron_state,
@@ -141,11 +144,13 @@ from app.services.email_stage import (
     get_timesheet_domain_concept,
 )
 from app.services.graph_mail import GraphMailError
+from app.services.document_office_convert import is_office_document
 from app.services import document_invoices
 
 
 settings = get_settings()
 router = APIRouter(prefix="/mail-stage", tags=["mail-stage"])
+logger = logging.getLogger(__name__)
 
 INVOICE_PREFILL_FIELDS = [
     "sender_name",
@@ -242,6 +247,210 @@ def _derive_analysis_status(
     return "pending"
 
 
+def _apply_office_attachment_payload(payload: dict[str, Any], *, features: dict[str, Any], attachment: MailStageAttachment) -> None:
+    preview_raw = features.get("preview_pdf_path")
+    preview_exists = bool(preview_raw and Path(str(preview_raw)).exists())
+    payload["preview_pdf_available"] = preview_exists
+    payload["source_file_path"] = features.get("source_file_path") or attachment.storage_path
+    payload["source_original_filename"] = features.get("source_original_filename") or attachment.attachment_name
+    payload["source_mime_type"] = features.get("source_mime_type") or attachment.mime_type
+    if preview_exists and payload.get("source_original_filename"):
+        payload["office_source_note"] = (
+            f"Original: {payload['source_original_filename']} (Word-Dokument, referenziert)"
+        )
+    else:
+        payload["office_source_note"] = None
+
+
+def _minimal_stage_attachment_payload(
+    attachment: MailStageAttachment,
+    *,
+    enrich_error: str | None = None,
+) -> dict[str, Any]:
+    """File-first payload: attachments must always list even when preview/matching fails."""
+    payload = EmailStageAttachmentRead.model_validate(attachment).model_dump()
+    features = attachment.extracted_features or {}
+    flags = list(features.get("analysis_flags") or [])
+    if enrich_error:
+        flags.append(f"preview_enrich_failed:{enrich_error}")
+    local_file_exists = Path(str(attachment.storage_path or "")).exists()
+    payload["translation_text_de"] = features.get("translation_text_de")
+    payload["invoices_text_original"] = features.get("invoices_text_original")
+    payload["invoice_text_german"] = features.get("invoice_text_german") or features.get("translation_text_de")
+    payload["pipeline_state"] = features.get("pipeline_state") or {}
+    payload["analysis_flags"] = flags
+    payload["analysis_status"] = _derive_analysis_status(
+        ocr_status=attachment.ocr_status,
+        features=features,
+        flags=flags,
+    )
+    payload["is_broken"] = ("file_missing_broken" in flags) or (not local_file_exists)
+    payload["existing_document_file_available"] = local_file_exists and not payload["is_broken"]
+    payload["invoice_prefill"] = {}
+    payload["invoice_field_meta"] = {}
+    payload["invoice_fillable_fields"] = []
+    payload["invoice_fillable_count"] = 0
+    payload["invoice_fillable_total"] = 0
+    payload["document_prefill"] = {}
+    payload["document_fillable_fields"] = []
+    payload["document_fillable_count"] = 0
+    payload["document_fillable_total"] = 0
+    payload["required_missing"] = []
+    payload["validation_flags"] = list(flags)
+    payload["finalize_contract"] = {}
+    payload["finalize_contract_complete"] = False
+    payload["logical_complete_count"] = 0
+    payload["logical_complete_total"] = 0
+    _apply_office_attachment_payload(payload, features=features, attachment=attachment)
+    return payload
+
+
+def _build_stage_attachment_list_payload(
+    db: Session,
+    *,
+    item: MailStageItem,
+    attachment: MailStageAttachment,
+) -> dict[str, Any]:
+    r = attachment
+    payload = EmailStageAttachmentRead.model_validate(r).model_dump()
+    features = r.extracted_features or {}
+    flags = list(features.get("analysis_flags") or [])
+    payload["translation_text_de"] = features.get("translation_text_de")
+    payload["invoices_text_original"] = features.get("invoices_text_original")
+    payload["invoice_text_german"] = features.get("invoice_text_german") or features.get("translation_text_de")
+    payload["pipeline_state"] = features.get("pipeline_state") or {}
+    local_file_exists = Path(str(r.storage_path or "")).exists()
+    hash_file_path, hash_doc_id = _resolve_local_file_by_hash(db, file_hash=r.file_hash)
+    payload["is_broken"] = ("file_missing_broken" in flags) or (not local_file_exists)
+    payload["resolved_document_id"] = payload.get("existing_document_id") or hash_doc_id
+    payload["existing_document_file_available"] = False
+    payload["analysis_flags"] = flags
+    payload["analysis_status"] = _derive_analysis_status(
+        ocr_status=r.ocr_status,
+        features=features,
+        flags=flags,
+    )
+    payload["analysis_error"] = next(
+        (str(f).split(":", 1)[1] for f in flags if str(f).startswith("analyze_failed:")),
+        None,
+    )
+    payload["dedupe_scope"] = (features.get("dedupe_scope") if isinstance(features.get("dedupe_scope"), str) else None)
+    payload["hash_seen_before_count"] = int(features.get("hash_seen_before_count") or 0)
+    cached_invoice = dict(features.get("invoice_preview_cached") or {})
+    cached_document = dict(features.get("document_preview_cached") or {})
+    invoice_preview = cached_invoice
+    document_preview = cached_document
+    if r.ocr_status == "done" and not invoice_preview:
+        try:
+            invoice_preview = build_attachment_invoice_preview(item, r, allow_llm_fallback=False)
+        except Exception as exc:
+            logger.exception(
+                "attachment_invoice_preview_failed item_id=%s attachment_id=%s err=%s",
+                item.id,
+                r.id,
+                exc,
+            )
+            flags.append(f"preview_enrich_failed:{type(exc).__name__}")
+            invoice_preview = {"prefill": {}, "field_meta": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
+    if r.ocr_status == "done" and not document_preview:
+        try:
+            document_preview = build_attachment_document_preview(item, r)
+        except Exception as exc:
+            logger.exception(
+                "attachment_document_preview_failed item_id=%s attachment_id=%s err=%s",
+                item.id,
+                r.id,
+                exc,
+            )
+            flags.append(f"preview_enrich_failed:{type(exc).__name__}")
+            document_preview = {"prefill": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
+    payload["analysis_flags"] = flags
+    payload["invoice_prefill"] = invoice_preview.get("prefill")
+    payload["invoice_field_meta"] = invoice_preview.get("field_meta") or {}
+    payload["invoice_fillable_fields"] = invoice_preview.get("fillable_fields") or []
+    payload["invoice_fillable_count"] = int(invoice_preview.get("fillable_count") or 0)
+    payload["invoice_fillable_total"] = int(invoice_preview.get("fillable_total") or 0)
+    payload["language_detected"] = invoice_preview.get("language_detected") or features.get("language_detected")
+    payload["doc_type_confidence"] = (
+        float(invoice_preview.get("doc_type_confidence"))
+        if invoice_preview.get("doc_type_confidence") is not None
+        else (float(features.get("doc_type_confidence")) if features.get("doc_type_confidence") is not None else None)
+    )
+    payload["required_missing"] = list(invoice_preview.get("required_missing") or [])
+    payload["validation_flags"] = list(invoice_preview.get("validation_flags") or [])
+    finalize_contract = dict(invoice_preview.get("finalize_contract") or {})
+    payload["finalize_contract"] = finalize_contract
+    payload["finalize_contract_complete"] = bool(finalize_contract.get("finalize_contract_complete"))
+    payload["logical_complete_count"] = int(finalize_contract.get("logical_complete_count") or 0)
+    payload["logical_complete_total"] = int(finalize_contract.get("logical_complete_total") or 0)
+    payload["document_prefill"] = document_preview.get("prefill")
+    payload["document_fillable_fields"] = document_preview.get("fillable_fields") or []
+    payload["document_fillable_count"] = int(document_preview.get("fillable_count") or 0)
+    payload["document_fillable_total"] = int(document_preview.get("fillable_total") or 0)
+    existing_doc_id = str(payload.get("existing_document_id") or "").strip()
+    if existing_doc_id:
+        try:
+            doc_uuid = UUID(existing_doc_id)
+            doc = db.get(Document, doc_uuid)
+            if doc and doc.deleted_at is None and doc.file_path and Path(doc.file_path).exists():
+                payload["existing_document_file_available"] = True
+                payload["is_broken"] = False
+            inv = document_invoices.get_invoice_by_document_id(db, document_id=doc_uuid)
+            if inv is not None:
+                merged_prefill = dict(payload.get("invoice_prefill") or {})
+                invoice_row_payload = {
+                    "sender_name": inv.sender_name,
+                    "sender_firstname": inv.sender_firstname,
+                    "sender_company": inv.sender_company,
+                    "sender_street": inv.sender_street,
+                    "sender_hausnr": inv.sender_hausnr,
+                    "sender_plz": inv.sender_plz,
+                    "sender_city": inv.sender_city,
+                    "sender_country": inv.sender_country,
+                    "sender_email": inv.sender_email,
+                    "recipient_name": inv.recipient_name,
+                    "recipient_firstname": inv.recipient_firstname,
+                    "recipient_company": inv.recipient_company,
+                    "recipient_street": inv.recipient_street,
+                    "recipient_hausnr": inv.recipient_hausnr,
+                    "recipient_city": inv.recipient_city,
+                    "recipient_plz": inv.recipient_plz,
+                    "recipient_country": inv.recipient_country,
+                    "invoice_nr": inv.invoice_nr,
+                    "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
+                    "value_euro": float(inv.value_euro) if inv.value_euro is not None else None,
+                    "value_net_euro": float(inv.value_net_euro) if inv.value_net_euro is not None else None,
+                    "value_vat_euro": float(inv.value_vat_euro) if inv.value_vat_euro is not None else None,
+                    "value_vat_percent": float(inv.value_vat_percent) if inv.value_vat_percent is not None else None,
+                    "value_gross_euro": float(inv.value_gross_euro) if inv.value_gross_euro is not None else None,
+                    "tax_exchange": bool(inv.tax_exchange),
+                }
+                for key in INVOICE_PREFILL_FIELDS:
+                    if not _has_prefill_value(merged_prefill.get(key)) and _has_prefill_value(invoice_row_payload.get(key)):
+                        merged_prefill[key] = invoice_row_payload.get(key)
+                if not _has_prefill_value(merged_prefill.get("value_vat_percent")) and _has_prefill_value(invoice_row_payload.get("value_vat_percent")):
+                    merged_prefill["value_vat_percent"] = invoice_row_payload.get("value_vat_percent")
+                payload["invoice_prefill"] = merged_prefill
+                fillable_fields = [k for k in INVOICE_PREFILL_FIELDS if _has_prefill_value(merged_prefill.get(k))]
+                payload["invoice_fillable_fields"] = fillable_fields
+                payload["invoice_fillable_count"] = len(fillable_fields)
+        except Exception:
+            pass
+    if not payload["existing_document_file_available"] and hash_file_path is not None:
+        payload["existing_document_file_available"] = True
+        payload["is_broken"] = False
+        if not payload.get("existing_document_id") and hash_doc_id:
+            payload["existing_document_id"] = hash_doc_id
+    if local_file_exists and not payload["is_broken"]:
+        payload["existing_document_file_available"] = True
+    if not payload["required_missing"]:
+        payload["required_missing"] = list(document_preview.get("required_missing") or [])
+    if not payload["validation_flags"]:
+        payload["validation_flags"] = list(document_preview.get("validation_flags") or [])
+    _apply_office_attachment_payload(payload, features=features, attachment=r)
+    return payload
+
+
 def _run_stage_background(run_id: UUID, top: int) -> None:
     db = SessionLocal()
     try:
@@ -260,56 +469,15 @@ def _run_stage_background(run_id: UUID, top: int) -> None:
         db.close()
 
 
-def _enrich_stage_background(mailbox: str) -> None:
-    db = SessionLocal()
-    try:
-        idle_rounds = 0
-        stale_rounds = 0
-        last_remaining: int | None = None
-        started_monotonic = time.monotonic()
-        while True:
-            stats = process_pending_attachment_enrichment(db, mailbox=mailbox, limit=100)
-            remaining = int(stats.get("remaining") or 0)
-            processed_now = int(stats.get("processed") or 0)
-            failed_now = int(stats.get("failed") or 0)
-            running = bool(list_running_runs(db, mailbox=mailbox))
-            if remaining == 0 and not running:
-                idle_rounds += 1
-            else:
-                idle_rounds = 0
-            # Guard against endless background loops when no active run exists
-            # and pending rows are not making progress.
-            if not running and remaining > 0 and processed_now == 0 and failed_now == 0 and last_remaining == remaining:
-                stale_rounds += 1
-            else:
-                stale_rounds = 0
-            last_remaining = remaining
-            if idle_rounds >= 2:
-                break
-            # Keep enrichment independent from UI interactions; only stop stale loops
-            # after a generous timeout window to avoid early unfinished runs.
-            if stale_rounds >= 8 and (time.monotonic() - started_monotonic) > 120:
-                break
-            time.sleep(1.5)
-    finally:
-        db.close()
-
-
 def _spawn_stage_background_workers(*, run_id: UUID, top: int, mailbox: str) -> None:
+    del mailbox
     ingest_thread = threading.Thread(
         target=_run_stage_background,
         args=(run_id, int(top)),
         daemon=True,
         name=f"stage-ingest-{run_id}",
     )
-    enrich_thread = threading.Thread(
-        target=_enrich_stage_background,
-        args=(mailbox,),
-        daemon=True,
-        name=f"stage-enrich-{run_id}",
-    )
     ingest_thread.start()
-    enrich_thread.start()
 
 
 @router.post("/preflight", response_model=EmailStagePreflightResponse, summary="Check mailbox access")
@@ -824,119 +992,16 @@ def list_attachments(
     rows = list_stage_attachments(db, item_id=item_id)
     out: list[EmailStageAttachmentRead] = []
     for r in rows:
-        payload = EmailStageAttachmentRead.model_validate(r).model_dump()
-        features = r.extracted_features or {}
-        flags = list(features.get("analysis_flags") or [])
-        payload["translation_text_de"] = features.get("translation_text_de")
-        payload["invoices_text_original"] = features.get("invoices_text_original")
-        payload["invoice_text_german"] = features.get("invoice_text_german") or features.get("translation_text_de")
-        payload["pipeline_state"] = features.get("pipeline_state") or {}
-        local_file_exists = Path(r.storage_path).exists()
-        hash_file_path, hash_doc_id = _resolve_local_file_by_hash(db, file_hash=r.file_hash)
-        payload["is_broken"] = ("file_missing_broken" in flags) or (not local_file_exists)
-        payload["resolved_document_id"] = payload.get("existing_document_id") or hash_doc_id
-        payload["existing_document_file_available"] = False
-        payload["analysis_flags"] = flags
-        payload["analysis_status"] = _derive_analysis_status(
-            ocr_status=r.ocr_status,
-            features=features,
-            flags=flags,
-        )
-        payload["analysis_error"] = next(
-            (str(f).split(":", 1)[1] for f in flags if str(f).startswith("analyze_failed:")),
-            None,
-        )
-        payload["dedupe_scope"] = (features.get("dedupe_scope") if isinstance(features.get("dedupe_scope"), str) else None)
-        payload["hash_seen_before_count"] = int(features.get("hash_seen_before_count") or 0)
-        cached_invoice = dict(features.get("invoice_preview_cached") or {})
-        cached_document = dict(features.get("document_preview_cached") or {})
-        invoice_preview = cached_invoice
-        document_preview = cached_document
-        # Avoid expensive full preview recomputation for pending rows on every polling cycle.
-        if r.ocr_status == "done" and not invoice_preview:
-            invoice_preview = build_attachment_invoice_preview(item, r, allow_llm_fallback=False)
-        if r.ocr_status == "done" and not document_preview:
-            document_preview = build_attachment_document_preview(item, r)
-        payload["invoice_prefill"] = invoice_preview.get("prefill")
-        payload["invoice_field_meta"] = invoice_preview.get("field_meta") or {}
-        payload["invoice_fillable_fields"] = invoice_preview.get("fillable_fields") or []
-        payload["invoice_fillable_count"] = int(invoice_preview.get("fillable_count") or 0)
-        payload["invoice_fillable_total"] = int(invoice_preview.get("fillable_total") or 0)
-        payload["language_detected"] = invoice_preview.get("language_detected") or features.get("language_detected")
-        payload["doc_type_confidence"] = (
-            float(invoice_preview.get("doc_type_confidence"))
-            if invoice_preview.get("doc_type_confidence") is not None
-            else (float(features.get("doc_type_confidence")) if features.get("doc_type_confidence") is not None else None)
-        )
-        payload["required_missing"] = list(invoice_preview.get("required_missing") or [])
-        payload["validation_flags"] = list(invoice_preview.get("validation_flags") or [])
-        finalize_contract = dict(invoice_preview.get("finalize_contract") or {})
-        payload["finalize_contract"] = finalize_contract
-        payload["finalize_contract_complete"] = bool(finalize_contract.get("finalize_contract_complete"))
-        payload["logical_complete_count"] = int(finalize_contract.get("logical_complete_count") or 0)
-        payload["logical_complete_total"] = int(finalize_contract.get("logical_complete_total") or 0)
-        payload["document_prefill"] = document_preview.get("prefill")
-        payload["document_fillable_fields"] = document_preview.get("fillable_fields") or []
-        payload["document_fillable_count"] = int(document_preview.get("fillable_count") or 0)
-        payload["document_fillable_total"] = int(document_preview.get("fillable_total") or 0)
-        existing_doc_id = str(payload.get("existing_document_id") or "").strip()
-        if existing_doc_id:
-            try:
-                doc_uuid = UUID(existing_doc_id)
-                doc = db.get(Document, doc_uuid)
-                if doc and doc.deleted_at is None and doc.file_path and Path(doc.file_path).exists():
-                    payload["existing_document_file_available"] = True
-                    payload["is_broken"] = False
-                inv = document_invoices.get_invoice_by_document_id(db, document_id=doc_uuid)
-                if inv is not None:
-                    merged_prefill = dict(payload.get("invoice_prefill") or {})
-                    invoice_row_payload = {
-                        "sender_name": inv.sender_name,
-                        "sender_firstname": inv.sender_firstname,
-                        "sender_company": inv.sender_company,
-                        "sender_street": inv.sender_street,
-                        "sender_hausnr": inv.sender_hausnr,
-                        "sender_plz": inv.sender_plz,
-                        "sender_city": inv.sender_city,
-                        "sender_country": inv.sender_country,
-                        "sender_email": inv.sender_email,
-                        "recipient_name": inv.recipient_name,
-                        "recipient_firstname": inv.recipient_firstname,
-                        "recipient_company": inv.recipient_company,
-                        "recipient_street": inv.recipient_street,
-                        "recipient_hausnr": inv.recipient_hausnr,
-                        "recipient_city": inv.recipient_city,
-                        "recipient_plz": inv.recipient_plz,
-                        "recipient_country": inv.recipient_country,
-                        "invoice_nr": inv.invoice_nr,
-                        "invoice_date": inv.invoice_date.isoformat() if inv.invoice_date else None,
-                        "value_euro": float(inv.value_euro) if inv.value_euro is not None else None,
-                        "value_net_euro": float(inv.value_net_euro) if inv.value_net_euro is not None else None,
-                        "value_vat_euro": float(inv.value_vat_euro) if inv.value_vat_euro is not None else None,
-                        "value_vat_percent": float(inv.value_vat_percent) if inv.value_vat_percent is not None else None,
-                        "value_gross_euro": float(inv.value_gross_euro) if inv.value_gross_euro is not None else None,
-                        "tax_exchange": bool(inv.tax_exchange),
-                    }
-                    for key in INVOICE_PREFILL_FIELDS:
-                        if not _has_prefill_value(merged_prefill.get(key)) and _has_prefill_value(invoice_row_payload.get(key)):
-                            merged_prefill[key] = invoice_row_payload.get(key)
-                    if not _has_prefill_value(merged_prefill.get("value_vat_percent")) and _has_prefill_value(invoice_row_payload.get("value_vat_percent")):
-                        merged_prefill["value_vat_percent"] = invoice_row_payload.get("value_vat_percent")
-                    payload["invoice_prefill"] = merged_prefill
-                    fillable_fields = [k for k in INVOICE_PREFILL_FIELDS if _has_prefill_value(merged_prefill.get(k))]
-                    payload["invoice_fillable_fields"] = fillable_fields
-                    payload["invoice_fillable_count"] = len(fillable_fields)
-            except Exception:
-                pass
-        if not payload["existing_document_file_available"] and hash_file_path is not None:
-            payload["existing_document_file_available"] = True
-            payload["is_broken"] = False
-            if not payload.get("existing_document_id") and hash_doc_id:
-                payload["existing_document_id"] = hash_doc_id
-        if not payload["required_missing"]:
-            payload["required_missing"] = list(document_preview.get("required_missing") or [])
-        if not payload["validation_flags"]:
-            payload["validation_flags"] = list(document_preview.get("validation_flags") or [])
+        try:
+            payload = _build_stage_attachment_list_payload(db, item=item, attachment=r)
+        except Exception as exc:
+            logger.exception(
+                "stage_attachment_list_enrich_failed item_id=%s attachment_id=%s err=%s",
+                item_id,
+                r.id,
+                exc,
+            )
+            payload = _minimal_stage_attachment_payload(r, enrich_error=type(exc).__name__)
         out.append(EmailStageAttachmentRead(**payload))
     return out
 
@@ -1105,13 +1170,22 @@ def manual_merge_invoices(
     return EmailStageManualMergeResponse(ok=True, **out)
 
 
-@router.post("/attachments/enrich", summary="Run pending OCR/feature enrichment")
+@router.post("/attachments/enrich", summary="Run pending OCR/feature enrichment for active run")
 def run_attachment_enrichment(
+    run_id: UUID,
     limit: int = 500,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> dict:
-    return process_pending_attachment_enrichment(db, mailbox=_default_mailbox(), limit=limit)
+    run = db.get(MailStageRun, run_id)
+    if not run or run.status not in {"running", "paused"}:
+        raise HTTPException(status_code=400, detail="run_not_active")
+    return process_pending_attachment_enrichment(
+        db,
+        mailbox=run.mailbox,
+        run_id=run_id,
+        limit=limit,
+    )
 
 
 @router.post("/attachments/{attachment_id}/analyze", response_model=EmailStageAttachmentAnalyzeResponse, summary="Analyze single attachment (OCR/translation/hints)")
@@ -1246,6 +1320,7 @@ def kpis(
 @router.get("/attachments/{attachment_id}/file", summary="Download/preview staged attachment")
 def attachment_file(
     attachment_id: UUID,
+    variant: str | None = Query(default=None, max_length=16),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> FileResponse:
@@ -1253,10 +1328,34 @@ def attachment_file(
     row = ensure_stage_attachment_file_available(db, attachment_id=attachment_id)
     if not row:
         raise HTTPException(status_code=404, detail="Attachment not found")
-    file_path = Path(row.storage_path)
+    features = dict(row.extracted_features or {})
+    variant_norm = str(variant or "").strip().lower()
+    preview_raw = features.get("preview_pdf_path")
+    preview_path = Path(str(preview_raw)) if preview_raw else None
+    use_preview = (
+        variant_norm in {"", "preview", "pdf"}
+        and preview_path is not None
+        and preview_path.exists()
+        and is_office_document(mime_type=row.mime_type, filename=row.attachment_name)
+    )
+    use_source = variant_norm in {"source", "original", "doc"}
+
+    if use_source:
+        file_path = Path(row.storage_path)
+        media_type = row.mime_type or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        filename = row.attachment_name
+    elif use_preview:
+        file_path = preview_path
+        media_type = "application/pdf"
+        filename = f"{Path(row.attachment_name or 'document').stem}.pdf"
+    else:
+        file_path = Path(row.storage_path)
+        media_type = row.mime_type or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
+        filename = row.attachment_name
+
     if not file_path.exists():
         hash_file_path, hash_doc_id = _resolve_local_file_by_hash(db, file_hash=row.file_hash)
-        if hash_file_path is not None and hash_file_path.exists():
+        if hash_file_path is not None and hash_file_path.exists() and not use_preview:
             file_path = hash_file_path
             row.storage_path = str(hash_file_path)
             if hash_doc_id:
@@ -1271,8 +1370,31 @@ def attachment_file(
                     "message": "Attachment file not available locally and could not be restored.",
                 },
             )
-    media_type = row.mime_type or mimetypes.guess_type(file_path.name)[0] or "application/octet-stream"
-    return FileResponse(path=file_path, media_type=media_type, filename=row.attachment_name)
+    return FileResponse(path=file_path, media_type=media_type, filename=filename)
+
+
+@router.get("/attachments/{attachment_id}/spreadsheet-preview", summary="Read-only spreadsheet preview for staged attachment")
+def attachment_spreadsheet_preview(
+    attachment_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    from app.services.spreadsheet_preview import build_spreadsheet_preview
+
+    ensure_mail_stage_attachments_schema(db)
+    row = ensure_stage_attachment_file_available(db, attachment_id=attachment_id)
+    if not row:
+        raise HTTPException(status_code=404, detail="Attachment not found")
+    file_path = Path(str(row.storage_path or ""))
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Attachment file not found")
+    name_low = (row.attachment_name or file_path.name).lower()
+    if not name_low.endswith((".xls", ".xlsx", ".xlsm")):
+        raise HTTPException(status_code=400, detail="Attachment is not a spreadsheet")
+    try:
+        return build_spreadsheet_preview(file_path)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.put("/attachments/{attachment_id}/invoice", summary="Upsert invoice metadata for staged attachment")
@@ -1299,6 +1421,47 @@ def queue_stats(
 ) -> EmailStageQueueStatsResponse:
     mailbox = _default_mailbox()
     return EmailStageQueueStatsResponse(**build_queue_stats(db, mailbox=mailbox))
+
+
+@router.get("/queue/reconciliation", summary="Queue vs committed mail reconciliation")
+def queue_reconciliation(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    mailbox = _default_mailbox()
+    return build_queue_graph_reconciliation(db, mailbox=mailbox)
+
+
+@router.post("/queue/reset-errors", summary="Reset error queue rows to pending")
+def queue_reset_errors(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    mailbox = _default_mailbox()
+    rows = db.execute(
+        select(MailToClassify).where(
+            MailToClassify.mailbox == mailbox,
+            MailToClassify.status == "error",
+        )
+    ).scalars().all()
+    count = 0
+    for row in rows:
+        row.status = "pending"
+        row.last_error = None
+        count += 1
+    db.commit()
+    return {"reset": count}
+
+
+@router.post("/orders/sharepoint-sync", summary="Run one batch SharePoint copy for orders")
+def orders_sharepoint_sync(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    from app.services.email_stage import process_pending_sharepoint_order_copies
+
+    copied = process_pending_sharepoint_order_copies(db, limit=10)
+    return {"copied": copied}
 
 
 @router.get("/reconciliation", response_model=EmailStageReconciliationResponse, summary="Compare Graph vs Stage counts")

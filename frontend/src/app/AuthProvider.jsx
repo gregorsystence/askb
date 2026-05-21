@@ -45,6 +45,7 @@ export function AuthProvider({ children }) {
     const data = await authApi.login(email, password)
     tokenStore.setTokens(data.access_token, data.refresh_token)
     tokenStore.setUser(data.user)
+    sessionStorage.setItem('askb.sessionStartedAt', String(Date.now()))
     setUser(data.user)
     return data.user
   }, [])
@@ -52,7 +53,25 @@ export function AuthProvider({ children }) {
   const logout = useCallback(async () => {
     await authApi.logout()
     tokenStore.clear()
+    sessionStorage.removeItem('askb.sessionStartedAt')
     setUser(null)
+  }, [])
+
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      const startedRaw = sessionStorage.getItem('askb.sessionStartedAt')
+      if (!startedRaw || !tokenStore.getAccess()) return
+      const started = Number(startedRaw)
+      if (!Number.isFinite(started)) return
+      const elapsedMs = Date.now() - started
+      if (elapsedMs >= 60 * 60 * 1000) {
+        tokenStore.clear()
+        sessionStorage.removeItem('askb.sessionStartedAt')
+        setUser(null)
+        window.location.href = '/login'
+      }
+    }, 60_000)
+    return () => window.clearInterval(interval)
   }, [])
 
   const value = useMemo(

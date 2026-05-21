@@ -7,10 +7,7 @@ import { HexagonBackground } from '../components/ui/HexagonBackground'
 import { Logo } from '../components/ui/Logo'
 import { NavIcon } from '../components/ui/NavIcon'
 import { BatchStatusProvider } from '../app/BatchStatusContext'
-import { emailStageApi } from '../lib/api'
 
-// Local-storage keys to clear on logout (no shared registry yet; kept here
-// to make the hard-reset explicit and reviewable).
 const STAGE_LOCALSTORAGE_KEYS = [
   'mailstage.lastRunId',
   'mailstage.batchStatusOpen',
@@ -52,6 +49,7 @@ export function AppShell() {
   const onLogout = async () => {
     setMenuOpen(false)
     try {
+      const { emailStageApi } = await import('../lib/api')
       await emailStageApi.cancelRunningRuns({ reason: 'logout' })
     } catch {
       // ignore; logout must proceed even if cleanup endpoint fails

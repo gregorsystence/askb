@@ -1,0 +1,3 @@
+# ASKB mailbox queue sync - daily 01:00 Europe/Berlin (MEZ/MESZ)
+CRON_TZ=Europe/Berlin
+0 1 * * * root cd /root/askb/backend && .venv/bin/python3 scripts/mailbox_read.py --apply >> /var/log/askb-mailbox-read.log 2>&1

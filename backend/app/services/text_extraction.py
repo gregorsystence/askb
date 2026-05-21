@@ -45,6 +45,9 @@ TYPE_HINTS: list[tuple[str, tuple[str, ...]]] = [
             "nip",
         ),
     ),
+    ("trade_registration", ("gewerbeanmeldung", "dzialalnosc gospodarcza", "trade registration")),
+    ("su_scheine", ("su-schein", "su schein", "subunternehmer schein")),
+    ("bank_statement", ("kontoauszug", "kontoauszuege", "bank statement")),
 ]
 
 ALLOWED_DOC_TYPE_CODES = (
@@ -55,6 +58,9 @@ ALLOWED_DOC_TYPE_CODES = (
     "lift_platform_license",
     "welder_pass",
     "tax_certificate",
+    "trade_registration",
+    "su_scheine",
+    "bank_statement",
     "other_proof",
     "other",
 )
@@ -541,7 +547,8 @@ def extract_metadata(
         "Extrahiere strukturiert aus Dokumenttext Felder als JSON mit Keys: "
         "document_type_code, issue_date, expiry_date, schein_number, contractor_hint, confidence, alternatives, flags. "
         "document_type_code nur aus "
-        "[a1,first_aid_certificate,insurance,tax_certificate,forklift_license,lift_platform_license,welder_pass,other_proof,other]. "
+        "[a1,first_aid_certificate,insurance,tax_certificate,forklift_license,lift_platform_license,welder_pass,"
+        "trade_registration,su_scheine,bank_statement,other_proof,other]. "
         "Datum im Format YYYY-MM-DD. confidence 0..1.\n"
         f"Dateiname: {filename}\n"
         f"Contractor-Hinweis: {contractor_hint or ''}\n"

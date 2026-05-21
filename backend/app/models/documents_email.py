@@ -106,6 +106,7 @@ class DocumentsEmailAttachment(Base, TimestampMixin, SoftDeleteMixin):
     size_bytes: Mapped[int | None] = mapped_column(Integer, nullable=True)
     file_hash: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
     document_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
+    storage_path: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     __table_args__ = (
         UniqueConstraint("email_id", "file_hash", name="uq_documents_email_attachment_hash_per_mail"),

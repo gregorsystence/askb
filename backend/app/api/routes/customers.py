@@ -5,7 +5,7 @@ import re
 import unicodedata
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,7 @@ from app.core.db import get_db
 from app.models.customer import Customer
 from app.models.user import User
 from app.schemas.customer import CustomerCreate, CustomerRead, CustomerUpdate
+from app.services.entity_crm_enrichment_jobs import schedule_customer_crm_enrichment
 
 
 router = APIRouter(prefix="/customers", tags=["customers"])
@@ -31,6 +32,15 @@ def _trim_or_none(value: str | None) -> str | None:
         return None
     v = str(value).strip()
     return v or None
+
+
+def _normalize_customer_domain(value: str | None) -> str | None:
+    raw = _trim_or_none(value)
+    if not raw:
+        return None
+    if raw.startswith("@"):
+        raw = raw[1:]
+    return raw.lower()[:255] or None
 
 
 @router.get("", response_model=list[CustomerRead], summary="List customers (firm data only)")
@@ -51,6 +61,7 @@ def list_customers(
 @router.post("", response_model=CustomerRead, status_code=201, summary="Create customer")
 def create_customer(
     payload: CustomerCreate,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> CustomerRead:
@@ -69,12 +80,16 @@ def create_customer(
         postal_code=_trim_or_none(payload.postal_code),
         city=_trim_or_none(payload.city),
         country=_trim_or_none(payload.country) or "Deutschland",
+        customer_email=_trim_or_none(payload.customer_email),
+        customer_phone=_trim_or_none(payload.customer_phone),
+        customer_domain=_normalize_customer_domain(payload.customer_domain),
         status=payload.status,
         notes=_trim_or_none(payload.notes),
     )
     db.add(row)
     db.commit()
     db.refresh(row)
+    background_tasks.add_task(schedule_customer_crm_enrichment, row.id)
     return CustomerRead.model_validate(row)
 
 
@@ -118,6 +133,12 @@ def update_customer(
         row.city = _trim_or_none(data["city"])
     if "country" in data:
         row.country = _trim_or_none(data["country"]) or "Deutschland"
+    if "customer_email" in data:
+        row.customer_email = _trim_or_none(data["customer_email"])
+    if "customer_phone" in data:
+        row.customer_phone = _trim_or_none(data["customer_phone"])
+    if "customer_domain" in data:
+        row.customer_domain = _normalize_customer_domain(data["customer_domain"])
     if "status" in data and data["status"] is not None:
         row.status = str(data["status"]).strip() or row.status
     if "notes" in data:

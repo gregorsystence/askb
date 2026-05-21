@@ -734,34 +734,39 @@ def _process_single_file(
                 contractor_hint=contractor_name,
             )
         doc_type_code = normalize_doc_type_code(getattr(extracted, "document_type_code", None))
-        if is_subscheine_code(doc_type_code):
-            schein_decision = evaluate_for_doctype(
-                InputContext(
-                    doc_type_code=doc_type_code,
-                    text_original=pdf_read.text_original,
-                    text_german=pdf_read.text_german,
-                    attachment_filename=file_name,
-                )
+        # SharePoint-Scheineimport: immer Subscheine-Matcher laufen lassen (auch bei other/leer).
+        route_code = doc_type_code if is_subscheine_code(doc_type_code) else "other_proof"
+        schein_decision = evaluate_for_doctype(
+            InputContext(
+                doc_type_code=route_code,
+                text_original=pdf_read.text_original,
+                text_german=pdf_read.text_german,
+                attachment_filename=file_name,
             )
-            if schein_decision.accepted_fields.get("cert_type"):
-                extracted.document_type_code = normalize_doc_type_code(
-                    str(schein_decision.accepted_fields["cert_type"])
-                )
-            issue_date = schein_decision.accepted_fields.get("issue_date")
-            expiry_date = schein_decision.accepted_fields.get("expiry_date")
-            schein_number = schein_decision.accepted_fields.get("schein_number")
-            if issue_date and not extracted.issue_date:
-                try:
-                    extracted.issue_date = date.fromisoformat(str(issue_date))
-                except ValueError:
-                    pass
-            if expiry_date and not extracted.expiry_date:
-                try:
-                    extracted.expiry_date = date.fromisoformat(str(expiry_date))
-                except ValueError:
-                    pass
-            if schein_number and not extracted.schein_number:
-                extracted.schein_number = schein_number
+        )
+        if schein_decision.accepted_fields.get("cert_type"):
+            extracted.document_type_code = normalize_doc_type_code(
+                str(schein_decision.accepted_fields["cert_type"])
+            )
+        elif doc_type_code:
+            extracted.document_type_code = doc_type_code
+        issue_date = schein_decision.accepted_fields.get("issue_date")
+        expiry_date = schein_decision.accepted_fields.get("expiry_date")
+        schein_number = schein_decision.accepted_fields.get("schein_number")
+        if issue_date and not extracted.issue_date:
+            try:
+                extracted.issue_date = date.fromisoformat(str(issue_date))
+            except ValueError:
+                pass
+        if expiry_date and not extracted.expiry_date:
+            try:
+                extracted.expiry_date = date.fromisoformat(str(expiry_date))
+            except ValueError:
+                pass
+        if schein_number and not extracted.schein_number:
+            extracted.schein_number = schein_number
+        if schein_decision.accepted_fields.get("cert_type") and "unresolved_document_type" in (extracted.flags or []):
+            extracted.flags = [f for f in (extracted.flags or []) if f != "unresolved_document_type"]
         text = pdf_read.text_german or pdf_read.text_original
         translation = pdf_read.text_german if pdf_read.text_german else None
         derived_contact_payload = pdf_read.derived_contact or None
@@ -1233,14 +1238,33 @@ def commit_candidates_for_contractor(
                     file_name=raw.get("original_filename"),
                 )
             except Exception as exc:
-                _append_stage_event(
-                    state,
-                    contractor_name=contractor_name,
-                    stage="sharepoint_rename_failed",
-                    message=f"SharePoint rename failed: {exc}",
-                    file_name=raw.get("original_filename"),
-                    is_error=True,
-                )
+                from app.services.contractor_sharepoint_folders import upload_scheine_document_to_sharepoint
+
+                try:
+                    if upload_scheine_document_to_sharepoint(
+                        db,
+                        document=doc,
+                        contractor=contractor,
+                        document_type=document_type,
+                    ):
+                        _append_stage_event(
+                            state,
+                            contractor_name=contractor_name,
+                            stage="sharepoint_upload_ok",
+                            message=f"SharePoint rename failed; uploaded to contractor folder as {target.name}",
+                            file_name=raw.get("original_filename"),
+                        )
+                    else:
+                        raise RuntimeError("upload returned false")
+                except Exception as upload_exc:
+                    _append_stage_event(
+                        state,
+                        contractor_name=contractor_name,
+                        stage="sharepoint_rename_failed",
+                        message=f"SharePoint rename failed: {exc}; upload fallback failed: {upload_exc}",
+                        file_name=raw.get("original_filename"),
+                        is_error=True,
+                    )
 
         if any_created_in_group:
             _upsert_requirement(

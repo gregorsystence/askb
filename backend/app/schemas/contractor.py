@@ -30,8 +30,11 @@ class ContractorListItem(BaseModel):
     id: UUID
     contractor_name: str
     contractor_first_name: str | None = None
+    contractor_company: str | None = None
     contractor_phone: str | None = None
     contractor_email: str | None = None
+    contractor_email_alt_1: str | None = None
+    contractor_email_alt_2: str | None = None
     contractor_sstart: date | None = None
     contractor_contract_nr_germany: str | None = None
     contractor_contract_nr_poland: str | None = None
@@ -75,7 +78,10 @@ class ContractorRead(BaseModel):
 class ContractorUpdate(BaseModel):
     contractor_name: str | None = Field(default=None, max_length=255)
     contractor_first_name: str | None = Field(default=None, max_length=255)
+    contractor_company: str | None = Field(default=None, max_length=255)
     contractor_email: str | None = Field(default=None, max_length=255)
+    contractor_email_alt_1: str | None = Field(default=None, max_length=255)
+    contractor_email_alt_2: str | None = Field(default=None, max_length=255)
     contractor_phone: str | None = Field(default=None, max_length=64)
     contractor_street: str | None = Field(default=None, max_length=4000)
     contractor_house_number: str | None = Field(default=None, max_length=32)
@@ -95,7 +101,10 @@ class ContractorUpdate(BaseModel):
 class ContractorCreate(BaseModel):
     contractor_name: str = Field(min_length=1, max_length=255)
     contractor_first_name: str | None = Field(default=None, max_length=255)
+    contractor_company: str | None = Field(default=None, max_length=255)
     contractor_email: str | None = Field(default=None, max_length=255)
+    contractor_email_alt_1: str | None = Field(default=None, max_length=255)
+    contractor_email_alt_2: str | None = Field(default=None, max_length=255)
     contractor_phone: str | None = Field(default=None, max_length=64)
     contractor_active: bool = True
 

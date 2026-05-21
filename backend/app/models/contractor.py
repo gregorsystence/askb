@@ -20,7 +20,10 @@ class Contractor(Base, TimestampMixin, SoftDeleteMixin):
     contractor_name: Mapped[str] = mapped_column(String(255), nullable=False)
     contractor_first_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     contractor_name_normalized: Mapped[str] = mapped_column(String(255), nullable=False)
+    contractor_company: Mapped[str | None] = mapped_column(String(255), nullable=True)
     contractor_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    contractor_email_alt_1: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    contractor_email_alt_2: Mapped[str | None] = mapped_column(String(255), nullable=True)
     contractor_phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
     contractor_street: Mapped[str | None] = mapped_column(Text, nullable=True)
     contractor_house_number: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -35,6 +38,7 @@ class Contractor(Base, TimestampMixin, SoftDeleteMixin):
     contractor_contract_nr_poland: Mapped[str | None] = mapped_column(String(64), nullable=True)
     contractor_sstart: Mapped[date | None] = mapped_column(Date, nullable=True)
     contractor_tax_id_pl_nip: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    contractor_photo_path: Mapped[str | None] = mapped_column(String(512), nullable=True)
 
     __table_args__ = (Index("ix_contractors_contractor_name_normalized", "contractor_name_normalized"),)
 

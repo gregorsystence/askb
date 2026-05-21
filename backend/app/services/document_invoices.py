@@ -57,6 +57,31 @@ def _looks_like_uuid(value: str | None) -> bool:
     return bool(text) and len(text) == 36
 
 
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): _json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(v) for v in value]
+    return value
+
+
+def _json_safe_dict(value: dict[str, Any] | None) -> dict[str, Any]:
+    return _json_safe(dict(value or {}))
+
+
+def _is_manual_field_patch(payload: dict[str, Any]) -> bool:
+    if not payload.get("manual_override"):
+        return False
+    data_keys = {k for k in payload.keys() if not str(k).startswith("_") and k not in {"manual_override", "corrected_fields"}}
+    return len(data_keys) == 1
+
+
 def _validate_sender_reference(db: Session, *, sender_type: str | None, sender_reference_id: str | None) -> None:
     sender = (sender_type or "").strip()
     ref = (sender_reference_id or "").strip()
@@ -113,35 +138,9 @@ def _apply_finalized_propagation(db: Session, row: DocumentInvoice) -> None:
 
 
 def _safe_decimal(value: Any) -> Decimal | None:
-    if value is None or value == "":
-        return None
-    text = str(value).strip()
-    if not text:
-        return None
-    cleaned = text.replace("\u00a0", " ")
-    cleaned = cleaned.replace("€", "")
-    cleaned = cleaned.replace("'", "")
-    cleaned = cleaned.replace(" ", "")
-    cleaned = cleaned.lower()
-    cleaned = cleaned.replace("eur", "")
-    cleaned = cleaned.replace("euro", "")
-    cleaned = cleaned.replace("zł", "")
-    cleaned = cleaned.replace("zl", "")
-    cleaned = cleaned.replace("pln", "")
-    cleaned = "".join(ch for ch in cleaned if ch in "0123456789,.-")
-    if not cleaned:
-        return None
-    if "," in cleaned and "." in cleaned:
-        if cleaned.rfind(",") > cleaned.rfind("."):
-            cleaned = cleaned.replace(".", "").replace(",", ".")
-        else:
-            cleaned = cleaned.replace(",", "")
-    else:
-        cleaned = cleaned.replace(",", ".")
-    try:
-        return Decimal(cleaned)
-    except (InvalidOperation, ValueError):
-        return None
+    from app.services.money_parse import parse_money_decimal
+
+    return parse_money_decimal(value)
 
 
 def _safe_date(value: Any) -> date | None:
@@ -432,6 +431,8 @@ def enrich_invoice_from_commit_payload(
         row.mailbox = str(payload.get("mailbox") or "").strip() or None
     if payload.get("message_id_o365") is not None:
         row.message_id_o365 = str(payload.get("message_id_o365") or "").strip() or None
+    if payload.get("currency") is not None:
+        row.currency = str(payload.get("currency") or "EUR").strip().upper()[:3] or "EUR"
     for uuid_field in ("mandant_id", "mandant_contact_id"):
         raw = payload.get(uuid_field)
         if raw in (None, ""):
@@ -533,9 +534,16 @@ def upsert_invoice_by_storage_payload(
         "invoice_text_german",
         "policy_decision_version",
         "notes",
+        "source_file_path",
+        "source_original_filename",
+        "source_mime_type",
+        "currency",
     ):
         if key in payload:
-            setattr(row, key, payload.get(key))
+            if key == "currency":
+                row.currency = str(payload.get(key) or "EUR").strip().upper()[:3] or "EUR"
+            else:
+                setattr(row, key, payload.get(key))
     if "invoice_date" in payload:
         row.invoice_date = _safe_date(payload.get("invoice_date"))
     if "tax_id" in payload:
@@ -550,6 +558,8 @@ def upsert_invoice_by_storage_payload(
         row.value_vat_percent = _safe_decimal(payload.get("value_vat_percent"))
     if "value_gross_euro" in payload:
         row.value_gross_euro = _safe_decimal(payload.get("value_gross_euro"))
+    if "currency" in payload:
+        row.currency = str(payload.get("currency") or "EUR").strip().upper()[:3] or "EUR"
     row.tax_exchange = bool(payload.get("tax_exchange", row.tax_exchange))
     if row.value_euro is None and row.value_gross_euro is not None:
         row.value_euro = row.value_gross_euro
@@ -807,6 +817,7 @@ def upsert_invoice_by_document_id(
         "invoices_text_original",
         "invoice_text_german",
         "policy_decision_version",
+        "currency",
     ):
         _set_if_present(row, payload, field, fill_only_missing=fill_only_missing)
     for uuid_field in ("mandant_id", "mandant_contact_id"):
@@ -847,6 +858,9 @@ def upsert_invoice_by_document_id(
     if "value_gross_euro" in payload:
         if not fill_only_missing or row.value_gross_euro is None:
             row.value_gross_euro = _safe_decimal(payload.get("value_gross_euro"))
+    if "currency" in payload:
+        if not fill_only_missing or not str(row.currency or "").strip():
+            row.currency = str(payload.get("currency") or "EUR").strip().upper()[:3] or "EUR"
     # Legacy compatibility: keep value_euro as canonical total amount.
     if row.value_euro is None and row.value_gross_euro is not None:
         row.value_euro = row.value_gross_euro
@@ -919,37 +933,42 @@ def upsert_invoice_by_document_id(
         ),
     )
     final_fields = dict(policy_contract.final_fields or {})
+    manual_override = bool(payload.get("manual_override"))
+    manual_field_patch = _is_manual_field_patch(payload)
     for text_field in ("invoices_text_original", "invoice_text_german"):
         candidate = payload.get(text_field) if text_field in payload else getattr(row, text_field, None)
         if candidate not in (None, ""):
             setattr(row, text_field, str(candidate))
-    for key in (
-        "invoice_nr",
-        "sender_company",
-        "recipient_company",
-        "recipient_name",
-        "recipient_firstname",
-    ):
-        if key in final_fields:
-            setattr(row, key, final_fields.get(key))
-    if "value_euro" in final_fields:
-        row.value_euro = _safe_decimal(final_fields.get("value_euro"))
-    if "value_net_euro" in final_fields:
-        row.value_net_euro = _safe_decimal(final_fields.get("value_net_euro"))
-    if "value_vat_euro" in final_fields:
-        row.value_vat_euro = _safe_decimal(final_fields.get("value_vat_euro"))
-    if "value_vat_percent" in final_fields:
-        row.value_vat_percent = _safe_decimal(final_fields.get("value_vat_percent"))
-    if "value_gross_euro" in final_fields:
-        row.value_gross_euro = _safe_decimal(final_fields.get("value_gross_euro"))
-    if "tax_exchange" in final_fields:
-        row.tax_exchange = bool(final_fields.get("tax_exchange"))
-    row.policy_contract = json.loads(json.dumps(policy_contract.model_dump(), ensure_ascii=False, default=str))
+    if not manual_field_patch:
+        for key in (
+            "invoice_nr",
+            "sender_company",
+            "recipient_company",
+            "recipient_name",
+            "recipient_firstname",
+        ):
+            if key in final_fields:
+                setattr(row, key, final_fields.get(key))
+        if "value_euro" in final_fields:
+            row.value_euro = _safe_decimal(final_fields.get("value_euro"))
+        if "value_net_euro" in final_fields:
+            row.value_net_euro = _safe_decimal(final_fields.get("value_net_euro"))
+        if "value_vat_euro" in final_fields:
+            row.value_vat_euro = _safe_decimal(final_fields.get("value_vat_euro"))
+        if "value_vat_percent" in final_fields:
+            row.value_vat_percent = _safe_decimal(final_fields.get("value_vat_percent"))
+        if "value_gross_euro" in final_fields:
+            row.value_gross_euro = _safe_decimal(final_fields.get("value_gross_euro"))
+        if "tax_exchange" in final_fields:
+            row.tax_exchange = bool(final_fields.get("tax_exchange"))
+    row.policy_contract = _json_safe(policy_contract.model_dump())
     row.policy_decision_version = policy_contract.policy_version
 
-    field_errors = _validate_invoice_fields_for_finalize(payload, row)
-    if field_errors:
-        raise ValueError(f"invoice_validation_error::{json.dumps(field_errors)}")
+    status_in_payload = "classification_status" in payload
+    if row.classification_status == "finalized" or (status_in_payload and str(payload.get("classification_status") or "") == "finalized"):
+        field_errors = _validate_invoice_fields_for_finalize(payload, row)
+        if field_errors:
+            raise ValueError(f"invoice_validation_error::{json.dumps(field_errors)}")
     _validate_sender_reference(
         db,
         sender_type=row.sender_type,
@@ -990,9 +1009,9 @@ def upsert_invoice_by_document_id(
         sender_reference_id=row.sender_reference_id,
         sender_email=row.sender_email,
         text_original=row.invoices_text_original,
-        accepted_fields=dict(policy_contract.accepted_fields or {}),
-        corrected_fields=corrected_fields,
-        source_kind="manual_corrected" if payload.get("manual_override") else "auto_finalized",
+        accepted_fields=_json_safe_dict(policy_contract.accepted_fields or {}),
+        corrected_fields=_json_safe_dict(corrected_fields),
+        source_kind="manual_corrected" if manual_override else "auto_finalized",
     )
 
     db.commit()
@@ -1078,9 +1097,12 @@ def upsert_invoice_by_id(
         row.invoice_date = _safe_date(payload.get("invoice_date"))
     if payload.get("notes") is not None:
         row.notes = str(payload["notes"])
-    field_errors = _validate_invoice_fields_for_finalize(payload, row)
-    if field_errors:
-        raise ValueError(f"invoice_validation_error::{json.dumps(field_errors)}")
+    if row.classification_status == "finalized" or (
+        "classification_status" in payload and str(payload.get("classification_status") or "") == "finalized"
+    ):
+        field_errors = _validate_invoice_fields_for_finalize(payload, row)
+        if field_errors:
+            raise ValueError(f"invoice_validation_error::{json.dumps(field_errors)}")
     _validate_sender_reference(
         db,
         sender_type=row.sender_type,
@@ -1194,6 +1216,7 @@ def seed_invoice_row_if_document_is_invoice(
     row.value_vat_euro = _safe_decimal(defaults.get("value_vat_euro"))
     row.value_vat_percent = _safe_decimal(defaults.get("value_vat_percent"))
     row.value_gross_euro = _safe_decimal(defaults.get("value_gross_euro"))
+    row.currency = str(defaults.get("currency") or "EUR").strip().upper()[:3] or "EUR"
     row.invoices_text_original = str(defaults.get("invoices_text_original") or "").strip() or None
     row.invoice_text_german = str(defaults.get("invoice_text_german") or "").strip() or None
     row.policy_decision_version = str(defaults.get("policy_decision_version") or "").strip() or None

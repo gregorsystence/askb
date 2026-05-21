@@ -251,6 +251,7 @@ def list_document_types(
             "storage_data_table": r.storage_data_table or r.storage_target_table or "documents",
             "has_expiry": r.has_expiry,
             "is_mandatory_default": r.is_mandatory_default,
+            "allowed_entity_kinds": list(r.allowed_entity_kinds or []) or None,
         }
         for r in rows
     ]
@@ -403,7 +404,7 @@ def get_document_invoice(
 def get_invoice_file(
     invoice_id: UUID,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(get_current_user_from_bearer_or_query),
 ) -> FileResponse:
     row = db.execute(
         select(DocumentInvoice).where(
@@ -815,7 +816,7 @@ def list_documents_overview_route(
 def get_document_file(
     document_id: UUID,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(get_current_user_from_bearer_or_query),
 ) -> FileResponse:
     row = db.get(Document, document_id)
     if not row or row.deleted_at is not None:

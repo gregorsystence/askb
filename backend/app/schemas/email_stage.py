@@ -18,7 +18,7 @@ ALLOWED_CLASSIFICATION_TYPES = {
     "sonstiges",
 }
 
-ALLOWED_ENTITY_KINDS = {"subunternehmer", "kunde", "mandant", "lieferant", "unknown"}
+ALLOWED_ENTITY_KINDS = {"subunternehmer", "subunternehmerkontakt", "kunde", "kundenkontakt", "mandant", "lieferant", "lieferantenkontakt", "unknown"}
 ALLOWED_STAGE_PROCESSING_STATES = {"staged", "discarded", "needs_review", "error", "committed"}
 ALLOWED_STAGE_STATUS_LABELS = {"processing", "needs_review", "ready_for_commit", "error", "no_documents"}
 
@@ -82,6 +82,11 @@ class EmailStageAttachmentRead(BaseModel):
     document_fillable_fields: list[str] = Field(default_factory=list)
     document_fillable_count: int = 0
     document_fillable_total: int = 0
+    preview_pdf_available: bool = False
+    source_file_path: str | None = None
+    source_original_filename: str | None = None
+    source_mime_type: str | None = None
+    office_source_note: str | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -702,7 +707,7 @@ class MailboxSendRequest(BaseModel):
     bcc: list[str] = Field(default_factory=list)
     subject: str
     body_text: str
-    document_type_code: str
+    document_type_code: str | None = None
     entity_kind: str | None = None
     attachment_upload_ids: list[str] = Field(default_factory=list)
 

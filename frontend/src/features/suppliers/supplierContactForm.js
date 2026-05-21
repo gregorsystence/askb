@@ -16,6 +16,7 @@ export function emptySupplierForm() {
     tax_id: '',
     status: 'active',
     notes: '',
+    email_domain: '',
   }
 }
 
@@ -55,6 +56,7 @@ export function buildSupplierPayload(form) {
     tax_id: form.tax_id.trim() || null,
     status: form.status || 'active',
     notes: form.notes.trim() || null,
+    email_domain: form.email_domain.trim() || null,
   }
 }
 

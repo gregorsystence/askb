@@ -93,6 +93,13 @@ def main() -> int:
                 "to": ["test@example.com"],
                 "subject": "Smoke",
                 "body_text": "Hello",
+            }
+        )
+        MailboxSendRequest.model_validate(
+            {
+                "to": ["test@example.com"],
+                "subject": "Smoke",
+                "body_text": "Hello",
                 "document_type_code": "other",
             }
         )

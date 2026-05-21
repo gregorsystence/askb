@@ -24,6 +24,7 @@ class SupplierBase(BaseModel):
     tax_id: str | None = Field(default=None, max_length=64)
     status: str = Field(default="active", max_length=32)
     notes: str | None = Field(default=None, max_length=20000)
+    email_domain: str | None = Field(default=None, max_length=255)
 
 
 class SupplierCreate(SupplierBase):
@@ -47,6 +48,7 @@ class SupplierUpdate(BaseModel):
     tax_id: str | None = Field(default=None, max_length=64)
     status: str | None = Field(default=None, max_length=32)
     notes: str | None = Field(default=None, max_length=20000)
+    email_domain: str | None = Field(default=None, max_length=255)
 
 
 class SupplierRead(SupplierBase):

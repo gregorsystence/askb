@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { formatEuroDE, formatMoneyDE } from '../../lib/currencyFormat'
 import { useQuery } from '@tanstack/react-query'
 import { emailStageApi } from '../../lib/api'
 
@@ -8,17 +9,16 @@ import { emailStageApi } from '../../lib/api'
  * Sources its data from `/mail-stage/items/{id}/classification-bundle`
  * (see backend ClassificationBundleDTO). The workspace is purely additive:
  * the rest of the wizard page keeps its existing inline blocks and actions.
- *
- * Doc-type aware dynamic fields:
- *   - invoice / supplier_invoice / subcontractor_invoice -> invoice block
- *   - a1_certificate / *_certificate -> certificate block
- *   - default -> document block only
- *
- * The "Neu anlegen" affordances delegate back to the page via the
- * `onCreateEntity` callback so the existing inline create flow remains the
- * single Stammdaten entry point (no duplicate forms).
  */
-export function ClassificationWorkspace({ itemId, classificationType, onCreateEntity }) {
+export function ClassificationWorkspace({
+  itemId,
+  classificationType,
+  row,
+  takeoverActions = [],
+  onApplyAction,
+  onOpenCreateForm,
+  research,
+}) {
   const bundleQuery = useQuery({
     queryKey: ['email-stage-classification-bundle', itemId],
     queryFn: () => emailStageApi.getClassificationBundle(itemId),
@@ -46,6 +46,38 @@ export function ClassificationWorkspace({ itemId, classificationType, onCreateEn
     return Array.from(seen)
   }, [documents])
 
+  const canCreateSubContact = row?.entity_kind === 'subunternehmer' && row?.prematch_entity_id
+  const extraActions = useMemo(() => {
+    const base = Array.isArray(takeoverActions) ? [...takeoverActions] : []
+    if (canCreateSubContact && !base.includes('create_subunternehmerkontakt')) {
+      base.push('create_subunternehmerkontakt')
+    }
+    return base
+  }, [takeoverActions, canCreateSubContact])
+
+  function handleActionClick(action) {
+    if (action.startsWith('create_') && typeof onOpenCreateForm === 'function') {
+      onOpenCreateForm(action, research?.takeover_suggestion || {}, research)
+      return
+    }
+    if (typeof onApplyAction !== 'function') return
+    onApplyAction({
+      action_type: action,
+      payload: {
+        entity_id: row?.prematch_entity_id,
+        entity_kind: row?.entity_kind,
+        label: row?.prematch_label,
+        contractor_name: row?.sender_name || 'Unbekannt',
+        contractor_id: row?.prematch_entity_id,
+        company_name: row?.sender_name || 'Neue Firma',
+        name: row?.sender_name || 'Neuer Lieferant',
+        email: row?.sender_email,
+        last_name: row?.sender_name || 'Kontakt',
+        customer_id: row?.prematch_entity_id,
+      },
+    })
+  }
+
   if (bundleQuery.isLoading) {
     return (
       <div className="mt-3 rounded border border-border-glow/30 bg-bg-base/10 p-2">
@@ -58,7 +90,23 @@ export function ClassificationWorkspace({ itemId, classificationType, onCreateEn
   }
 
   if (bundleQuery.isError || !bundle) {
-    return null
+    return (
+      <div className="mt-3 rounded border border-border-glow/30 bg-bg-base/10 p-2">
+        <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Übernahmeaktionen</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {extraActions.map((action) => (
+            <button
+              key={action}
+              type="button"
+              className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-bg-base/40"
+              onClick={() => handleActionClick(action)}
+            >
+              {action}
+            </button>
+          ))}
+        </div>
+      </div>
+    )
   }
 
   const looksLikeInvoice = invoices.length > 0
@@ -75,6 +123,22 @@ export function ClassificationWorkspace({ itemId, classificationType, onCreateEn
         <p className="text-[10px] text-text-muted">
           Doc-Type: {email?.classification_type || classificationType || '—'}
         </p>
+      </div>
+
+      <div className="mt-3">
+        <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Übernahmeaktionen</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {extraActions.map((action) => (
+            <button
+              key={action}
+              type="button"
+              className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-bg-base/40"
+              onClick={() => handleActionClick(action)}
+            >
+              {action}
+            </button>
+          ))}
+        </div>
       </div>
 
       {blockingReasons.length > 0 && (
@@ -141,19 +205,26 @@ export function ClassificationWorkspace({ itemId, classificationType, onCreateEn
           {invoices.length === 0 && (
             <p className="text-text-muted">Noch keine Rechnungs-Extraktion verfügbar.</p>
           )}
-          {invoices.map((inv) => (
+          {invoices.map((inv) => {
+            const currency = String(inv.currency || 'EUR').toUpperCase()
+            const formatAmount = (raw) => (
+              raw != null && raw !== '' ? formatMoneyDE(raw, currency) : '—'
+            )
+            return (
             <div key={inv.attachment_id} className="grid grid-cols-2 gap-x-3 gap-y-1">
               <p>Rechnungsnr.: <span className="text-text-primary">{inv.invoice_nr || '—'}</span></p>
               <p>Rechnungsdatum: <span className="text-text-primary">{inv.invoice_date || '—'}</span>
                 {inv.invoice_date_source ? ` (${inv.invoice_date_source})` : ''}
                 {inv.invoice_date_ambiguous ? ' · mehrdeutig' : ''}
               </p>
-              <p>Netto: <span className="text-text-primary">{inv.value_net_euro ?? '—'}</span></p>
-              <p>MwSt: <span className="text-text-primary">{inv.value_vat_euro ?? '—'}</span></p>
-              <p>Brutto: <span className="text-text-primary">{inv.value_gross_euro ?? '—'}</span></p>
+              <p>Währung: <span className="text-text-primary">{currency}</span></p>
+              <p>Netto: <span className="text-text-primary">{formatAmount(inv.value_net_euro)}</span></p>
+              <p>MwSt: <span className="text-text-primary">{formatAmount(inv.value_vat_euro)}</span></p>
+              <p>Brutto: <span className="text-text-primary">{formatAmount(inv.value_gross_euro ?? inv.value_euro)}</span></p>
               <p>Lieferant: <span className="text-text-primary">{inv.sender_company || '—'}</span></p>
             </div>
-          ))}
+            )
+          })}
         </div>
       )}
 
@@ -176,25 +247,6 @@ export function ClassificationWorkspace({ itemId, classificationType, onCreateEn
               )}
             </div>
           ))}
-        </div>
-      )}
-
-      {typeof onCreateEntity === 'function' && (
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            className="rounded border border-accent/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-accent hover:bg-accent/10"
-            onClick={() => onCreateEntity({ kind: 'subunternehmer' })}
-          >
-            Subunternehmer neu anlegen
-          </button>
-          <button
-            type="button"
-            className="rounded border border-accent/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-accent hover:bg-accent/10"
-            onClick={() => onCreateEntity({ kind: 'lieferant' })}
-          >
-            Lieferant neu anlegen
-          </button>
         </div>
       )}
     </div>

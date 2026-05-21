@@ -184,6 +184,33 @@ class GraphMailClient:
         )
 
     def list_mail_folders(self, mailbox: str) -> list[GraphMailFolder]:
+        return self.list_mail_folders_recursive(mailbox)
+
+    def list_mail_folders_recursive(self, mailbox: str) -> list[GraphMailFolder]:
+        folders: list[GraphMailFolder] = []
+        queue: list[str] = [""]
+        seen: set[str] = set()
+        while queue:
+            suffix = queue.pop(0)
+            path = f"/users/{mailbox}/mailFolders{('/' + suffix) if suffix else ''}"
+            payload = self._request(
+                "GET",
+                path,
+                params={"$top": 200, "$select": "id,displayName,parentFolderId"},
+            )
+            rows = payload.get("value") or []
+            for raw in rows:
+                if not isinstance(raw, dict):
+                    continue
+                folder = self._to_folder(raw)
+                if folder.id in seen:
+                    continue
+                seen.add(folder.id)
+                folders.append(folder)
+                queue.append(f"{folder.id}/childFolders")
+        return folders
+
+    def _list_mail_folders_flat_legacy(self, mailbox: str) -> list[GraphMailFolder]:
         folders: list[GraphMailFolder] = []
         payload = self._request(
             "GET",

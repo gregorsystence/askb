@@ -49,7 +49,12 @@ def list_invoices(
         bb_paid=bb_paid,
         limit=limit,
     )
-    return {"items": items, "count": len(items)}
+    sample_prior_year = bb_sync_actions.find_prior_year_sample_invoice(db)
+    if sample_prior_year:
+        existing_ids = {str(item.get("id")) for item in items}
+        if str(sample_prior_year.get("id")) not in existing_ids:
+            items = [sample_prior_year, *items]
+    return {"items": items, "count": len(items), "sample_prior_year": sample_prior_year}
 
 
 @router.patch("/invoices/{invoice_id}/bb-config")

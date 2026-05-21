@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { customerContactsApi, customersApi } from '../lib/api'
+import { EmailLink } from '../components/EmailLink'
 
 function emptyForm() {
   return {
@@ -107,7 +108,9 @@ export function CustomerContactsPage() {
                 {(c.first_name || '')} {c.last_name}
               </p>
               <p className="text-xs text-text-muted">{customerNameById.get(String(c.customer_id)) || '—'}</p>
-              <p className="mt-1 text-xs text-text-muted">{c.email || '—'} | {c.phone || '—'}</p>
+              <p className="mt-1 text-xs text-text-muted">
+                <EmailLink email={c.email} className="text-xs" /> | {c.phone || '—'}
+              </p>
               <p className="text-xs text-text-muted">{c.position || '—'}</p>
             </button>
           ))}

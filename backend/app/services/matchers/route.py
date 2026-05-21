@@ -5,6 +5,8 @@ according to the normalized ``document_type_code``.
 """
 from __future__ import annotations
 
+from typing import Any
+
 from app.services.doc_type_registry import normalize_doc_type_code, resolve_matcher_code
 from app.services.matchers.types import Decision, InputContext
 
@@ -36,10 +38,30 @@ _TIMESHEET_CODES = {
     "timesheet",
     "stundenzettel",
     "stundennachweis",
+    "subcontractor_timesheet",
+    "customer_timesheet",
+}
+
+_CONTRACT_CODES = {
+    "contract",
+}
+
+_ORDER_CODES = {
+    "purchase_order",
+}
+
+_BANK_STATEMENT_CODES = {
+    "bank_statement",
+}
+
+_ADDITIONAL_DOC_CODES = {
+    "order_attachment",
+    "contract_attachment",
+    "construction_plan",
 }
 
 
-def evaluate_for_doctype(ctx: InputContext) -> Decision:
+def evaluate_for_doctype(ctx: InputContext, *, db: Any = None) -> Decision:
     code = resolve_matcher_code(normalize_doc_type_code(ctx.doc_type_code))
     if code in _INVOICE_CODES:
         from app.services.matchers import invoice_bool
@@ -73,6 +95,22 @@ def evaluate_for_doctype(ctx: InputContext) -> Decision:
         from app.services.matchers import timesheet_bool
 
         return timesheet_bool.evaluate(ctx)
+    if code in _CONTRACT_CODES:
+        from app.services.matchers import contract_bool
+
+        return contract_bool.evaluate(ctx)
+    if code in _ORDER_CODES:
+        from app.services.matchers import order_bool
+
+        return order_bool.evaluate(ctx, db=db)
+    if code in _BANK_STATEMENT_CODES or normalize_doc_type_code(ctx.doc_type_code) == "bank_statement":
+        from app.services.matchers import bank_statement_bool
+
+        return bank_statement_bool.evaluate(ctx, db=db)
+    if code in _ADDITIONAL_DOC_CODES:
+        from app.services.matchers import bool_additional_documents_files
+
+        return bool_additional_documents_files.evaluate(ctx)
     from app.services.matchers import generic_doc_bool
 
     return generic_doc_bool.evaluate(ctx)

@@ -87,6 +87,7 @@ export function SupplierForm({ form, setForm }) {
       />
       <FormInput label="Kategorie" value={form.category} onChange={(value) => setForm((prev) => ({ ...prev, category: value }))} />
       <FormInput label="E-Mail (Firma)" value={form.email} onChange={(value) => setForm((prev) => ({ ...prev, email: value }))} />
+      <FormInput label="E-Mail-Domain" value={form.email_domain} onChange={(value) => setForm((prev) => ({ ...prev, email_domain: value }))} />
       <FormInput label="Telefon (Firma)" value={form.phone} onChange={(value) => setForm((prev) => ({ ...prev, phone: value }))} />
       <FormInput label="Mobile Phone" value={form.mobile_phone} onChange={(value) => setForm((prev) => ({ ...prev, mobile_phone: value }))} />
       <FormInput label="Fax Nr" value={form.fax_number} onChange={(value) => setForm((prev) => ({ ...prev, fax_number: value }))} />

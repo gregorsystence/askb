@@ -1,0 +1,20 @@
+{
+  "mailbox": "kai@askb.eu",
+  "apply": true,
+  "full": false,
+  "since": "2026-05-11T12:16:40+00:00",
+  "graph_messages_seen": 3069,
+  "committed_skipped": 11,
+  "pending_upserted": 48,
+  "pending_updated": 34,
+  "queue_removed_committed": 0,
+  "queue_stale_staged_fixed": 34,
+  "stage_reuse_backfilled": 34,
+  "documents_emails_committed_count": 251,
+  "errors": [],
+  "queue_committed_removed": 0,
+  "queue_reset_to_pending": 799,
+  "queue_already_pending": 908,
+  "queue_staging_preserved": 0,
+  "reconciliation_ok": true
+}

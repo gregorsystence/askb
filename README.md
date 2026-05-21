@@ -25,8 +25,8 @@ cd /root/askb/backend
 python3 /root/askb/backend/restart_servers.py
 ```
 
-- Frontend: <http://localhost:5195> (Production-Hostname `verwaltung.askb.eu`).
-- Backend:  <http://localhost:8010>, OpenAPI: `/docs`, Health: `/health`.
+- Frontend: <https://verwaltung.askb.eu>
+- Backend API (via NGINX): <https://verwaltung.askb.eu/api/v1>, OpenAPI lokal: `http://127.0.0.1:8010/docs`, Health: `/api/v1/health`
 
 ## Wizard Rollout / Neustart Runbook
 

@@ -24,6 +24,7 @@ LLM policy (mailstage-master-konsolidiert):
 """
 from __future__ import annotations
 
+import logging
 import re
 import time
 from datetime import date, datetime, timedelta
@@ -40,6 +41,8 @@ from app.schemas.invoice_policy import (
 from app.services.invoice_policy_engine import evaluate_policy
 
 from app.services.matchers.types import Decision, InputContext
+
+logger = logging.getLogger(__name__)
 
 BUZZWORD_CACHE_TTL_SECONDS = 300
 _INVOICE_NR_PATTERN_CACHE: dict[str, Any] = {"loaded_at": 0.0, "patterns": []}
@@ -76,9 +79,10 @@ _INVOICE_DATE_PATTERNS = (
 )
 
 _DEFAULT_INVOICE_NR_PATTERNS = [
-    # „Rechnungs-Nr.“ / „Rechnungsnr.“ — häufiger Header als „Rechnung Nr.“
+    # „Rechnung-Nr.“ / „Rechnungs-Nr.“ / „Rechnungsnr.“
+    r"\brechnung[\s.\-]*nr\.?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     r"\brechnungs[\s.\-]*nr\.?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
-    r"\brechnung(?:\s*(?:nr\.?|nummer))?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
+    r"\brechnung(?:\s+(?:nr\.?|nummer))?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     r"\brechnungsnummer\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     r"\binvoice(?:\s*(?:no\.?|number|nr\.?))?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     r"\bfaktura(?:\s*(?:nr\.?|numer))?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
@@ -147,6 +151,14 @@ def _load_invoice_nr_patterns(db: Session | None = None) -> list[re.Pattern[str]
             raw_patterns = [str(x or "").strip() for x in rows if str(x or "").strip()]
         except Exception:
             raw_patterns = []
+    merged: list[str] = []
+    seen: set[str] = set()
+    for pattern in [*raw_patterns, *_DEFAULT_INVOICE_NR_PATTERNS]:
+        if pattern in seen:
+            continue
+        seen.add(pattern)
+        merged.append(pattern)
+    raw_patterns = merged
     if not raw_patterns:
         raw_patterns = list(_DEFAULT_INVOICE_NR_PATTERNS)
     compiled: list[re.Pattern[str]] = []
@@ -453,6 +465,75 @@ def _build_invoice_input_context(ctx: InputContext) -> InvoiceInputContext:
     )
 
 
+_PL_COUNTRY_TOKENS = frozenset({"polen", "poland", "pl", "polska"})
+_PL_INVOICE_TEXT_SIGNALS = (
+    "faktura",
+    "kwota do zaplaty",
+    "kwota do zapłaty",
+    "do zaplaty",
+    "nip",
+    "zloty",
+    "złoty",
+)
+_PL_POSTAL_PATTERN = re.compile(r"\b\d{2}-\d{3}\b")
+
+
+def _normalize_country_token(value: str | None) -> str:
+    return re.sub(r"[^a-z]+", "", str(value or "").strip().lower())
+
+
+def _is_poland_country(value: str | None) -> bool:
+    token = _normalize_country_token(value)
+    if not token:
+        return False
+    return token in _PL_COUNTRY_TOKENS or token.startswith("pol")
+
+
+def _text_has_pln_total_without_eur(text: str | None) -> bool:
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return False
+    low = blob.lower()
+    has_pln = bool(re.search(r"(\bpln\b|zł|\bzl\b|zloty|złoty)", low))
+    has_eur_total = bool(re.search(r"(€|\beur\b)", low)) and bool(
+        re.search(r"(brutto|gesamt|summe|total|kwota|do zaplaty|amount due)", low)
+    )
+    if not has_pln or has_eur_total:
+        return False
+    polish_signals = any(token in low for token in _PL_INVOICE_TEXT_SIGNALS)
+    polish_signals = polish_signals or bool(_PL_POSTAL_PATTERN.search(blob))
+    return polish_signals
+
+
+def resolve_invoice_currency(
+    *,
+    entity_kind: str | None,
+    sender_country: str | None,
+    mandant_country: str | None,
+    text: str | None,
+) -> dict[str, Any]:
+    """Deterministic invoice currency resolver (no LLM)."""
+    kind = str(entity_kind or "").strip().lower()
+    if kind in {"lieferant", "lieferantenkontakt"}:
+        if _is_poland_country(sender_country) and _is_poland_country(mandant_country):
+            return {
+                "currency": "PLN",
+                "reason": "pl_supplier_pl_mandant",
+                "confidence": 0.92,
+            }
+    if _text_has_pln_total_without_eur(text):
+        return {
+            "currency": "PLN",
+            "reason": "text_pln_domestic",
+            "confidence": 0.78,
+        }
+    return {
+        "currency": "EUR",
+        "reason": "default_eur",
+        "confidence": 0.85,
+    }
+
+
 def evaluate(ctx: InputContext) -> Decision:
     decision = Decision(doc_type_code=ctx.doc_type_code or "invoice")
     text = (ctx.text_german or ctx.text_original or "")
@@ -528,6 +609,23 @@ def evaluate(ctx: InputContext) -> Decision:
     tax_id_extracted = tax_evidence.get("value")
     if tax_id_extracted and not str(decision.accepted_fields.get("tax_id") or "").strip():
         decision.accepted_fields["tax_id"] = tax_id_extracted
+
+    extracted = dict(ctx.extracted_features or {})
+    currency_decision = resolve_invoice_currency(
+        entity_kind=ctx.prematch_entity_kind,
+        sender_country=extracted.get("sender_country") or decision.accepted_fields.get("sender_country"),
+        mandant_country=extracted.get("recipient_country") or decision.accepted_fields.get("recipient_country"),
+        text=text,
+    )
+    currency_value = str(currency_decision.get("currency") or "EUR").upper()
+    decision.accepted_fields["currency"] = currency_value
+    decision.add_node(
+        name="currency_normalized",
+        value=currency_value in {"EUR", "PLN"},
+        reason_code=str(currency_decision.get("reason") or "currency_default"),
+        confidence=float(currency_decision.get("confidence") or 0.0),
+        detail=currency_value,
+    )
 
     decision.add_node(
         name="policy_engine_evaluated",
@@ -666,19 +764,121 @@ def _split_person_name_simple(full_name: str | None) -> tuple[str | None, str | 
     return parts[-1], " ".join(parts[:-1])
 
 
+def _entity_kind_prefill_from_uuid(db: Session, kind: str, entity_uuid: "UUID") -> dict[str, Any]:
+    from app.models.contractor import Contractor
+    from app.models.customer import Customer
+    from app.models.customer_contact import CustomerContact
+    from app.models.supplier import Supplier
+    from app.models.supplier_contact import SupplierContact
+
+    if kind == "lieferant":
+        supplier = db.get(Supplier, entity_uuid)
+        if supplier and supplier.deleted_at is None:
+            last, first = _split_person_name_simple(supplier.name)
+            return {
+                "sender_name": last or supplier.name,
+                "sender_firstname": first or supplier.first_name,
+                "sender_company": supplier.company or supplier.name,
+                "sender_street": supplier.street,
+                "sender_hausnr": supplier.house_number,
+                "sender_plz": supplier.postal_code,
+                "sender_city": supplier.city,
+                "sender_country": supplier.country,
+                "sender_email": supplier.email,
+            }
+    elif kind == "subunternehmer":
+        contractor = db.get(Contractor, entity_uuid)
+        if contractor and contractor.deleted_at is None:
+            return {
+                "sender_name": contractor.contractor_name,
+                "sender_firstname": contractor.contractor_first_name,
+                "sender_company": contractor.contractor_name,
+                "sender_street": contractor.contractor_street,
+                "sender_hausnr": contractor.contractor_house_number,
+                "sender_plz": contractor.contractor_postal_code,
+                "sender_city": contractor.contractor_city,
+                "sender_country": contractor.contractor_country,
+                "sender_email": contractor.contractor_email,
+            }
+    elif kind == "kunde":
+        customer = db.get(Customer, entity_uuid)
+        if customer and customer.deleted_at is None:
+            return {
+                "sender_company": customer.company_name,
+                "sender_street": customer.street,
+                "sender_hausnr": customer.house_number,
+                "sender_plz": customer.postal_code,
+                "sender_city": customer.city,
+                "sender_country": customer.country,
+                "sender_email": customer.customer_email,
+            }
+    elif kind == "kundenkontakt":
+        contact = db.get(CustomerContact, entity_uuid)
+        if contact and contact.deleted_at is None:
+            prefill = {
+                "sender_name": contact.last_name,
+                "sender_firstname": contact.first_name,
+                "sender_email": contact.email,
+            }
+            if contact.customer_id:
+                parent = db.get(Customer, contact.customer_id)
+                if parent and parent.deleted_at is None:
+                    prefill.update(
+                        {
+                            "sender_company": parent.company_name,
+                            "sender_street": parent.street,
+                            "sender_hausnr": parent.house_number,
+                            "sender_plz": parent.postal_code,
+                            "sender_city": parent.city,
+                            "sender_country": parent.country,
+                        }
+                    )
+                    if not str(prefill.get("sender_email") or "").strip():
+                        prefill["sender_email"] = parent.customer_email
+            return prefill
+    elif kind == "lieferantenkontakt":
+        contact = db.get(SupplierContact, entity_uuid)
+        if contact and contact.deleted_at is None:
+            prefill = {
+                "sender_name": contact.last_name,
+                "sender_firstname": contact.first_name,
+                "sender_email": contact.email,
+            }
+            if contact.supplier_id:
+                parent = db.get(Supplier, contact.supplier_id)
+                if parent and parent.deleted_at is None:
+                    last, first = _split_person_name_simple(parent.name)
+                    prefill.update(
+                        {
+                            "sender_name": contact.last_name or last or parent.name,
+                            "sender_firstname": contact.first_name or first or parent.first_name,
+                            "sender_company": parent.company or parent.name,
+                            "sender_street": parent.street,
+                            "sender_hausnr": parent.house_number,
+                            "sender_plz": parent.postal_code,
+                            "sender_city": parent.city,
+                            "sender_country": parent.country,
+                        }
+                    )
+                    if not str(prefill.get("sender_email") or "").strip():
+                        prefill["sender_email"] = parent.email
+            return prefill
+    return {}
+
+
 def load_entity_master_prefill(
     db: Session,
     *,
     entity_kind: str | None,
     entity_id: str | None,
     sender_email: str | None = None,
+    _seen: set[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     from uuid import UUID
 
-    from app.models.contractor import Contractor
-    from app.models.supplier import Supplier
     from app.services.matchers.email_bool import resolve_identity_candidates
 
+    seen = _seen if _seen is not None else set()
     kind = str(entity_kind or "").strip()
     ref = str(entity_id or "").strip()
     prefill: dict[str, Any] = {}
@@ -690,35 +890,12 @@ def load_entity_master_prefill(
         except (ValueError, TypeError):
             entity_uuid = None
 
-    if entity_uuid is not None and kind == "lieferant":
-        supplier = db.get(Supplier, entity_uuid)
-        if supplier and supplier.deleted_at is None:
-            last, first = _split_person_name_simple(supplier.name)
-            prefill = {
-                "sender_name": last or supplier.name,
-                "sender_firstname": first or supplier.first_name,
-                "sender_company": supplier.company or supplier.name,
-                "sender_street": supplier.street,
-                "sender_hausnr": supplier.house_number,
-                "sender_plz": supplier.postal_code,
-                "sender_city": supplier.city,
-                "sender_country": supplier.country,
-                "sender_email": supplier.email,
-            }
-    elif entity_uuid is not None and kind == "subunternehmer":
-        contractor = db.get(Contractor, entity_uuid)
-        if contractor and contractor.deleted_at is None:
-            prefill = {
-                "sender_name": contractor.contractor_name,
-                "sender_firstname": contractor.contractor_first_name,
-                "sender_company": contractor.contractor_name,
-                "sender_street": contractor.contractor_street,
-                "sender_hausnr": contractor.contractor_house_number,
-                "sender_plz": contractor.contractor_postal_code,
-                "sender_city": contractor.contractor_city,
-                "sender_country": contractor.contractor_country,
-                "sender_email": contractor.contractor_email,
-            }
+    if entity_uuid is not None:
+        visit_key = (kind, ref)
+        if visit_key in seen:
+            return {}
+        seen.add(visit_key)
+        prefill = _entity_kind_prefill_from_uuid(db, kind, entity_uuid)
 
     if prefill:
         return {k: v for k, v in prefill.items() if str(v or "").strip()}
@@ -726,16 +903,42 @@ def load_entity_master_prefill(
     email = str(sender_email or "").strip().lower()
     if not email:
         return {}
-    candidates = resolve_identity_candidates(db, sender_email=email, sender_name=None, subject=None, body_preview=None, signature_text=None, attachment_names=[])
-    if not candidates:
+    try:
+        candidates = resolve_identity_candidates(
+            db,
+            sender_email=email,
+            sender_name=None,
+            subject=None,
+            body_preview=None,
+            signature_text=None,
+            attachment_names=[],
+        )
+    except Exception:
+        logger.exception("entity_master_prefill_identity_lookup_failed email=%s", email)
         return {}
-    best = candidates[0]
-    return load_entity_master_prefill(
-        db,
-        entity_kind=str(best.get("kind") or ""),
-        entity_id=str(best.get("entity_id") or ""),
-        sender_email=email,
+    sender_kinds = ("subunternehmer", "lieferant", "kunde", "kundenkontakt", "lieferantenkontakt")
+    ordered = sorted(
+        candidates,
+        key=lambda row: (
+            0 if str(row.get("kind") or "") in sender_kinds else 1,
+            -float(row.get("score") or 0.0),
+        ),
     )
+    for candidate in ordered:
+        cand_kind = str(candidate.get("kind") or "").strip()
+        cand_id = str(candidate.get("entity_id") or "").strip()
+        if not cand_id or cand_kind not in sender_kinds:
+            continue
+        nested = load_entity_master_prefill(
+            db,
+            entity_kind=cand_kind,
+            entity_id=cand_id,
+            sender_email=email,
+            _seen=seen,
+        )
+        if nested:
+            return nested
+    return {}
 
 
 __all__ = [
@@ -745,5 +948,6 @@ __all__ = [
     "extract_tax_id_with_evidence",
     "load_entity_master_prefill",
     "normalize_invoice_number_candidate",
+    "resolve_invoice_currency",
     "resolve_mandant_recipient_contact_prefill",
 ]

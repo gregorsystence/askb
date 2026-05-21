@@ -68,14 +68,18 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
     {
         "code": DocumentTypeCode.contract.value,
         "label_de": "Vertrag",
-        "has_expiry": False,
+        "has_expiry": True,
         "is_mandatory_default": False,
+        "storage_data_table": "documents_contracts",
+        "allowed_entity_kinds": ["lieferant", "kunde", "mandant"],
     },
     {
         "code": DocumentTypeCode.purchase_order.value,
         "label_de": "Bestellung",
         "has_expiry": False,
         "is_mandatory_default": False,
+        "storage_data_table": "documents_orders",
+        "allowed_entity_kinds": ["kunde", "kundenkontakt", "mandant", "subunternehmer"],
     },
     {
         "code": DocumentTypeCode.subcontractor_invoice.value,
@@ -150,6 +154,13 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "has_expiry": False,
         "is_mandatory_default": False,
         "storage_data_table": "documents_email",
+    },
+    {
+        "code": DocumentTypeCode.su_scheine.value,
+        "label_de": "SU-Scheine",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+        "allowed_entity_kinds": ["subunternehmer"],
     },
     {
         "code": DocumentTypeCode.other_proof.value,
