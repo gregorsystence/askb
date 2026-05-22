@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { contractorsApi, customersApi, documentsApi, suppliersApi } from '../../lib/api'
+import { supplierDisplayName } from '../../features/suppliers/supplierContactForm'
 
 const ENTITY_OPTIONS = [
   { value: 'subunternehmer', label: 'Subunternehmer' },
@@ -57,26 +58,30 @@ export function ReclassifyStepSelects({
   }, [docTypesQuery.data, entityKind])
 
   const entityOptions = useMemo(() => {
+    let options = []
     if (entityKind === 'subunternehmer') {
-      return (contractorsQuery.data || []).map((row) => ({
+      options = (contractorsQuery.data || []).map((row) => ({
         value: row.id,
         label: `${row.contractor_name} ${row.contractor_first_name || ''}`.trim(),
       }))
-    }
-    if (entityKind === 'lieferant') {
-      return (suppliersQuery.data || []).map((row) => ({
+    } else if (entityKind === 'lieferant') {
+      options = (suppliersQuery.data || []).map((row) => ({
         value: row.id,
-        label: row.name || row.company,
+        label: supplierDisplayName(row),
       }))
-    }
-    if (entityKind === 'kunde') {
-      return (customersQuery.data || []).map((row) => ({
+    } else if (entityKind === 'kunde') {
+      options = (customersQuery.data || []).map((row) => ({
         value: row.id,
         label: row.company_name,
       }))
     }
-    return []
-  }, [entityKind, contractorsQuery.data, suppliersQuery.data, customersQuery.data])
+    const selectedId = String(prematchEntityId || '').trim()
+    const selectedLabel = String(prematchLabel || '').trim()
+    if (selectedId && selectedLabel && !options.some((opt) => String(opt.value) === selectedId)) {
+      options = [{ value: selectedId, label: selectedLabel }, ...options]
+    }
+    return options
+  }, [entityKind, contractorsQuery.data, suppliersQuery.data, customersQuery.data, prematchEntityId, prematchLabel])
 
   return (
     <div className="grid gap-3 md:grid-cols-3">

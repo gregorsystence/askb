@@ -13,10 +13,16 @@ classification and field extraction.
 - SHALL: Every document type has its own deterministic Boolean/heuristic
   module under `backend/app/services/matchers/`. Current modules:
   - `email_bool.py`              (mail-level classification + entity matching)
-  - `invoice_bool.py`            (invoices, supplier_invoice, subcontractor_invoice)
+  - `invoice_bool.py`            (invoices, supplier_invoice, subcontractor_invoice; incl. amount breakdown)
+  - `order_bool.py`              (purchase orders / Bestellungen)
   - `subscheine_bool.py`         (passes, certificates: A1, Stapler, Hebebuehne, Schweisserpass, Versicherung, Steuerbescheinigung)
   - `timesheet_bool.py`          (timesheets / Stundenzettel)
   - `generic_doc_bool.py`        (default fallback)
+- SHALL: Start routing exclusively via:
+  - Mail: `email_bool.evaluate_mail`
+  - Attachment/doc-type: `route.evaluate_for_doctype`
+  - Commit: `commit_route.commit_for_doctype`
+  See also `mailstage-modular-entrypoints.mdc`.
 - SHALL: Modules expose `evaluate(input_context: InputContext) -> Decision`
   from `app.services.matchers.types`.
 - SHALL: Routing for attachment field extraction happens through
@@ -40,6 +46,8 @@ classification and field extraction.
   without going through the matcher Decision contract.
 - SHALL NOT: Re-introduce ad-hoc OCR/Vision invocations outside
   `app.services.ocr_fallback` and `app.services.text_extraction`.
+- SHALL NOT: Import `invoice_amount_extract` from `email_stage.py`; use
+  `invoice_bool.extract_invoice_amount_breakdown` instead.
 
 ## Implementation guardrails
 

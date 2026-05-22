@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.models.invoice_learning_memory import InvoiceLearningMemory
 from app.schemas.invoice_policy import FinalizeContract, InvoiceInputContext, InvoiceProposalSet
+from app.services.invoice_amount_extract import normalize_invoice_amounts
 
 POLICY_VERSION = "invoice-policy-v1"
 POLICY_FIELD_STATUS_VALUES = {"provided", "derived", "allowed_empty", "missing_invalid"}
@@ -35,7 +36,6 @@ POLICY_TRACKED_FIELDS = [
     "recipient_country",
     "invoice_nr",
     "invoice_date",
-    "value_euro",
     "value_net_euro",
     "value_vat_euro",
     "value_gross_euro",
@@ -52,6 +52,17 @@ _COMPANY_NOISE_TOKENS = (
     "§13b",
     "reverse charge",
     "steuerschuld",
+    "käufer",
+    "kaeufer",
+    "nabywca",
+    "odbiorca",
+    "erwerber",
+    "verkäufer",
+    "verkaeufer",
+    "empfänger",
+    "empfaenger",
+    "rechnungsempfänger",
+    "rechnungsempfaenger",
 )
 
 
@@ -94,6 +105,8 @@ def _looks_like_noise_company(value: str | None) -> bool:
     text = _normalize_text(value)
     if not text:
         return False
+    if text.startswith("/") or text.startswith("("):
+        return True
     return any(token in text for token in _COMPANY_NOISE_TOKENS)
 
 
@@ -305,42 +318,32 @@ def evaluate_policy(
         if first and not str(final_fields.get("recipient_firstname") or "").strip():
             final_fields["recipient_firstname"] = first
 
-    total = _as_decimal(final_fields.get("value_euro"))
-    gross = _as_decimal(final_fields.get("value_gross_euro"))
-    vat = _as_decimal(final_fields.get("value_vat_euro"))
-    if total is None and gross is not None:
-        final_fields["value_euro"] = str(gross)
-        derived_fields.add("value_euro")
-        total = gross
-    if gross is None and total is not None:
-        final_fields["value_gross_euro"] = str(total)
-        derived_fields.add("value_gross_euro")
-
     if _reverse_charge_hint(context.text_german or context.text_original):
         final_fields["tax_exchange"] = True
         final_fields["value_vat_euro"] = "0.00"
         final_fields["value_vat_percent"] = "0.00"
         derived_fields.update({"tax_exchange", "value_vat_euro"})
-        if _as_decimal(final_fields.get("value_net_euro")) is None and _as_decimal(final_fields.get("value_euro")) is not None:
-            final_fields["value_net_euro"] = final_fields.get("value_euro")
-            derived_fields.add("value_net_euro")
         validation_flags.append("rule_reverse_charge_forced")
 
-    vat = _as_decimal(final_fields.get("value_vat_euro"))
-    total = _as_decimal(final_fields.get("value_euro"))
-    if vat is not None and total is not None and vat == total:
-        final_fields["value_vat_euro"] = "0.00"
-        final_fields["value_vat_percent"] = "0.00"
-        final_fields["tax_exchange"] = True
-        derived_fields.update({"tax_exchange", "value_vat_euro"})
-        validation_flags.append("vat_equals_total_corrected")
+    normalized = normalize_invoice_amounts(
+        final_fields,
+        currency=str(final_fields.get("currency") or "EUR"),
+        text=context.text_german or context.text_original,
+    )
+    for key in ("value_gross_euro", "value_net_euro", "value_vat_euro", "value_vat_percent", "tax_exchange"):
+        if key in normalized and normalized.get(key) is not None:
+            if str(final_fields.get(key)) != str(normalized.get(key)):
+                derived_fields.add(key)
+            final_fields[key] = normalized.get(key)
+    for flag in normalized.get("validation_flags") or []:
+        validation_flags.append(str(flag))
 
     if str(final_fields.get("invoice_nr") or "").strip() == "":
         required_missing.append("invoice_nr")
     if str(final_fields.get("invoice_date") or "").strip() == "":
         required_missing.append("invoice_date")
-    if _as_decimal(final_fields.get("value_euro")) is None:
-        required_missing.append("value_euro")
+    if _as_decimal(final_fields.get("value_gross_euro")) is None:
+        required_missing.append("value_gross_euro")
     if str(final_fields.get("recipient_company") or "").strip() == "" and str(final_fields.get("recipient_name") or "").strip() == "":
         required_missing.append("recipient_company_or_recipient_name")
     if str(final_fields.get("sender_company") or "").strip() == "" and str(final_fields.get("sender_name") or "").strip() == "":
@@ -375,8 +378,8 @@ def evaluate_policy(
             field_status[field] = "derived"
             derived_fields.add(field)
             continue
-        if field == "value_net_euro" and _as_decimal(final_fields.get("value_euro")) is not None and bool(final_fields.get("tax_exchange")):
-            final_fields["value_net_euro"] = final_fields.get("value_euro")
+        if field == "value_net_euro" and _as_decimal(final_fields.get("value_gross_euro")) is not None and bool(final_fields.get("tax_exchange")):
+            final_fields["value_net_euro"] = final_fields.get("value_gross_euro")
             field_status[field] = "derived"
             derived_fields.add(field)
             continue

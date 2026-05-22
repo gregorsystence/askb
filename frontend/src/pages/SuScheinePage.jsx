@@ -1,8 +1,14 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { contractorsApi, documentsApi } from '../lib/api'
 import { suscheineApi } from '../lib/suscheine'
 import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
+import { DocumentViewSwitcher, looksPolishOriginal } from '../features/document-viewer/DocumentViewSwitcher'
+import {
+  InlineEditDateField,
+  InlineEditSelectField,
+  useInlineFieldEdit,
+} from '../features/inline-edit'
 
 function formatDate(value) {
   if (!value) return '—'
@@ -58,6 +64,7 @@ function expiryStatus(validUntil) {
 }
 
 function certColor(status) {
+  if (status === 'n/a') return 'border-border-glow/40 bg-bg-base/30 text-text-muted'
   if (status === 'expired') return 'border-danger/50 bg-danger/10 text-danger'
   if (status === 'soon') return 'border-warning/50 bg-warning/15 text-warning'
   if (status === 'ok') return 'border-success/50 bg-success/10 text-success'
@@ -66,6 +73,7 @@ function certColor(status) {
 }
 
 function certText(status) {
+  if (status === 'n/a') return 'ohne Ablauf'
   if (status === 'expired') return 'abgelaufen'
   if (status === 'soon') return 'bald ablaufend'
   if (status === 'ok') return 'ok'
@@ -124,7 +132,71 @@ function MetaField({ label, value }) {
   )
 }
 
+function documentTypeHasExpiry(doc, docTypeMap) {
+  const type = docTypeMap.get(String(doc.document_type_id))
+  return type?.has_expiry !== false
+}
+
+function ExpandedSuScheinePanel({ doc, docTypeMap, docTypeOptions, owner, editor, fileBlobLoader }) {
+  const germanText = stripMarkdownBold(doc.translation_text_de)
+  const polishText = String(doc.ocr_text || '')
+  const showPolish = looksPolishOriginal(polishText) && polishText.trim() !== germanText.trim()
+  const hasExpiry = documentTypeHasExpiry(doc, docTypeMap)
+
+  return (
+    <div className="grid gap-4 xl:grid-cols-[58%_42%]">
+      <DocumentViewSwitcher
+        doc={doc}
+        fileBlobLoader={fileBlobLoader}
+        germanText={germanText}
+        polishText={polishText}
+        showPolish={showPolish}
+        minContentHeight={960}
+        textRows={42}
+      />
+      <div className="space-y-3">
+        <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Bearbeitbare Felder</p>
+        <div className="grid gap-2 sm:grid-cols-2">
+          <InlineEditDateField
+            editor={editor}
+            recordId={doc.id}
+            field="valid_from"
+            label="Dokumentdatum"
+            value={doc.valid_from}
+          />
+          {hasExpiry ? (
+            <InlineEditDateField
+              editor={editor}
+              recordId={doc.id}
+              field="valid_until"
+              label="Ablaufdatum"
+              value={doc.valid_until}
+            />
+          ) : null}
+          <div className="sm:col-span-2">
+            <InlineEditSelectField
+              editor={editor}
+              recordId={doc.id}
+              field="document_type_id"
+              label="Dokumenttyp"
+              value={doc.document_type_id ? String(doc.document_type_id) : ''}
+              options={docTypeOptions}
+              formatDisplay={(val) => {
+                const type = docTypeMap.get(String(val))
+                return type?.label_de || type?.code || '—'
+              }}
+            />
+          </div>
+        </div>
+        <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Dokumentinformationen</p>
+        <ExpandedDocumentMeta doc={doc} docTypeMap={docTypeMap} owner={owner} />
+      </div>
+    </div>
+  )
+}
+
 function ExpandedDocumentMeta({ doc, docTypeMap, owner }) {
+  const hasExpiry = documentTypeHasExpiry(doc, docTypeMap)
   const fields = [
     ['Dateiname', displayFilename(doc)],
     ['Original', doc.original_filename],
@@ -135,7 +207,7 @@ function ExpandedDocumentMeta({ doc, docTypeMap, owner }) {
     ['Name', contractorDisplayName(owner)],
     ['Erfassung', formatDate(doc.created_at)],
     ['Dokumentdatum', formatDate(doc.valid_from)],
-    ['Ablaufdatum', formatDate(doc.valid_until)],
+    ...(hasExpiry ? [['Ablaufdatum', formatDate(doc.valid_until)]] : []),
     ['Dateistatus', fileStatusLabel(doc.file_status)],
     ['Quelle', doc.source],
     ['MIME', doc.mime_type],
@@ -169,6 +241,7 @@ function ExpandedDocumentMeta({ doc, docTypeMap, owner }) {
 }
 
 export function SuScheinePage() {
+  const qc = useQueryClient()
   const [q, setQ] = useState('')
   const [ownerFilter, setOwnerFilter] = useState('contractor')
   const [expandedRows, setExpandedRows] = useState({})
@@ -177,6 +250,20 @@ export function SuScheinePage() {
   const [viewerLoading, setViewerLoading] = useState(false)
   const [viewerError, setViewerError] = useState('')
   const [reclassifyDoc, setReclassifyDoc] = useState(null)
+
+  const fileBlobLoader = useCallback((id) => documentsApi.fileBlob(id), [])
+
+  const inlineEdit = useInlineFieldEdit({
+    onSave: async ({ recordId, field, value }) => {
+      const payload = { [field]: value ?? null }
+      await documentsApi.patch(recordId, payload)
+      await qc.invalidateQueries({ queryKey: ['suscheine-list'] })
+    },
+    parsers: {
+      parseFieldValue: (_field, draft) => (draft === '' ? null : draft),
+    },
+    formatError: readableError,
+  })
 
   const docsQuery = useQuery({
     queryKey: ['suscheine-list', ownerFilter, q],
@@ -207,6 +294,15 @@ export function SuScheinePage() {
     for (const row of contractorsQuery.data || []) map.set(String(row.id), row)
     return map
   }, [contractorsQuery.data])
+
+  const docTypeOptions = useMemo(
+    () =>
+      (docTypesQuery.data || []).map((row) => ({
+        value: String(row.id),
+        label: row.label_de || row.code || String(row.id),
+      })),
+    [docTypesQuery.data],
+  )
 
   const rows = useMemo(() => {
     const query = q.trim().toLowerCase()
@@ -345,6 +441,7 @@ export function SuScheinePage() {
                 <col className="w-[9%]" />
                 <col className="w-[9%]" />
                 <col className="w-[7%]" />
+                <col className="w-[8%]" />
               </colgroup>
               <thead className="bg-bg-elev/60 text-text-muted uppercase tracking-[0.16em]">
                 <tr className="border-b border-border-glow/60">
@@ -356,21 +453,23 @@ export function SuScheinePage() {
                   <th className="px-2 py-2 text-left">Status</th>
                   <th className="px-2 py-2 text-left">Datei</th>
                   <th className="px-2 py-2 text-left">Viewer</th>
+                  <th className="px-2 py-2 text-left">Aktion</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((doc) => {
                   const owner = contractorMap.get(String(doc.owner_id))
                   const expanded = Boolean(expandedRows[doc.id])
-                  const germanText = stripMarkdownBold(doc.translation_text_de)
-                  const expiry = expiryStatus(doc.valid_until)
+                  const hasExpiry = documentTypeHasExpiry(doc, docTypeMap)
+                  const expiry = hasExpiry ? expiryStatus(doc.valid_until) : 'n/a'
                   return (
                     <Fragment key={doc.id}>
                       <tr
                         className="cursor-pointer border-b border-border-glow/40 align-top hover:bg-bg-elev/30"
-                        onClick={() =>
+                        onClick={() => {
+                          inlineEdit.resetAllFields()
                           setExpandedRows((prev) => ({ ...prev, [doc.id]: !prev[doc.id] }))
-                        }
+                        }}
                       >
                         <td className="px-2 py-2.5">
                           <p className="text-sm font-semibold leading-snug text-text-primary">
@@ -396,7 +495,7 @@ export function SuScheinePage() {
                           <p className="mt-1 text-[10px] text-text-muted">Erfassung {formatDate(doc.created_at)}</p>
                         </td>
                         <td className="px-2 py-2.5 text-sm font-semibold text-text-primary">
-                          {formatDate(doc.valid_until)}
+                          {hasExpiry ? formatDate(doc.valid_until) : '—'}
                         </td>
                         <td className="px-2 py-2.5">
                           <span className={`inline-flex rounded border px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] ${certColor(expiry)}`}>
@@ -416,30 +515,30 @@ export function SuScheinePage() {
                             Popup
                           </button>
                         </td>
+                        <td className="px-2 py-2.5">
+                          <button
+                            type="button"
+                            className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-text-primary hover:bg-accent-soft/10"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              setReclassifyDoc(doc)
+                            }}
+                          >
+                            Reklass.
+                          </button>
+                        </td>
                       </tr>
                       {expanded && (
                         <tr className="border-b border-border-glow/40 bg-bg-elev/30">
-                          <td colSpan={8} className="px-3 py-4">
-                            <div className="grid gap-4 lg:grid-cols-2">
-                              <div className="rounded border border-border-glow bg-bg-base/40 p-4">
-                                <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">
-                                  Deutsch (Übersetzung)
-                                </p>
-                                <textarea
-                                  readOnly
-                                  value={germanText || '—'}
-                                  rows={Math.max(4, (germanText || '—').split('\n').length + 1)}
-                                  className="mt-2 w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-sm leading-relaxed text-text-primary outline-none"
-                                  onClick={(event) => event.stopPropagation()}
-                                />
-                              </div>
-                              <div className="rounded border border-border-glow bg-bg-base/40 p-4">
-                                <p className="mb-3 text-[10px] uppercase tracking-[0.18em] text-text-muted">
-                                  Dokumentinformationen
-                                </p>
-                                <ExpandedDocumentMeta doc={doc} docTypeMap={docTypeMap} owner={owner} />
-                              </div>
-                            </div>
+                          <td colSpan={9} className="px-3 py-4">
+                            <ExpandedSuScheinePanel
+                              doc={doc}
+                              docTypeMap={docTypeMap}
+                              docTypeOptions={docTypeOptions}
+                              owner={owner}
+                              editor={inlineEdit}
+                              fileBlobLoader={fileBlobLoader}
+                            />
                             <div className="mt-3">
                               <button
                                 type="button"
@@ -460,7 +559,7 @@ export function SuScheinePage() {
                 })}
                 {!rows.length && (
                   <tr>
-                    <td colSpan={8} className="px-2 py-4 text-sm text-text-muted">
+                    <td colSpan={9} className="px-2 py-4 text-sm text-text-muted">
                       Keine passenden Einträge.
                     </td>
                   </tr>
@@ -490,7 +589,7 @@ export function SuScheinePage() {
                   <a
                     className="rounded border border-accent-soft/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
                     href={viewerBlobUrl}
-                    download={selectedDoc?.original_filename || 'dokument'}
+                    download={selectedDoc?.new_filename || selectedDoc?.original_filename || 'dokument'}
                   >
                     Download
                   </a>
@@ -545,12 +644,18 @@ export function SuScheinePage() {
       <ReclassifyDialog
         open={Boolean(reclassifyDoc)}
         onClose={() => setReclassifyDoc(null)}
+        title="Nachweis rekklassifizieren"
+        subtitle={
+          reclassifyDoc
+            ? `${displayFilename(reclassifyDoc)} · ${contractorDisplayName(contractorMap.get(String(reclassifyDoc.owner_id)))}`
+            : ''
+        }
         scope="committed-document"
         targetId={reclassifyDoc?.id || ''}
         initialDocumentTypeCode={docTypeMap.get(String(reclassifyDoc?.document_type_id || ''))?.code || ''}
         initialEntityKind={reclassifyDoc?.owner_kind === 'contractor' ? 'subunternehmer' : reclassifyDoc?.owner_kind || 'unknown'}
         initialPrematchEntityId={reclassifyDoc?.owner_id || ''}
-        onApplied={() => docsQuery.refetch()}
+        onApplied={() => qc.invalidateQueries({ queryKey: ['suscheine-list'] })}
       />
     </div>
   )

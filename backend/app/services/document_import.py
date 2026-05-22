@@ -42,6 +42,7 @@ from app.services.doc_type_registry import is_subscheine_code, normalize_doc_typ
 from app.services.matchers.route import evaluate_for_doctype
 from app.services.matchers.types import InputContext
 from app.services.text_extraction import (
+    ExtractedMetadata,
     extract_metadata,
     extract_text_from_pdf_bytes,
     translate_to_german,
@@ -728,11 +729,27 @@ def _process_single_file(
         if pdf_read.vision_metadata is not None:
             extracted = pdf_read.vision_metadata
         else:
-            extracted = extract_metadata(
-                text=pdf_read.text_german or pdf_read.text_original,
-                filename=file_name,
-                contractor_hint=contractor_name,
+            # Phase B: subscheine classification via evaluate_for_doctype (text-first).
+            route_decision = evaluate_for_doctype(
+                InputContext(
+                    doc_type_code="other_proof",
+                    text_original=pdf_read.text_original,
+                    text_german=pdf_read.text_german,
+                    attachment_filename=file_name,
+                )
             )
+            cert_type = route_decision.accepted_fields.get("cert_type")
+            if cert_type:
+                extracted = ExtractedMetadata(
+                    document_type_code=normalize_doc_type_code(str(cert_type)),
+                    confidence=0.85,
+                )
+            else:
+                extracted = extract_metadata(
+                    text=pdf_read.text_german or pdf_read.text_original,
+                    filename=file_name,
+                    contractor_hint=contractor_name,
+                )
         doc_type_code = normalize_doc_type_code(getattr(extracted, "document_type_code", None))
         # SharePoint-Scheineimport: immer Subscheine-Matcher laufen lassen (auch bei other/leer).
         route_code = doc_type_code if is_subscheine_code(doc_type_code) else "other_proof"
@@ -752,6 +769,10 @@ def _process_single_file(
             extracted.document_type_code = doc_type_code
         issue_date = schein_decision.accepted_fields.get("issue_date")
         expiry_date = schein_decision.accepted_fields.get("expiry_date")
+        from app.services.matchers.subscheine_bool import CERT_TYPES_NO_EXPIRY
+
+        if str(schein_decision.accepted_fields.get("cert_type") or "") in CERT_TYPES_NO_EXPIRY:
+            expiry_date = None
         schein_number = schein_decision.accepted_fields.get("schein_number")
         if issue_date and not extracted.issue_date:
             try:

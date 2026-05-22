@@ -126,14 +126,12 @@ export const documentsApi = {
   documentTypes: () => api.get('/documents/document-types').then((r) => r.data),
   listInvoices: (params = {}) => api.get('/documents/invoices', { params }).then((r) => r.data),
   invoiceConsistency: (params = {}) => api.get('/documents/invoices/consistency', { params }).then((r) => r.data),
-  hydrateMissingInvoices: (payload = {}) => api.post('/documents/invoices/hydrate-missing', payload).then((r) => r.data),
   getInvoice: (documentId) => api.get(`/documents/${documentId}/invoice`).then((r) => r.data),
   upsertInvoice: (documentId, payload) => api.put(`/documents/${documentId}/invoice`, payload).then((r) => r.data),
   upsertInvoiceById: (invoiceId, payload) =>
     api.put(`/documents/invoices/${invoiceId}`, payload).then((r) => r.data),
   deleteInvoiceById: (invoiceId, { mode = 'db_only' } = {}) =>
     api.delete(`/documents/invoices/${invoiceId}`, { params: { mode } }).then((r) => r.data),
-  hydrateInvoice: (documentId) => api.post(`/documents/${documentId}/invoice/hydrate-missing`, {}).then((r) => r.data),
   pushInvoice: (documentId, payload = {}) =>
     api.post(`/documents/${documentId}/invoice/push`, payload).then((r) => r.data),
   invoiceFileBlob: (invoiceId) =>
@@ -158,6 +156,7 @@ export const documentsApi = {
         blob: r.data,
         contentType: r.headers?.['content-type'] || '',
       })),
+  patch: (id, payload) => api.patch(`/documents/${id}`, payload).then((r) => r.data),
   listCustomerDocuments: (params = {}) =>
     api.get('/documents-customer', { params }).then((r) => r.data),
 }

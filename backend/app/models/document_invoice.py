@@ -58,7 +58,6 @@ class DocumentInvoice(Base, TimestampMixin, SoftDeleteMixin):
     bb_last_pull_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     bb_last_action: Mapped[str | None] = mapped_column(String(64), nullable=True)
     bb_last_response: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
-    value_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     value_net_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     value_vat_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     value_vat_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)

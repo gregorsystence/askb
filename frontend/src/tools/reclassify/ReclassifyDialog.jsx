@@ -16,6 +16,8 @@ export function ReclassifyDialog({
   onClose,
   scope,
   targetId,
+  title = 'Neuklassifizieren',
+  subtitle = '',
   initialDocumentTypeCode = '',
   initialEntityKind = 'unknown',
   initialPrematchEntityId = '',
@@ -94,8 +96,8 @@ export function ReclassifyDialog({
       >
         <div className="flex items-start justify-between gap-3 border-b border-border-glow pb-3">
           <div>
-            <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Neuklassifizieren</p>
-            <p className="mt-1 text-sm text-text-primary">{scope} · {targetId}</p>
+            <p className="text-xs uppercase tracking-[0.24em] text-text-muted">{title}</p>
+            <p className="mt-1 text-sm text-text-primary">{subtitle || `${scope} · ${targetId}`}</p>
           </div>
           <button type="button" className="askb-input px-3 py-1 text-xs" onClick={onClose}>Schließen</button>
         </div>

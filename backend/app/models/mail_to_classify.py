@@ -24,6 +24,7 @@ class MailToClassify(Base, TimestampMixin):
     sender_email: Mapped[str | None] = mapped_column(String(255), nullable=True)
     sender_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    direction: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
     has_attachments: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     source_folder_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     source_folder_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)

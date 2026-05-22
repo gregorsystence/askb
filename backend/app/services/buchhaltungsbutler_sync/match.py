@@ -47,12 +47,11 @@ def _name_matches(counterparty: str | None, sender_company: str | None, sender_n
     return any(cp in cand or cand in cp for cand in candidates)
 
 
-def _amount_matches(remote_amount: Any, gross: Decimal | None, euro: Decimal | None) -> bool:
+def _amount_matches(remote_amount: Any, gross: Decimal | None) -> bool:
     remote = _parse_decimal(remote_amount)
-    local = gross if gross is not None else euro
-    if remote is None or local is None:
+    if remote is None or gross is None:
         return True
-    return abs(remote - local) <= Decimal("0.01")
+    return abs(remote - gross) <= Decimal("0.01")
 
 
 def _date_matches(remote_date: Any, invoice_date: date | None) -> bool:
@@ -82,11 +81,10 @@ def score_receipt_match(
     sender_company: str | None,
     sender_name: str | None,
     value_gross_euro: Decimal | None,
-    value_euro: Decimal | None,
     invoice_date: date | None,
 ) -> str:
     name_ok = _name_matches(receipt.get("counterparty"), sender_company, sender_name)
-    amount_ok = _amount_matches(receipt.get("amount"), value_gross_euro, value_euro)
+    amount_ok = _amount_matches(receipt.get("amount"), value_gross_euro)
     date_ok = _date_matches(receipt.get("date"), invoice_date)
     if name_ok and amount_ok and date_ok:
         return "exact"
@@ -101,7 +99,6 @@ def derive_from_receipts(
     sender_company: str | None,
     sender_name: str | None,
     value_gross_euro: Decimal | None,
-    value_euro: Decimal | None,
     invoice_date: date | None,
 ) -> DerivedStatus:
     derived = DerivedStatus(matches=rows)
@@ -123,7 +120,6 @@ def derive_from_receipts(
         sender_company=sender_company,
         sender_name=sender_name,
         value_gross_euro=value_gross_euro,
-        value_euro=value_euro,
         invoice_date=invoice_date,
     )
     derived.bb_present = True

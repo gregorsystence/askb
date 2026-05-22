@@ -6,8 +6,10 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from app.services.matchers.classify_attachment import classify_attachment_after_text
 from app.services.matchers.route import evaluate_for_doctype
 from app.services.matchers.types import Decision, InputContext
+from app.tools.reclassify.doc_types.registry import field_schema_for_code
 
 
 @dataclass(slots=True)
@@ -30,8 +32,18 @@ def classify_document_for_reclassification(
     extracted_features: dict[str, Any] | None = None,
     field_schema: list[dict[str, Any]] | None = None,
 ) -> ClassifyDocumentResult:
+    classify_meta = classify_attachment_after_text(
+        db=db,
+        subject=None,
+        sender=sender_email,
+        body_hint=None,
+        attachment_name=attachment_filename,
+        text_original=text_original,
+        text_german=text_german,
+    )
+    routed_code = str(classify_meta.get("classification_hint") or document_type_code or "").strip()
     ctx = InputContext(
-        doc_type_code=document_type_code,
+        doc_type_code=routed_code or document_type_code,
         text_original=text_original or "",
         text_german=text_german,
         ocr_status="done" if (text_original or "").strip() else "queued",
@@ -43,4 +55,6 @@ def classify_document_for_reclassification(
         extracted_features=dict(extracted_features or {}),
     )
     decision = evaluate_for_doctype(ctx, db=db)
-    return ClassifyDocumentResult(decision=decision, field_schema=list(field_schema or []))
+    schema_code = routed_code or document_type_code
+    schema = list(field_schema or field_schema_for_code(schema_code))
+    return ClassifyDocumentResult(decision=decision, field_schema=schema)

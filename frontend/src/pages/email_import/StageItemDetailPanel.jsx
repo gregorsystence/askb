@@ -18,6 +18,15 @@ export function StageItemDetailPanel({ row, hierarchyStep, research }) {
   const sender = emailFirst?.sender || {}
   const docTerms = emailFirst?.doc_type_terms || {}
   const recipientHints = Array.isArray(emailFirst?.recipient_hints) ? emailFirst.recipient_hints : []
+  const recipientAddresses = Array.isArray(emailFirst?.recipient_addresses)
+    ? emailFirst.recipient_addresses
+    : Array.isArray(row?.matching_reasons?.recipient_addresses)
+      ? row.matching_reasons.recipient_addresses
+      : recipientHints
+  const counterpartyEmails = Array.isArray(row?.matching_reasons?.counterparty_emails)
+    ? row.matching_reasons.counterparty_emails
+    : []
+  const mailDirection = row?.direction || row?.matching_reasons?.mail_direction || ''
   const identityCandidates = Array.isArray(row?.matching_reasons?.identity_candidates)
     ? row.matching_reasons.identity_candidates
     : []
@@ -73,6 +82,20 @@ export function StageItemDetailPanel({ row, hierarchyStep, research }) {
             <p className="text-text-primary">
               Recipient Hints: {recipientHints.join(', ') || '—'}
             </p>
+            <p className="text-text-primary">
+              Empfänger (To/Cc): {recipientAddresses.join(', ') || '—'}
+            </p>
+            {!!counterpartyEmails.length && (
+              <p className="text-text-muted">
+                Counterparty-Match:{' '}
+                <span className="text-text-primary">{counterpartyEmails.join(', ')}</span>
+              </p>
+            )}
+            {!!mailDirection && (
+              <p className="text-text-muted">
+                Richtung: <span className="text-text-primary">{mailDirection === 'sent' ? 'Postausgang' : 'Posteingang'}</span>
+              </p>
+            )}
           </div>
           <div className="rounded border border-accent-soft/30 bg-bg-base/30 p-2">
             <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Schritt: Entität / Prematch</p>
@@ -115,6 +138,11 @@ export function StageItemDetailPanel({ row, hierarchyStep, research }) {
             <p className="text-text-muted">
               Ordnerpfad: <span className="break-all text-text-primary">{row.source_folder_path || '—'}</span>
             </p>
+            {!!mailDirection && (
+              <p className="text-text-muted">
+                Richtung: <span className="text-text-primary">{mailDirection === 'sent' ? 'Postausgang' : 'Posteingang'}</span>
+              </p>
+            )}
             <p className="text-text-muted">
               Matching Reasons:{' '}
               <span className="text-text-primary break-all">{truncateJson(row.matching_reasons || {})}</span>

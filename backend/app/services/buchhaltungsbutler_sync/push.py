@@ -27,7 +27,7 @@ def _format_date(value: date | None) -> str | None:
 
 def build_upload_payload(row: DocumentInvoice) -> dict[str, str]:
     counterparty = (row.sender_company or row.sender_name or "").strip()
-    amount = row.value_gross_euro if row.value_gross_euro is not None else row.value_euro
+    amount = row.value_gross_euro
     payload = {
         "type": "invoice inbound",
         "counterparty": counterparty,

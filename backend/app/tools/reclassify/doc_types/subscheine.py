@@ -31,6 +31,15 @@ FIELD_SCHEMA: list[dict[str, Any]] = [
     {"key": "notes", "label": "Notizen", "type": "text"},
 ]
 
+_NO_EXPIRY_DOC_TYPES = frozenset({"lift_platform_license", "lift_certificate", "trade_registration"})
+
+
+def field_schema_for_doc_type(document_type_code: str) -> list[dict[str, Any]]:
+    code = str(document_type_code or "").strip().lower()
+    if code in _NO_EXPIRY_DOC_TYPES:
+        return [row for row in FIELD_SCHEMA if row["key"] != "valid_until"]
+    return list(FIELD_SCHEMA)
+
 
 def persist_stage(
     db: Session,
@@ -89,26 +98,34 @@ def persist_committed(
     if document is None:
         raise ValueError("committed_document_required")
 
-    doc_type_id = target.resolve_document_type_id(db, document_type_code)
-    if doc_type_id:
-        document.document_type_id = doc_type_id
-    fields = {**dict(decision.accepted_fields or {}), **dict(user_fields or {})}
-    if fields.get("valid_from") and hasattr(document, "valid_from"):
-        document.valid_from = fields.get("valid_from")
-    if fields.get("valid_until") and hasattr(document, "valid_until"):
-        document.valid_until = fields.get("valid_until")
-    if fields.get("document_number") and hasattr(document, "reference_no"):
-        document.reference_no = fields.get("document_number")
-    if fields.get("notes") and hasattr(document, "notes"):
-        document.notes = fields.get("notes")
-    if target.text_original:
-        document.ocr_text = target.text_original
-    if target.text_german:
-        document.translation_text_de = target.text_german
-    if prematch_entity_id and entity_kind == "subunternehmer":
+    from app.services.matchers.commit_route import CommitTarget, commit_for_doctype
+
+    result = commit_for_doctype(
+        db,
+        doc_type_code=document_type_code,
+        decision=decision,
+        target=CommitTarget(
+            scope="committed",
+            owner_kind=str(entity_kind or document.owner_kind or ""),
+            owner_id=document.owner_id,
+            file_path=document.file_path,
+            original_filename=document.original_filename,
+            mime_type=document.mime_type,
+            size_bytes=document.size_bytes,
+            content_hash=document.content_hash,
+            ocr_text=target.text_original or document.ocr_text,
+            notes=str((user_fields or {}).get("notes") or ""),
+        ),
+        user_fields=user_fields,
+    )
+    if result.document_id and prematch_entity_id and entity_kind == "subunternehmer":
         from uuid import UUID
 
         document.owner_kind = "contractor"
         document.owner_id = UUID(prematch_entity_id)
+    if target.text_original:
+        document.ocr_text = target.text_original
+    if target.text_german:
+        document.translation_text_de = target.text_german
     db.flush()
     return {"scope": "committed-document", "document_id": str(document.id)}

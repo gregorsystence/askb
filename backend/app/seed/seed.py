@@ -56,7 +56,7 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
     {
         "code": DocumentTypeCode.lift_platform_license.value,
         "label_de": "Hebebuehnenschein",
-        "has_expiry": True,
+        "has_expiry": False,
         "is_mandatory_default": True,
     },
     {

@@ -3,12 +3,10 @@ from __future__ import annotations
 
 import inspect
 
-from app.core.db import SessionLocal
 from app.services.email_stage import _validate_confirmable, batch_commit_stage_items
 from app.services.matchers.invoice_bool import (
     _looks_person_name_line,
     _pick_mandant_contact,
-    resolve_mandant_recipient_contact_prefill,
 )
 
 
@@ -40,47 +38,22 @@ def _assert_contact_picker() -> None:
     picked = _pick_mandant_contact(
         [
             _ContactStub(first_name="Max", last_name="Muster", position="Buchhaltung"),
-            _ContactStub(first_name="Kai", last_name="Bischoff", position="Ansprechpartner"),
+            _ContactStub(first_name="Anna", last_name="Schmidt", position="Ansprechpartner"),
         ]
     )
-    assert picked.last_name == "Bischoff", picked
-    assert picked.first_name == "Kai", picked
+    assert picked.last_name == "Schmidt", picked
+    assert picked.first_name == "Anna", picked
 
     picked_single = _pick_mandant_contact([_ContactStub(first_name="Anna", last_name="Schmidt")])
     assert picked_single.last_name == "Schmidt", picked_single
 
-    assert _looks_person_name_line("Bischoff") is True
-    assert _looks_person_name_line("ASKB Anlagenservice") is False
-
-
-def _assert_db_prefill() -> None:
-    db = SessionLocal()
-    try:
-        prefill = resolve_mandant_recipient_contact_prefill(
-            db,
-            mandant_id=None,
-            recipient_company="ASKB Anlagenservice",
-        )
-        if prefill:
-            assert prefill.get("recipient_name") == "Bischoff", prefill
-            assert prefill.get("recipient_firstname") == "Kai", prefill
-        else:
-            print("skip_db_prefill:no_main_mandant_in_db")
-
-        blocked = resolve_mandant_recipient_contact_prefill(
-            db,
-            mandant_id=None,
-            recipient_company="Bischoff",
-        )
-        assert blocked == {}, blocked
-    finally:
-        db.close()
+    assert _looks_person_name_line("Schmidt") is True
+    assert _looks_person_name_line("Beispiel GmbH") is False
 
 
 def main() -> None:
     _assert_commit_contract()
     _assert_contact_picker()
-    _assert_db_prefill()
     print("recipient_contact_prefill_smoke_ok")
 
 

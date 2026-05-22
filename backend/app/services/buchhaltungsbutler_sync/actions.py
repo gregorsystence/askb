@@ -23,7 +23,6 @@ from app.services.document_invoices import get_invoice_by_id, list_invoice_rows
 
 
 def serialize_invoice_row(row: DocumentInvoice) -> dict[str, Any]:
-    amount = row.value_gross_euro if row.value_gross_euro is not None else row.value_euro
     return {
         "id": str(row.id),
         "document_id": str(row.document_id) if row.document_id else None,
@@ -33,7 +32,6 @@ def serialize_invoice_row(row: DocumentInvoice) -> dict[str, Any]:
         "sender_name": row.sender_name,
         "sender_type": row.sender_type,
         "value_gross_euro": str(row.value_gross_euro) if row.value_gross_euro is not None else None,
-        "value_euro": str(row.value_euro) if row.value_euro is not None else None,
         "classification_status": row.classification_status,
         "paid_status": row.paid_status,
         "bb_sync_status": row.bb_sync_status,
@@ -222,7 +220,6 @@ def action_check_present(db: Session, *, invoice_id: UUID) -> SyncActionResult:
             sender_company=row.sender_company,
             sender_name=row.sender_name,
             value_gross_euro=row.value_gross_euro,
-            value_euro=row.value_euro,
             invoice_date=row.invoice_date,
         )
         row.bb_present = bool(derived.bb_present)

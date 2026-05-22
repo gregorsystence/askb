@@ -66,7 +66,7 @@ def evaluate_for_doctype(ctx: InputContext, *, db: Any = None) -> Decision:
     if code in _INVOICE_CODES:
         from app.services.matchers import invoice_bool
 
-        return invoice_bool.evaluate(ctx)
+        return invoice_bool.evaluate(ctx, db=db)
     if code in _SUBSCHEINE_CODES or normalize_doc_type_code(ctx.doc_type_code) in {
         "a1",
         "first_aid_certificate",

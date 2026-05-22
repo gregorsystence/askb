@@ -1,0 +1,66 @@
+---
+description: Modular Mail-Stage Klassifizierung, Feldextraktion und Commit über Start-Endpunkte
+alwaysApply: true
+---
+
+# Mail-Stage Modular Entrypoints (Klassifizierung + Commit)
+
+Diese Regel ergänzt `mailstage-doctype-module-policy.mdc` und gilt für alle
+neue Klassifizierungs-, Heuristik- und Commit-Logik (inkl. Popup-Klassifizierung UX).
+
+## Dateistruktur (SHALL)
+
+| Bereich | Start-Endpunkt | Modul(e) | Aufgabe |
+|---------|----------------|----------|---------|
+| Mail-Level | `email_bool.evaluate_mail` | `email_bool.py` | Doc-Type-Hint, Entity-Matching, Mail-Knoten |
+| Anhang / Doc-Type | `route.evaluate_for_doctype` | `invoice_bool.py`, `order_bool.py`, `subscheine_bool.py`, `timesheet_bool.py`, `contract_bool.py`, `bank_statement_bool.py`, `generic_doc_bool.py` | Feldextraktion, Bool-Kette, `Decision` |
+| Commit / Persistenz | `commit_route.commit_for_doctype` | `commit_route.py` + doc-type Handler | Schreiben in Zieltabellen / Storage |
+| Attachment-Klassifizierung (API) | `classify_attachment.classify_attachment_after_text` | delegiert an `evaluate_for_doctype` | Einheitlicher Klassifizierungsstart nach Text |
+
+**Naming:** Es gibt **keine** Dateien `bool_invoices.py` / `bool_bestellung.py`.
+Korrekte Namen:
+
+- Rechnungen → `backend/app/services/matchers/invoice_bool.py`
+- Bestellungen → `backend/app/services/matchers/order_bool.py`
+
+## Heuristik-Platzierung (SHALL)
+
+- SHALL: Doc-Type-spezifische Heuristiken (Rechnungsnr., Datum, Beträge, Bestellnr., …)
+  ausschließlich im jeweiligen `*_bool.py`-Modul implementieren oder als exportierte
+  Helper aus diesem Modul bereitstellen.
+- SHALL: Rechnungsbeträge (Netto/USt/Brutto, Abrechnungszusammenfassung, USt-Triangulation)
+  über `invoice_bool.extract_invoice_amount_breakdown` / Knoten
+  `amounts_consistent_net_vat_gross` — **nicht** direkt aus `email_stage.py`.
+- SHALL: Bestellungs-Heuristiken (Bestellnr., Positionen, Guards) nur in `order_bool.py`.
+- MAY: Shared Low-Level-Parser unter `backend/app/services/` (z. B.
+  `invoice_amount_extract.py`) existieren, dürfen aber **nur** von
+  `invoice_bool.py` (oder Tests/Repair-Scripts) importiert werden — nicht von
+  `email_stage.py` oder Frontend.
+
+## Start-Endpunkt-Regel (SHALL)
+
+1. **Klassifizierung:** Immer über `evaluate_mail` (Mail) oder `evaluate_for_doctype`
+   (Anhang/Doc-Type) starten — nie parallele Ad-hoc-Ketten in Routes/Pages.
+2. **Commit:** Immer über `commit_for_doctype` — kein doc-type-spezifisches
+   Schreiben in `email_stage.py`.
+3. **Ergebnis:** Jeder Start-Endpunkt liefert `Decision` / `MailDecision` mit
+   `nodes`, `accepted_fields`, `required_missing`, `blocking_reasons`.
+4. **Popup-Klassifizierung (UX):** UI liest/schreibt nur über Mail-Stage-API;
+   Backend-Pfad bleibt derselbe Start-Endpunkt. Keine zweite Heuristik-Kopie im Frontend.
+
+## SHALL NOT
+
+- SHALL NOT: Doc-Type-Heuristiken in `email_stage.py`, API-Routes oder Frontend duplizieren.
+- SHALL NOT: Lieferanten-spezifische Hardcodes (z. B. einzelne Vendor-Namen) in
+  Orchestrierungsschichten — nur generische Label/Regex-Heuristiken in Bool-Modulen.
+- SHALL NOT: LLM-Output direkt persistieren ohne Revalidierung durch dieselbe Bool-Kette.
+- SHALL NOT: Commit-Logik ohne `Decision`-Contract und ohne Routing über `commit_for_doctype`.
+
+## Neues Doc-Type / neues Feld (Checkliste)
+
+1. Bool-Modul anlegen oder erweitern (`evaluate(ctx) -> Decision`).
+2. In `route.py` registrieren (`evaluate_for_doctype`).
+3. Commit-Handler in `commit_route.py` (falls persistiert).
+4. Buzzwords generisch in `document_value_buzzwords` (kein Vendor-Hardcode).
+5. Smoke unter `backend/scripts/` oder `backend/tests/`.
+6. `email_stage.py` nur Orchestrierung: ruft Start-Endpunkte auf, persistiert keine eigene Heuristik.

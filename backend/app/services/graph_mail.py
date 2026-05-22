@@ -29,6 +29,7 @@ class GraphMessage:
     body_preview: str | None
     has_attachments: bool
     parent_folder_id: str | None = None
+    to_recipients: list[str] | None = None
 
 
 @dataclass
@@ -115,6 +116,28 @@ class GraphMailClient:
                     return {}
             return {}
 
+    _GRAPH_MESSAGE_SELECT = (
+        "id,internetMessageId,subject,from,toRecipients,ccRecipients,"
+        "receivedDateTime,sentDateTime,bodyPreview,hasAttachments,parentFolderId"
+    )
+
+    @staticmethod
+    def _extract_recipient_addresses(raw: dict[str, Any]) -> list[str]:
+        out: list[str] = []
+        for key in ("toRecipients", "ccRecipients"):
+            rows = raw.get(key) or []
+            if not isinstance(rows, list):
+                continue
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                email_obj = row.get("emailAddress") or {}
+                addr = email_obj.get("address") if isinstance(email_obj, dict) else None
+                low = str(addr or "").strip().lower()
+                if low and low not in out:
+                    out.append(low)
+        return out[:20]
+
     @staticmethod
     def _to_message(raw: dict[str, Any]) -> GraphMessage:
         from_obj = raw.get("from") or {}
@@ -130,6 +153,7 @@ class GraphMailClient:
             body_preview=raw.get("bodyPreview"),
             has_attachments=bool(raw.get("hasAttachments")),
             parent_folder_id=raw.get("parentFolderId"),
+            to_recipients=GraphMailClient._extract_recipient_addresses(raw),
         )
 
     @staticmethod
@@ -241,7 +265,7 @@ class GraphMailClient:
                 f"/users/{mailbox}/messages",
                 params={
                     "$top": max(1, min(int(top), 200)),
-                    "$select": "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,bodyPreview,hasAttachments,parentFolderId",
+                    "$select": self._GRAPH_MESSAGE_SELECT,
                     "$orderby": "receivedDateTime DESC",
                 },
             )
@@ -267,7 +291,7 @@ class GraphMailClient:
                 f"/users/{mailbox}/mailFolders/{folder_id}/messages",
                 params={
                     "$top": max(1, min(int(top), 200)),
-                    "$select": "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,bodyPreview,hasAttachments,parentFolderId",
+                    "$select": self._GRAPH_MESSAGE_SELECT,
                     "$orderby": "receivedDateTime DESC",
                 },
             )
@@ -282,7 +306,7 @@ class GraphMailClient:
             "GET",
             f"/users/{mailbox}/messages/{message_id}",
             params={
-                "$select": "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,bodyPreview,hasAttachments,parentFolderId",
+                "$select": self._GRAPH_MESSAGE_SELECT,
             },
         )
         if not isinstance(payload, dict) or not payload.get("id"):
@@ -300,7 +324,7 @@ class GraphMailClient:
         query = {
             "$top": limit,
             "$filter": "hasAttachments eq true",
-            "$select": "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,bodyPreview,hasAttachments",
+            "$select": self._GRAPH_MESSAGE_SELECT,
             "$orderby": "receivedDateTime DESC",
         }
         try:
@@ -323,7 +347,7 @@ class GraphMailClient:
             f"/users/{mailbox}/mailFolders/{folder}/messages",
             params={
                 "$top": min(limit, 100),
-                "$select": "id,internetMessageId,subject,from,receivedDateTime,sentDateTime,bodyPreview,hasAttachments",
+                "$select": self._GRAPH_MESSAGE_SELECT,
                 "$orderby": "receivedDateTime DESC",
             },
         )

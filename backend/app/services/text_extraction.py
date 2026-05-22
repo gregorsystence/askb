@@ -24,25 +24,47 @@ settings = get_settings()
 
 
 TYPE_HINTS: list[tuple[str, tuple[str, ...]]] = [
-    ("a1", ("a1", "bescheinigung", "zaświadczenie")),
+    (
+        "a1",
+        (
+            "formular a1",
+            "a1-bescheinigung",
+            "a1 bescheinigung",
+            "formularz a1",
+            "zaświadczenie a1",
+            "certificate a1",
+        ),
+    ),
     ("first_aid_certificate", ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")),
-    ("insurance", ("versicherung", "insurance", "ubezpieczenie")),
-    ("forklift_license", ("stapler", "forklift", "wozek widlowy")),
-    ("lift_platform_license", ("hebebuehne", "hebebühne", "podest ruchomy")),
-    ("welder_pass", ("schweisser", "schweißer", "spawacz")),
+    ("insurance", ("versicherung", "versicherungsbestätigung", "haftpflicht", "ubezpieczenie", "insurance certificate")),
+    ("forklift_license", ("staplerschein", "gabelstapler", "forklift", "wozek widlowy")),
+    ("lift_platform_license", ("hebebuehne", "hebebühne", "hubarbeitsbühne", "arbeitsbühne", "podest ruchomy")),
+    (
+        "welder_pass",
+        (
+            "schweisserpass",
+            "schweißerpass",
+            "schweißer",
+            "schweisser",
+            "spawacz",
+            "welding certificate",
+        ),
+    ),
     (
         "tax_certificate",
         (
             "steuerbescheinigung",
             "steuerbescheid",
+            "steuerschuldnerschaft",
+            "freistellungsbescheinigung",
             "bescheinigung in steuersachen",
             "umsatzsteuer-identifikationsnummer",
             "ust-id",
             "steuer-id",
-            "identifikationsnummer aktiviert",
             "finanzamt",
             "urzad skarbowy",
-            "nip",
+            "§13b",
+            "§ 13b",
         ),
     ),
     ("trade_registration", ("gewerbeanmeldung", "dzialalnosc gospodarcza", "trade registration")),
@@ -333,14 +355,28 @@ def _build_data_url(png_bytes: bytes) -> str:
 
 
 def _heuristic_extract(text: str, filename: str, contractor_hint: str | None) -> ExtractedMetadata:
+    from app.services.matchers.classification_validate import (
+        infer_classification_from_text,
+        validate_classification_candidate,
+    )
+
     hay = f"{filename}\n{text}".lower()
     alternatives: list[str] = []
     best: str | None = None
+    best_hits: list[str] = []
     for code, keys in TYPE_HINTS:
-        if any(k in hay for k in keys):
+        hits = [k for k in keys if k in hay]
+        if hits:
             alternatives.append(code)
-            if not best:
+            if not best or len(hits) > len(best_hits):
                 best = code
+                best_hits = hits
+
+    if best:
+        validated, _reasons = validate_classification_candidate(best, text=hay, matched_terms=best_hits)
+        best = validated
+    if not best:
+        best = infer_classification_from_text(hay)
 
     date_matches = re.findall(r"\b(\d{2}[.\-]\d{2}[.\-]\d{4}|\d{4}-\d{2}-\d{2})\b", hay)
     issue = _parse_date(date_matches[0]) if date_matches else None

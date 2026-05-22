@@ -1,0 +1,118 @@
+"""Unified attachment classification after text gate (Phase B)."""
+from __future__ import annotations
+
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.services.doc_type_registry import is_subscheine_code, normalize_doc_type_code, resolve_matcher_code
+from app.services.matchers.classification_validate import validate_classification_candidate
+from app.services.matchers.doc_type_buzzwords import match_doc_type_from_buzzwords
+from app.services.matchers.email_bool import classify_mail_heuristic
+from app.services.matchers.route import evaluate_for_doctype
+from app.services.matchers.types import Decision, InputContext
+
+
+def _decision_to_doc_type(decision: Decision, fallback: str | None) -> str | None:
+    cert_type = decision.accepted_fields.get("cert_type")
+    if cert_type:
+        return normalize_doc_type_code(str(cert_type))
+    routed = normalize_doc_type_code(decision.doc_type_code or "")
+    if routed and routed not in {"other", "other_proof", "subschein"}:
+        return routed
+    return normalize_doc_type_code(fallback or "") or None
+
+
+def classify_attachment_after_text(
+    *,
+    db: Session | None,
+    subject: str | None,
+    sender: str | None,
+    body_hint: str | None,
+    attachment_name: str | None,
+    text_original: str | None,
+    text_german: str | None,
+) -> dict[str, Any]:
+    """Classify attachment using evaluate_for_doctype once document text is available."""
+    text = (text_german or text_original or "").strip()
+    name = (attachment_name or "").strip()
+    document_blob = " ".join(x for x in [text_original or "", text] if x).strip()[:8000]
+    classification_body = " ".join(x for x in [body_hint, document_blob] if x).strip() or None
+
+    mail_heuristic = classify_mail_heuristic(
+        subject,
+        sender,
+        classification_body,
+        [name] if name else [],
+        document_text=document_blob or None,
+        db=db,
+    )
+
+    if not text:
+        return {
+            "classification_hint": mail_heuristic,
+            "classification_source": "mail_heuristic_no_text",
+            "matcher_decision": None,
+            "buzzword_hits": [],
+            "validation_reasons": [],
+        }
+
+    buzzword_code, buzzword_hits = match_doc_type_from_buzzwords(db, document_blob)
+    initial_code = buzzword_code or mail_heuristic
+    initial_code, validation_reasons = validate_classification_candidate(
+        initial_code,
+        text=document_blob,
+        matched_terms=buzzword_hits or None,
+    )
+    if not initial_code:
+        initial_code = mail_heuristic
+
+    route_code = resolve_matcher_code(initial_code) or initial_code
+    if is_subscheine_code(initial_code) and route_code not in {
+        "a1_certificate",
+        "stapler_certificate",
+        "lift_certificate",
+        "welder_certificate",
+        "insurance_certificate",
+        "tax_certificate",
+        "first_aid_certificate",
+    }:
+        route_code = "other_proof"
+
+    decision = evaluate_for_doctype(
+        InputContext(
+            doc_type_code=route_code,
+            text_original=text_original or text,
+            text_german=text_german or None,
+            attachment_filename=name or None,
+            sender_email=sender,
+        ),
+        db=db,
+    )
+    final_code = _decision_to_doc_type(decision, initial_code) or initial_code or mail_heuristic
+    final_code, counter_reasons = validate_classification_candidate(
+        final_code,
+        text=document_blob,
+        matched_terms=buzzword_hits or None,
+    )
+    validation_reasons.extend(counter_reasons)
+    if not final_code:
+        final_code = mail_heuristic
+
+    source = "evaluate_for_doctype"
+    if buzzword_code and final_code == buzzword_code:
+        source = "buzzword_db+evaluate_for_doctype"
+    elif final_code == mail_heuristic:
+        source = "mail_heuristic_fallback"
+
+    return {
+        "classification_hint": final_code,
+        "classification_source": source,
+        "matcher_decision": decision,
+        "buzzword_hits": buzzword_hits,
+        "validation_reasons": validation_reasons,
+        "classification_hint_heuristic": mail_heuristic,
+    }
+
+
+__all__ = ["classify_attachment_after_text"]

@@ -1,9 +1,11 @@
-import { Fragment, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { invoicesApi, mandantsApi } from '../lib/api'
 import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
 import { EmailLink } from '../components/EmailLink'
-import { formatEuroDE, parseMoneyDE } from '../lib/currencyFormat'
+import { formatMoneyDE, parseMoneyDE } from '../lib/currencyFormat'
+import { InlineEditField, createFieldParsers, useInlineFieldEdit } from '../features/inline-edit'
+import { DocumentViewSwitcher, looksPolishOriginal } from '../features/document-viewer/DocumentViewSwitcher'
 
 const MANDANT_STORAGE_KEY = 'askb.invoices.mandantId'
 
@@ -12,6 +14,11 @@ const SENDER_TYPE_LABELS = {
   lieferant: 'Lieferant',
   mandant: 'Mandant',
   kunde: 'Kunde',
+}
+
+const INVOICE_TYPE_LABELS = {
+  incoming: 'Eingang',
+  outgoing: 'Ausgang',
 }
 
 function clip(value, max = 52) {
@@ -39,10 +46,6 @@ function readableError(err) {
   return err?.message || 'unbekannt'
 }
 
-function fieldKey(rowId, field) {
-  return `${rowId}:${field}`
-}
-
 function invoiceFilePhysicallyOk(row) {
   if (row?.file_exists === true) return true
   return String(row?.file_status || '').trim() === 'ok'
@@ -61,7 +64,7 @@ function buildMonthOptions() {
 }
 
 function exportCsv(rows, mandantName) {
-  const header = ['Rechnungsnr', 'Datum', 'Datei', 'Absender', 'Typ', 'Netto', 'Brutto']
+  const header = ['Rechnungsnr', 'Datum', 'Datei', 'Absender', 'Empfänger/Mandant', 'Typ', 'Netto', 'Brutto']
   const lines = [header.join(';')]
   for (const row of rows) {
     lines.push(
@@ -70,9 +73,10 @@ function exportCsv(rows, mandantName) {
         row.invoice_date || '',
         row.document_stored_name || row.document_file_name || '',
         row.sender_company || row.sender_name || '',
+        row.recipient_company || row.mandant_name || '',
         SENDER_TYPE_LABELS[row.sender_type] || row.sender_type || '',
         row.value_net_euro ?? '',
-        row.value_gross_euro ?? row.value_euro ?? '',
+        row.value_gross_euro ?? '',
       ]
         .map((v) => `"${String(v).replace(/"/g, '""')}"`)
         .join(';'),
@@ -87,60 +91,34 @@ function exportCsv(rows, mandantName) {
   URL.revokeObjectURL(url)
 }
 
+function moneyColumnLabel(base, currency = 'EUR') {
+  const code = String(currency || 'EUR').toUpperCase()
+  return `${base} ${code}`
+}
+
 function InvoiceRowViewer({ row }) {
-  const [blobUrl, setBlobUrl] = useState('')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setError('')
-
-    async function loadViewer() {
-      try {
-        const { blob } = await invoicesApi.invoiceFileBlob(row.id)
-        if (cancelled) return
-        const nextUrl = URL.createObjectURL(blob)
-        setBlobUrl((prev) => {
-          if (prev) URL.revokeObjectURL(prev)
-          return nextUrl
-        })
-        setLoading(false)
-      } catch (primaryErr) {
-        if (cancelled) return
-        setError(readableError(primaryErr))
-        setLoading(false)
-      }
-    }
-
-    loadViewer()
-    return () => {
-      cancelled = true
-      setBlobUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev)
-        return ''
-      })
-    }
-  }, [row.id])
-
-  if (loading) {
-    return <p className="mt-2 p-4 text-sm text-text-muted">Dokument wird geladen…</p>
-  }
-  if (error) {
-    return <p className="mt-2 p-4 text-sm text-danger">Viewer-Fehler: {error}</p>
-  }
-  if (!blobUrl) {
-    return <p className="mt-2 p-4 text-sm text-text-muted">Keine Vorschau verfügbar.</p>
-  }
+  const loadBlob = useCallback((invoiceId) => invoicesApi.invoiceFileBlob(invoiceId), [])
+  const germanText = row.invoice_text_german || row.invoices_text_original || ''
+  const polishText = row.invoices_text_original || ''
+  const showPolish = looksPolishOriginal(polishText) && polishText.trim() !== germanText.trim()
   return (
-    <iframe
-      title={`preview-${row.id}`}
-      src={blobUrl}
-      className="min-h-[75vh] h-[calc(100vh-12rem)] w-full bg-white"
+    <DocumentViewSwitcher
+      doc={row}
+      fileBlobLoader={loadBlob}
+      germanText={germanText}
+      polishText={polishText}
+      showPolish={showPolish}
+      minContentHeight={900}
+      textRows={36}
     />
   )
 }
+
+const INVOICE_FIELD_PARSERS = createFieldParsers({
+  booleanFields: ['tax_exchange'],
+  moneyFields: ['value_net_euro', 'value_vat_euro', 'value_gross_euro'],
+  parseMoney: parseMoneyDE,
+})
 
 export function DocumentsInvoicesPage() {
   const qc = useQueryClient()
@@ -153,7 +131,6 @@ export function DocumentsInvoicesPage() {
   const [mandantId, setMandantId] = useState(() => sessionStorage.getItem(MANDANT_STORAGE_KEY) ?? '')
   const [mandantHydrated, setMandantHydrated] = useState(false)
   const [expandedRowId, setExpandedRowId] = useState(null)
-  const [fieldState, setFieldState] = useState({})
   const [consistencyReport, setConsistencyReport] = useState(null)
   const [consistencyError, setConsistencyError] = useState('')
   const [reclassifyRow, setReclassifyRow] = useState(null)
@@ -207,6 +184,18 @@ export function DocumentsInvoicesPage() {
     },
   })
 
+  const inlineEdit = useInlineFieldEdit({
+    parsers: INVOICE_FIELD_PARSERS,
+    formatError: readableError,
+    onSave: async ({ recordId, field, value }) => {
+      saveFieldMutation.reset()
+      await saveFieldMutation.mutateAsync({
+        row: { id: recordId },
+        payload: { [field]: value, manual_override: true },
+      })
+    },
+  })
+
   const deleteMutation = useMutation({
     mutationFn: ({ row, mode }) => invoicesApi.deleteById(row.id, { mode }),
     onSuccess: () => {
@@ -248,110 +237,32 @@ export function DocumentsInvoicesPage() {
 
   const effectiveExpandedRowId = expandedRowId && rows.some((row) => row.id === expandedRowId) ? expandedRowId : null
 
-  function parseFieldValue(field, value) {
-    const trimmed = String(value ?? '').trim()
-    if (!trimmed) return null
-    if (BOOLEAN_FIELDS.has(field)) return ['true', '1', 'yes', 'ja'].includes(trimmed.toLowerCase())
-    if (MONEY_FIELDS.has(field)) {
-      const parsed = parseMoneyDE(trimmed)
-      return parsed == null ? null : parsed
-    }
-    return trimmed
-  }
-
-  const setFieldMode = (rowId, field, patch) => {
-    const key = fieldKey(rowId, field)
-    setFieldState((prev) => ({ ...prev, [key]: { ...(prev[key] || {}), ...patch } }))
-  }
-
-  function startEdit(row, field) {
-    setFieldMode(row.id, field, {
-      mode: 'edit',
-      draft: row[field] == null ? '' : String(row[field]),
-      error: '',
-    })
-  }
-
-  async function saveField(row, field) {
-    saveFieldMutation.reset()
-    const key = fieldKey(row.id, field)
-    const state = fieldState[key] || {}
-    const draft = state.draft ?? (row[field] == null ? '' : String(row[field]))
-    setFieldMode(row.id, field, { mode: 'saving', error: '' })
-    try {
-      await saveFieldMutation.mutateAsync({
-        row,
-        payload: { [field]: parseFieldValue(field, draft), manual_override: true },
-      })
-      setFieldMode(row.id, field, { mode: 'saved', error: '' })
-      window.setTimeout(() => {
-        setFieldMode(row.id, field, { mode: 'view', error: '' })
-      }, 1200)
-    } catch (err) {
-      setFieldMode(row.id, field, { mode: 'error', error: readableError(err) })
-    }
-  }
-
-  function renderEditableField(row, field, label, readOnly = false) {
-    const key = fieldKey(row.id, field)
-    const state = fieldState[key] || { mode: 'view', draft: '', error: '' }
-    const active = state.mode === 'edit' || state.mode === 'error'
-    const saving = state.mode === 'saving'
-    const raw = row?.[field]
-    const isMoney = MONEY_FIELDS.has(field)
-    const shown = raw == null || raw === '' ? '—' : isMoney ? formatEuroDE(raw) : String(raw)
-    if (readOnly) {
-      return (
-        <div key={field} className="rounded border border-border-glow/40 p-2">
-          <p className="text-[10px] uppercase tracking-[0.12em] text-text-muted">{label}</p>
-          <p className="mt-1 text-sm text-text-primary">{shown}</p>
-        </div>
-      )
-    }
-
+  function renderInvoiceField(row, fieldDef) {
+    const { key: field, label, readOnly = false } = fieldDef
+    const currency = row.currency || 'EUR'
+    const isMoney = INVOICE_FIELD_PARSERS.moneyFields.has(field)
     return (
-      <div key={field} className="rounded border border-border-glow/40 p-2">
-        <p className="text-[10px] uppercase tracking-[0.12em] text-text-muted">{label}</p>
-        {active ? (
-          <>
-            <input
-              className="askb-input mt-1 h-9"
-              autoFocus
-              value={state.draft ?? ''}
-              disabled={saving}
-              onChange={(event) => setFieldMode(row.id, field, { draft: event.target.value })}
-              onKeyDown={(event) => {
-                event.stopPropagation()
-                if (event.key === 'Enter') {
-                  event.preventDefault()
-                  saveField(row, field)
-                }
-                if (event.key === 'Escape') {
-                  event.preventDefault()
-                  setFieldMode(row.id, field, { mode: 'view', draft: '', error: '' })
-                }
-              }}
-            />
-            {state.error && <p className="mt-1 text-[11px] text-danger">{state.error}</p>}
-          </>
-        ) : field === 'sender_email' ? (
-          <button
-            type="button"
-            className="mt-1 w-full text-left text-sm text-text-primary hover:text-accent"
-            onClick={() => startEdit(row, field)}
-          >
-            <EmailLink email={raw} className="text-sm" />
-          </button>
-        ) : (
-          <button
-            type="button"
-            className="mt-1 w-full text-left text-sm text-text-primary hover:text-accent"
-            onClick={() => startEdit(row, field)}
-          >
-            {shown}
-          </button>
-        )}
-      </div>
+      <InlineEditField
+        key={field}
+        editor={inlineEdit}
+        recordId={row.id}
+        field={field}
+        label={label}
+        value={row[field]}
+        readOnly={readOnly}
+        formatDisplay={
+          field === 'invoice_type'
+            ? (raw) => INVOICE_TYPE_LABELS[raw] || raw || '—'
+            : isMoney
+              ? (raw) => (raw == null || raw === '' ? '—' : formatMoneyDE(raw, currency))
+              : undefined
+        }
+        renderDisplay={
+          field === 'sender_email'
+            ? (raw) => <EmailLink email={raw} className="text-sm" />
+            : undefined
+        }
+      />
     )
   }
 
@@ -453,14 +364,16 @@ export function DocumentsInvoicesPage() {
               invoicesQuery.isFetching ? 'opacity-80' : 'opacity-100'
             }`}
           >
-            <table className="w-full min-w-[1200px] text-xs">
+            <table className="w-full min-w-[1320px] text-xs">
               <thead className="bg-bg-elevated/95 text-left text-text-muted">
                 <tr>
                   <th className="px-2 py-2">Rechnungsnr</th>
                   <th className="px-2 py-2">Datum</th>
                   <th className="px-2 py-2">Datei</th>
                   <th className="px-2 py-2">Absender</th>
-                  <th className="px-2 py-2">Typ</th>
+                  <th className="px-2 py-2">Empfänger/Mandant</th>
+                  <th className="px-2 py-2">Richtung</th>
+                  <th className="px-2 py-2">Absender-Typ</th>
                   <th className="px-2 py-2">Netto</th>
                   <th className="px-2 py-2">Brutto</th>
                   <th className="px-2 py-2">Aktion</th>
@@ -474,7 +387,7 @@ export function DocumentsInvoicesPage() {
                       <tr
                         className={`cursor-pointer border-t border-border-glow/30 ${isExpanded ? 'bg-accent/10' : 'hover:bg-bg-base/30'}`}
                         onClick={() => {
-                          setFieldState({})
+                          inlineEdit.resetAllFields()
                           setExpandedRowId((prev) => (prev === row.id ? null : row.id))
                         }}
                       >
@@ -493,11 +406,25 @@ export function DocumentsInvoicesPage() {
                           </div>
                         </td>
                         <td className="px-2 py-2 text-text-primary">{clip(row.sender_company || row.sender_name, 30)}</td>
+                        <td className="px-2 py-2 text-text-muted">{clip(row.mandant_name || row.recipient_company, 32)}</td>
+                        <td className="px-2 py-2 text-text-muted">
+                          {INVOICE_TYPE_LABELS[row.invoice_type] || row.invoice_type || '—'}
+                        </td>
                         <td className="px-2 py-2 text-text-muted">{SENDER_TYPE_LABELS[row.sender_type] || row.sender_type || '—'}</td>
-                        <td className="px-2 py-2 text-text-primary">{formatEuroDE(row.value_net_euro)}</td>
-                        <td className="px-2 py-2 text-text-primary">{formatEuroDE(row.value_gross_euro ?? row.value_euro)}</td>
+                        <td className="px-2 py-2 text-text-primary">{formatMoneyDE(row.value_net_euro, row.currency || 'EUR')}</td>
+                        <td className="px-2 py-2 text-text-primary">{formatMoneyDE(row.value_gross_euro, row.currency || 'EUR')}</td>
                         <td className="px-2 py-2">
                           <div className="flex flex-wrap gap-1">
+                            <button
+                              type="button"
+                              className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-text-primary hover:bg-accent-soft/10"
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                setReclassifyRow(row)
+                              }}
+                            >
+                              Reklass.
+                            </button>
                             <button
                               type="button"
                               className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-text-muted hover:text-text-primary"
@@ -535,7 +462,7 @@ export function DocumentsInvoicesPage() {
                       </tr>
                       {isExpanded && (
                         <tr className="border-t border-border-glow/30 bg-bg-base/20">
-                          <td colSpan={8} className="px-3 py-3">
+                          <td colSpan={10} className="px-3 py-3">
                             <div className="grid gap-3 xl:grid-cols-[52%_48%]">
                               <div className="rounded border border-border-glow/40 bg-bg-base/30 p-3">
                                 <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Dokumentenviewer</p>
@@ -546,9 +473,7 @@ export function DocumentsInvoicesPage() {
                               <div className="rounded border border-border-glow/40 bg-bg-base/30 p-3">
                                 <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Rechnungswerte</p>
                                 <div className="mt-2 grid gap-2 md:grid-cols-2">
-                                  {EDITABLE_FIELDS.map((field) =>
-                                    renderEditableField(row, field.key, field.label, Boolean(field.readOnly)),
-                                  )}
+                                  {buildEditableFields(row).map((field) => renderInvoiceField(row, field))}
                                 </div>
                                 <div className="mt-3">
                                   <button
@@ -576,6 +501,12 @@ export function DocumentsInvoicesPage() {
       <ReclassifyDialog
         open={Boolean(reclassifyRow)}
         onClose={() => setReclassifyRow(null)}
+        title="Rechnung rekklassifizieren"
+        subtitle={
+          reclassifyRow
+            ? `${reclassifyRow.invoice_nr || '—'} · ${reclassifyRow.sender_company || reclassifyRow.sender_name || 'Absender'}`
+            : ''
+        }
         scope="committed-document"
         targetId={reclassifyRow?.id || ''}
         initialDocumentTypeCode={
@@ -588,31 +519,45 @@ export function DocumentsInvoicesPage() {
         initialEntityKind={reclassifyRow?.sender_type || 'unknown'}
         initialPrematchEntityId={reclassifyRow?.sender_reference_id || ''}
         initialPrematchLabel={reclassifyRow?.sender_company || reclassifyRow?.sender_name || ''}
-        onApplied={() => qc.invalidateQueries({ queryKey: ['documents-invoices'] })}
+        onApplied={() => qc.invalidateQueries({ queryKey: ['documents-invoices-list'] })}
       />
     </div>
   )
 }
 
-const BOOLEAN_FIELDS = new Set(['tax_exchange'])
-const MONEY_FIELDS = new Set(['value_euro', 'value_net_euro', 'value_vat_euro', 'value_gross_euro'])
-
-const EDITABLE_FIELDS = [
-  { key: 'invoice_nr', label: 'Rechnungsnummer' },
-  { key: 'invoice_date', label: 'Rechnungsdatum' },
-  { key: 'document_file_name', label: 'Dokumentdateiname', readOnly: true },
-  { key: 'sender_type', label: 'Absendertyp' },
-  { key: 'sender_firstname', label: 'Subunternehmer Vorname' },
-  { key: 'sender_name', label: 'Subunternehmer Nachname' },
-  { key: 'sender_company', label: 'Absender Firma' },
-  { key: 'sender_email', label: 'Absender E-Mail' },
-  { key: 'recipient_name', label: 'Empfänger Nachname' },
-  { key: 'recipient_firstname', label: 'Empfänger Vorname' },
-  { key: 'recipient_company', label: 'Empfänger Firma' },
-  { key: 'value_euro', label: 'Betrag EUR' },
-  { key: 'value_net_euro', label: 'Netto EUR' },
-  { key: 'value_vat_euro', label: 'USt EUR' },
-  { key: 'value_vat_percent', label: 'USt %' },
-  { key: 'value_gross_euro', label: 'Brutto EUR' },
-  { key: 'tax_exchange', label: 'Tax Exchange (true/false)' },
-]
+function buildEditableFields(row) {
+  const cur = row?.currency || 'EUR'
+  const mandantLocked = Boolean(row?.mandant_id)
+  return [
+    { key: 'invoice_nr', label: 'Rechnungsnummer' },
+    { key: 'invoice_date', label: 'Rechnungsdatum' },
+    { key: 'invoice_type', label: 'Richtung', readOnly: true },
+    { key: 'document_stored_name', label: 'Speicherdateiname', readOnly: true },
+    { key: 'document_file_name', label: 'Upload-Dateiname', readOnly: true },
+    { key: 'mandant_name', label: 'Mandant', readOnly: true },
+    { key: 'currency', label: 'Währung', readOnly: true },
+    { key: 'sender_type', label: 'Absendertyp' },
+    { key: 'sender_firstname', label: 'Absender Vorname' },
+    { key: 'sender_name', label: 'Absender Nachname' },
+    { key: 'sender_company', label: 'Absender Firma' },
+    { key: 'sender_email', label: 'Absender E-Mail' },
+    { key: 'sender_street', label: 'Absender Straße' },
+    { key: 'sender_hausnr', label: 'Absender Hausnr.' },
+    { key: 'sender_plz', label: 'Absender PLZ' },
+    { key: 'sender_city', label: 'Absender Ort' },
+    { key: 'sender_country', label: 'Absender Land' },
+    { key: 'recipient_company', label: mandantLocked ? 'Empfänger Firma (Mandant)' : 'Empfänger Firma', readOnly: mandantLocked },
+    { key: 'recipient_firstname', label: 'Empfänger Vorname', readOnly: mandantLocked },
+    { key: 'recipient_name', label: 'Empfänger Nachname', readOnly: mandantLocked },
+    { key: 'recipient_street', label: 'Empfänger Straße', readOnly: mandantLocked },
+    { key: 'recipient_hausnr', label: 'Empfänger Hausnr.', readOnly: mandantLocked },
+    { key: 'recipient_plz', label: 'Empfänger PLZ', readOnly: mandantLocked },
+    { key: 'recipient_city', label: 'Empfänger Ort', readOnly: mandantLocked },
+    { key: 'recipient_country', label: 'Empfänger Land', readOnly: mandantLocked },
+    { key: 'value_net_euro', label: `Netto ${cur}` },
+    { key: 'value_vat_euro', label: `USt ${cur}` },
+    { key: 'value_vat_percent', label: 'USt %' },
+    { key: 'value_gross_euro', label: `Brutto ${cur}` },
+    { key: 'tax_exchange', label: 'Reverse Charge (true/false)' },
+  ]
+}

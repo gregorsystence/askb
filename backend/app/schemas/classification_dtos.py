@@ -92,6 +92,7 @@ class InvoiceClassificationDTO(_Base):
     value_vat_euro: Optional[float] = None
     value_vat_percent: Optional[float] = None
     value_gross_euro: Optional[float] = None
+    currency: Optional[str] = None
     tax_exchange: Optional[str] = None
     tax_id: Optional[str] = None
     sender_company: Optional[str] = None

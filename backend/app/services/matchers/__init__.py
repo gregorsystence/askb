@@ -7,10 +7,16 @@ Every document type has its own deterministic Boolean/heuristic module that
 evaluates an :class:`InputContext` and returns a typed :class:`Decision`.
 
 Modules:
-    - :mod:`app.services.matchers.invoice_bool`        : invoices
+    - :mod:`app.services.matchers.invoice_bool`        : invoices (+ amount breakdown)
+    - :mod:`app.services.matchers.order_bool`         : purchase orders / Bestellungen
     - :mod:`app.services.matchers.subscheine_bool`     : passes, certificates, A1, tax cert
     - :mod:`app.services.matchers.timesheet_bool`      : timesheets / Stundenzettel
     - :mod:`app.services.matchers.generic_doc_bool`    : default for other types
+
+Start endpoints:
+    - Mail classification: ``email_bool.evaluate_mail``
+    - Doc-type fields: ``route.evaluate_for_doctype``
+    - Commit: ``commit_route.commit_for_doctype``
 
 Contract:
     Each module exposes ``evaluate(input_context) -> Decision``.

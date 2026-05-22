@@ -20,16 +20,38 @@ from __future__ import annotations
 
 import re
 
+from app.services.doc_type_registry import normalize_doc_type_code
+from app.services.matchers.classification_validate import validate_classification_candidate
 from app.services.matchers.types import Decision, InputContext
 
 
+_CERT_TYPE_TO_DOC_CODE: dict[str, str] = {
+    "a1_certificate": "a1",
+    "stapler_certificate": "forklift_license",
+    "lift_certificate": "lift_platform_license",
+    "welder_certificate": "welder_pass",
+    "insurance_certificate": "insurance",
+    "tax_certificate": "tax_certificate",
+    "first_aid_certificate": "first_aid_certificate",
+}
+
+_DOC_CODE_TO_CERT_TYPE: dict[str, str] = {
+    "a1": "a1_certificate",
+    "forklift_license": "stapler_certificate",
+    "lift_platform_license": "lift_certificate",
+    "welder_pass": "welder_certificate",
+    "insurance": "insurance_certificate",
+    "tax_certificate": "tax_certificate",
+    "first_aid_certificate": "first_aid_certificate",
+}
+
 _CERT_TYPE_LABELS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("a1_certificate", ("a1-bescheinigung", "a1 bescheinigung", "formularz a1", "a1-formular", "certificate a1", "zaświadczenie a1")),
+    ("a1_certificate", ("a1-bescheinigung", "a1 bescheinigung", "formularz a1", "a1-formular", "formular a1", "certificate a1", "zaświadczenie a1")),
     ("stapler_certificate", ("staplerschein", "flurförderfahrzeug", "gabelstapler", "fork lift", "wózek widłowy")),
     ("lift_certificate", ("hebebühne", "arbeitsbühne", "podest ruchomy", "aerial work platform", "scissor lift", "podnośnik")),
     ("welder_certificate", ("schweisserpass", "schweißerpass", "świadectwo spawacza", "welding certificate")),
     ("insurance_certificate", ("versicherung", "versicherungsbestätigung", "haftpflicht", "ubezpieczenie", "insurance certificate")),
-    ("tax_certificate", ("steuerbescheinigung", "freistellungsbescheinigung", "zaświadczenie podatkowe", "tax certificate")),
+    ("tax_certificate", ("steuerbescheinigung", "steuerschuldnerschaft", "freistellungsbescheinigung", "bescheinigung in steuersachen", "zaświadczenie podatkowe", "tax certificate", "§13b", "§ 13b")),
     ("first_aid_certificate", ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")),
 )
 
@@ -64,6 +86,10 @@ _REF_NO_LABELS = (
 
 _DATE_PATTERN = re.compile(r"\b(\d{2})[./-](\d{2})[./-](\d{4})\b")
 _ISO_DATE_PATTERN = re.compile(r"\b(\d{4})[./-](\d{2})[./-](\d{2})\b")
+
+# Matcher cert_type codes and doc_type codes that never carry an expiry date.
+CERT_TYPES_NO_EXPIRY = frozenset({"lift_certificate"})
+DOC_TYPE_CODES_NO_EXPIRY = frozenset({"lift_platform_license", "lift_certificate", "trade_registration"})
 
 
 def _has_text(ctx: InputContext) -> bool:
@@ -111,9 +137,31 @@ def _detect_cert_type(text: str) -> tuple[str | None, str | None]:
     lower = text.lower()
     for code, labels in _CERT_TYPE_LABELS:
         for label in labels:
-            if label in lower:
-                return code, label
+            if label not in lower:
+                continue
+            doc_code = _CERT_TYPE_TO_DOC_CODE.get(code, code)
+            validated, _reasons = validate_classification_candidate(
+                doc_code,
+                text=lower,
+                matched_terms=[label],
+            )
+            if validated:
+                return _DOC_CODE_TO_CERT_TYPE.get(validated, code), label
     return None, None
+
+
+def infer_subscheine_doc_type(text: str | None) -> tuple[str | None, list[str]]:
+    """Return canonical doc-type code from subscheine heuristics + Gegenvalidierung."""
+    cert_type, hit_label = _detect_cert_type(str(text or ""))
+    if not cert_type:
+        return None, []
+    doc_code = normalize_doc_type_code(_CERT_TYPE_TO_DOC_CODE.get(cert_type, cert_type))
+    validated, reasons = validate_classification_candidate(
+        doc_code,
+        text=str(text or ""),
+        matched_terms=[hit_label] if hit_label else None,
+    )
+    return validated, reasons
 
 
 def evaluate(ctx: InputContext) -> Decision:
@@ -141,10 +189,14 @@ def evaluate(ctx: InputContext) -> Decision:
     issue_date = _extract_labeled_date(text, _VALID_FROM_LABELS)
     expiry_date = _extract_labeled_date(text, _VALID_UNTIL_LABELS)
     reference_no = _extract_reference_no(text)
+    skip_expiry = (
+        cert_type in CERT_TYPES_NO_EXPIRY
+        or str(ctx.doc_type_code or "").strip().lower() in DOC_TYPE_CODES_NO_EXPIRY
+    )
     if issue_date:
         decision.accepted_fields["issue_date"] = issue_date
         decision.accepted_fields["valid_from"] = issue_date
-    if expiry_date:
+    if expiry_date and not skip_expiry:
         decision.accepted_fields["expiry_date"] = expiry_date
         decision.accepted_fields["valid_until"] = expiry_date
     if reference_no:
@@ -163,15 +215,24 @@ def evaluate(ctx: InputContext) -> Decision:
         confidence=0.7 if valid_from_hit else 0.0,
         detail=valid_from_hit,
     )
-    decision.add_node(
-        name="valid_until_detected",
-        value=bool(valid_until_hit and date_pattern_hit),
-        reason_code=(
-            "valid_until_label_match" if valid_until_hit else "valid_until_label_missing"
-        ),
-        confidence=0.7 if valid_until_hit else 0.0,
-        detail=valid_until_hit,
-    )
+    if skip_expiry:
+        decision.add_node(
+            name="valid_until_detected",
+            value=False,
+            reason_code="expiry_not_applicable_doc_type",
+            confidence=1.0,
+            detail=valid_until_hit,
+        )
+    else:
+        decision.add_node(
+            name="valid_until_detected",
+            value=bool(valid_until_hit and date_pattern_hit),
+            reason_code=(
+                "valid_until_label_match" if valid_until_hit else "valid_until_label_missing"
+            ),
+            confidence=0.7 if valid_until_hit else 0.0,
+            detail=valid_until_hit,
+        )
 
     ref_no_hit = _label_in_text(text, _REF_NO_LABELS)
     decision.add_node(
@@ -197,10 +258,10 @@ def evaluate(ctx: InputContext) -> Decision:
 
     if not cert_type:
         decision.required_missing.append("cert_type")
-    if not (valid_from_hit or valid_until_hit or date_pattern_hit):
+    if not skip_expiry and not (valid_from_hit or valid_until_hit or date_pattern_hit):
         decision.required_missing.append("valid_from_or_until")
 
     return decision
 
 
-__all__ = ["evaluate"]
+__all__ = ["CERT_TYPES_NO_EXPIRY", "evaluate", "infer_subscheine_doc_type"]

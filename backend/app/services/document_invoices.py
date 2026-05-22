@@ -196,9 +196,8 @@ def _validate_invoice_fields_for_finalize(payload: dict[str, Any], row: Document
     if str(recipient_company or "").strip() == "" and str(recipient_name or "").strip() == "":
         errors["recipient_company_or_recipient_name"] = "required"
     gross_value = payload.get("value_gross_euro") if "value_gross_euro" in payload else row.value_gross_euro
-    total_value = payload.get("value_euro") if "value_euro" in payload else row.value_euro
-    if not _looks_numeric(gross_value) and not _looks_numeric(total_value):
-        errors["value_gross_euro"] = "required_numeric_or_value_euro"
+    if not _looks_numeric(gross_value):
+        errors["value_gross_euro"] = "required_numeric"
 
     net_value = payload.get("value_net_euro") if "value_net_euro" in payload else row.value_net_euro
     vat_value = payload.get("value_vat_euro") if "value_vat_euro" in payload else row.value_vat_euro
@@ -548,8 +547,6 @@ def upsert_invoice_by_storage_payload(
         row.invoice_date = _safe_date(payload.get("invoice_date"))
     if "tax_id" in payload:
         row.tax_id = str(payload.get("tax_id") or "").strip()[:64] or None
-    if "value_euro" in payload:
-        row.value_euro = _safe_decimal(payload.get("value_euro"))
     if "value_net_euro" in payload:
         row.value_net_euro = _safe_decimal(payload.get("value_net_euro"))
     if "value_vat_euro" in payload:
@@ -561,8 +558,6 @@ def upsert_invoice_by_storage_payload(
     if "currency" in payload:
         row.currency = str(payload.get("currency") or "EUR").strip().upper()[:3] or "EUR"
     row.tax_exchange = bool(payload.get("tax_exchange", row.tax_exchange))
-    if row.value_euro is None and row.value_gross_euro is not None:
-        row.value_euro = row.value_gross_euro
     policy_contract = evaluate_policy(
         context=InvoiceInputContext(
             document_id=str(row.document_id) if row.document_id else None,
@@ -575,12 +570,12 @@ def upsert_invoice_by_storage_payload(
             deterministic={
                 "invoice_nr": row.invoice_nr,
                 "invoice_date": row.invoice_date.isoformat() if row.invoice_date else None,
-                "value_euro": row.value_euro,
                 "value_net_euro": row.value_net_euro,
                 "value_vat_euro": row.value_vat_euro,
                 "value_vat_percent": row.value_vat_percent,
                 "value_gross_euro": row.value_gross_euro,
                 "tax_exchange": row.tax_exchange,
+                "currency": row.currency,
                 "sender_company": row.sender_company,
                 "recipient_company": row.recipient_company,
                 "recipient_name": row.recipient_name,
@@ -594,8 +589,6 @@ def upsert_invoice_by_storage_payload(
     final_fields = dict(policy_contract.final_fields or {})
     if "invoice_nr" in final_fields:
         row.invoice_nr = final_fields.get("invoice_nr")
-    if "value_euro" in final_fields:
-        row.value_euro = _safe_decimal(final_fields.get("value_euro"))
     if "value_net_euro" in final_fields:
         row.value_net_euro = _safe_decimal(final_fields.get("value_net_euro"))
     if "value_vat_euro" in final_fields:
@@ -773,7 +766,7 @@ def upsert_invoice_by_document_id(
             "recipient_company": row.recipient_company,
             "recipient_name": row.recipient_name,
             "recipient_firstname": row.recipient_firstname,
-            "value_euro": str(row.value_euro) if row.value_euro is not None else None,
+            "value_gross_euro": str(row.value_gross_euro) if row.value_gross_euro is not None else None,
             "value_net_euro": str(row.value_net_euro) if row.value_net_euro is not None else None,
             "value_vat_euro": str(row.value_vat_euro) if row.value_vat_euro is not None else None,
             "value_vat_percent": str(row.value_vat_percent) if row.value_vat_percent is not None else None,
@@ -843,9 +836,6 @@ def upsert_invoice_by_document_id(
             row.classification_status_comment = str(payload.get("classification_status_comment") or "").strip() or None
             row.classification_status_updated_at = datetime.now(UTC)
 
-    if "value_euro" in payload:
-        if not fill_only_missing or row.value_euro is None:
-            row.value_euro = _safe_decimal(payload.get("value_euro"))
     if "value_net_euro" in payload:
         if not fill_only_missing or row.value_net_euro is None:
             row.value_net_euro = _safe_decimal(payload.get("value_net_euro"))
@@ -861,11 +851,8 @@ def upsert_invoice_by_document_id(
     if "currency" in payload:
         if not fill_only_missing or not str(row.currency or "").strip():
             row.currency = str(payload.get("currency") or "EUR").strip().upper()[:3] or "EUR"
-    # Legacy compatibility: keep value_euro as canonical total amount.
-    if row.value_euro is None and row.value_gross_euro is not None:
-        row.value_euro = row.value_gross_euro
     row.tax_exchange = _derive_tax_exchange(payload=payload, row=row)
-    total_base = row.value_euro if row.value_euro is not None else row.value_gross_euro
+    total_base = row.value_gross_euro
     if row.value_net_euro is None and total_base is not None and (
         row.tax_exchange or row.value_vat_euro in (None, Decimal("0"))
     ):
@@ -916,12 +903,12 @@ def upsert_invoice_by_document_id(
             deterministic={
                 "invoice_nr": payload.get("invoice_nr", row.invoice_nr),
                 "invoice_date": payload.get("invoice_date", row.invoice_date.isoformat() if row.invoice_date else None),
-                "value_euro": payload.get("value_euro", row.value_euro),
                 "value_net_euro": payload.get("value_net_euro", row.value_net_euro),
                 "value_vat_euro": payload.get("value_vat_euro", row.value_vat_euro),
                 "value_vat_percent": payload.get("value_vat_percent", row.value_vat_percent),
                 "value_gross_euro": payload.get("value_gross_euro", row.value_gross_euro),
                 "tax_exchange": payload.get("tax_exchange", row.tax_exchange),
+                "currency": payload.get("currency", row.currency),
                 "sender_company": payload.get("sender_company", row.sender_company),
                 "recipient_company": payload.get("recipient_company", row.recipient_company),
                 "recipient_name": payload.get("recipient_name", row.recipient_name),
@@ -949,8 +936,6 @@ def upsert_invoice_by_document_id(
         ):
             if key in final_fields:
                 setattr(row, key, final_fields.get(key))
-        if "value_euro" in final_fields:
-            row.value_euro = _safe_decimal(final_fields.get("value_euro"))
         if "value_net_euro" in final_fields:
             row.value_net_euro = _safe_decimal(final_fields.get("value_net_euro"))
         if "value_vat_euro" in final_fields:
@@ -1080,8 +1065,6 @@ def upsert_invoice_by_id(
         "policy_decision_version",
     ):
         _set_if_present(row, payload, field, fill_only_missing=fill_only_missing)
-    if "value_euro" in payload and (not fill_only_missing or row.value_euro is None):
-        row.value_euro = _safe_decimal(payload.get("value_euro"))
     if "value_net_euro" in payload and (not fill_only_missing or row.value_net_euro is None):
         row.value_net_euro = _safe_decimal(payload.get("value_net_euro"))
     if "value_vat_euro" in payload and (not fill_only_missing or row.value_vat_euro is None):
@@ -1090,8 +1073,6 @@ def upsert_invoice_by_id(
         row.value_vat_percent = _safe_decimal(payload.get("value_vat_percent"))
     if "value_gross_euro" in payload and (not fill_only_missing or row.value_gross_euro is None):
         row.value_gross_euro = _safe_decimal(payload.get("value_gross_euro"))
-    if row.value_euro is None and row.value_gross_euro is not None:
-        row.value_euro = row.value_gross_euro
     row.tax_exchange = _derive_tax_exchange(payload=payload, row=row)
     if "invoice_date" in payload and (not fill_only_missing or row.invoice_date is None):
         row.invoice_date = _safe_date(payload.get("invoice_date"))
@@ -1135,7 +1116,7 @@ def push_invoice_to_buchhaltungsbutler(
         "document_id": str(document_id),
         "invoice_nr": row.invoice_nr,
         "invoice_date": row.invoice_date.isoformat() if row.invoice_date else None,
-        "value_euro": str(row.value_euro) if row.value_euro is not None else None,
+        "value_gross_euro": str(row.value_gross_euro) if row.value_gross_euro is not None else None,
         "value_net_euro": str(row.value_net_euro) if row.value_net_euro is not None else None,
         "value_vat_euro": str(row.value_vat_euro) if row.value_vat_euro is not None else None,
         "value_vat_percent": str(row.value_vat_percent) if row.value_vat_percent is not None else None,
@@ -1211,21 +1192,18 @@ def seed_invoice_row_if_document_is_invoice(
     row.classification_status_comment = defaults.get("classification_status_comment")
     row.classification_status_updated_at = datetime.now(UTC)
     row.invoice_nr = defaults.get("invoice_nr")
-    row.value_euro = _safe_decimal(defaults.get("value_euro"))
     row.value_net_euro = _safe_decimal(defaults.get("value_net_euro"))
     row.value_vat_euro = _safe_decimal(defaults.get("value_vat_euro"))
     row.value_vat_percent = _safe_decimal(defaults.get("value_vat_percent"))
-    row.value_gross_euro = _safe_decimal(defaults.get("value_gross_euro"))
+    row.value_gross_euro = _safe_decimal(defaults.get("value_gross_euro") or defaults.get("value_euro"))
     row.currency = str(defaults.get("currency") or "EUR").strip().upper()[:3] or "EUR"
     row.invoices_text_original = str(defaults.get("invoices_text_original") or "").strip() or None
     row.invoice_text_german = str(defaults.get("invoice_text_german") or "").strip() or None
     row.policy_decision_version = str(defaults.get("policy_decision_version") or "").strip() or None
-    if row.value_euro is None and row.value_gross_euro is not None:
-        row.value_euro = row.value_gross_euro
     row.tax_exchange = bool(defaults.get("tax_exchange")) if "tax_exchange" in defaults else bool(
         row.value_vat_euro in (None, Decimal("0"))
     )
-    total_base = row.value_euro if row.value_euro is not None else row.value_gross_euro
+    total_base = row.value_gross_euro
     if row.value_net_euro is None and total_base is not None and (
         row.tax_exchange or row.value_vat_euro in (None, Decimal("0"))
     ):

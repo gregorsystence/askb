@@ -21,7 +21,7 @@ def run(samples: int = 1000) -> dict[str, float]:
             proposals=InvoiceProposalSet(
                 deterministic={
                     "invoice_nr": f"INV-{idx:04d}",
-                    "value_euro": "1000.00",
+                    "value_gross_euro": "1000.00",
                     "value_vat_euro": "0.00",
                     "value_vat_percent": "0.00",
                     "tax_exchange": True,

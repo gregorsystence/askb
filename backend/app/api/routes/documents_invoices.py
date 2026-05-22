@@ -17,6 +17,7 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.models.document import Document
 from app.models.document_invoice import DocumentInvoice
+from app.models.mandant import Mandant
 from app.models.user import User
 from app.services import document_invoices
 from app.services import document_file_resolver as file_resolver
@@ -68,6 +69,12 @@ def _serialize_document_invoice(
     sp_attempts = int(document_row.sharepoint_copy_attempts or 0) if document_row else int(invoice_sp.get("sharepoint_copy_attempts") or 0)
     sp_last_error = document_row.sharepoint_copy_last_error if document_row else invoice_sp.get("sharepoint_copy_last_error")
     sp_web_url = _sharepoint_url_from_notes(document_row.notes if document_row else row.notes)
+    mandant_name = None
+    if row.mandant_id:
+        mandant_row = db.get(Mandant, row.mandant_id)
+        if mandant_row is not None and mandant_row.deleted_at is None:
+            mandant_name = mandant_row.company_name
+
     return {
         "id": str(row.id),
         "document_id": str(row.document_id) if row.document_id else None,
@@ -88,6 +95,7 @@ def _serialize_document_invoice(
         "sender_type": row.sender_type,
         "sender_reference_id": row.sender_reference_id,
         "mandant_id": str(row.mandant_id) if row.mandant_id else None,
+        "mandant_name": mandant_name,
         "mandant_contact_id": str(row.mandant_contact_id) if row.mandant_contact_id else None,
         "invoice_type": row.invoice_type,
         "paid_status": row.paid_status,
@@ -100,7 +108,6 @@ def _serialize_document_invoice(
         "bb_last_push_at": row.bb_last_push_at.isoformat() if row.bb_last_push_at else None,
         "bb_last_error": row.bb_last_error,
         "bb_external_id": row.bb_external_id,
-        "value_euro": float(row.value_euro) if row.value_euro is not None else None,
         "value_net_euro": float(row.value_net_euro) if row.value_net_euro is not None else None,
         "value_vat_euro": float(row.value_vat_euro) if row.value_vat_euro is not None else None,
         "value_vat_percent": float(row.value_vat_percent) if row.value_vat_percent is not None else None,

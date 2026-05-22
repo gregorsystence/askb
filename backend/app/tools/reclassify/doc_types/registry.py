@@ -27,7 +27,10 @@ def get_doc_type_module(code: str) -> Any:
 
 
 def field_schema_for_code(code: str) -> list[dict[str, Any]]:
-    return list(get_doc_type_module(code).FIELD_SCHEMA)
+    mod = get_doc_type_module(code)
+    if hasattr(mod, "field_schema_for_doc_type"):
+        return list(mod.field_schema_for_doc_type(code))
+    return list(mod.FIELD_SCHEMA)
 
 
 def merge_accepted_with_user_fields(decision_fields: dict[str, Any], user_fields: dict[str, Any] | None) -> dict[str, Any]:

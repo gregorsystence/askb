@@ -23,6 +23,9 @@ from app.models.user import User
 from app.services import document_import
 from app.services import document_invoices
 from app.services import document_file_resolver as file_resolver
+from app.services.matchers.commit_route import CommitTarget, commit_for_doctype
+from app.services.matchers.route import evaluate_for_doctype
+from app.services.matchers.types import InputContext
 from app.services.invoice_file_storage import apply_path_fields_from_file
 from app.services import email_stage
 from app.services.buchhaltungsbutler import BuchhaltungsButlerError
@@ -312,11 +315,10 @@ def _serialize_document_invoice(
         "bb_last_push_at": row.bb_last_push_at.isoformat() if row.bb_last_push_at else None,
         "bb_last_error": row.bb_last_error,
         "bb_external_id": row.bb_external_id,
-        "value_euro": float(row.value_euro) if row.value_euro is not None else None,
+        "value_gross_euro": float(row.value_gross_euro) if row.value_gross_euro is not None else None,
         "value_net_euro": float(row.value_net_euro) if row.value_net_euro is not None else None,
         "value_vat_euro": float(row.value_vat_euro) if row.value_vat_euro is not None else None,
         "value_vat_percent": float(row.value_vat_percent) if row.value_vat_percent is not None else None,
-        "value_gross_euro": float(row.value_gross_euro) if row.value_gross_euro is not None else None,
         "invoices_text_original": row.invoices_text_original,
         "invoice_text_german": row.invoice_text_german,
         "policy_contract": row.policy_contract,
@@ -523,6 +525,71 @@ def upsert_document_invoice(
     return _serialize_document_invoice(db, row, document_row=doc)
 
 
+@router.post("/commit", summary="Commit classified document via doc-type router")
+def commit_document(
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Standard commit entrypoint: routes to commit_for_doctype by document_type_code."""
+    doc_type_code = str(payload.get("document_type_code") or "").strip()
+    if not doc_type_code:
+        raise HTTPException(status_code=400, detail="document_type_code_required")
+
+    decision_payload = payload.get("decision") or {}
+    accepted_fields = dict(decision_payload.get("accepted_fields") or payload.get("accepted_fields") or {})
+    from app.services.matchers.types import Decision
+
+    decision = Decision(
+        doc_type_code=str(decision_payload.get("doc_type_code") or doc_type_code),
+        accepted_fields=accepted_fields,
+        required_missing=list(decision_payload.get("required_missing") or []),
+        validation_flags=list(decision_payload.get("validation_flags") or []),
+    )
+
+    document_id_raw = payload.get("document_id")
+    document_row = db.get(Document, UUID(str(document_id_raw))) if document_id_raw else None
+    if document_row is None and not payload.get("file_path"):
+        raise HTTPException(status_code=400, detail="document_id_or_file_path_required")
+
+    target = CommitTarget(
+        scope=str(payload.get("scope") or "committed"),
+        owner_kind=str(payload.get("owner_kind") or (document_row.owner_kind if document_row else None) or ""),
+        owner_id=UUID(str(payload.get("owner_id"))) if payload.get("owner_id") else (document_row.owner_id if document_row else None),
+        file_path=str(payload.get("file_path") or (document_row.file_path if document_row else "") or ""),
+        original_filename=str(payload.get("original_filename") or (document_row.original_filename if document_row else "") or ""),
+        mime_type=str(payload.get("mime_type") or (document_row.mime_type if document_row else "") or ""),
+        content_hash=str(payload.get("content_hash") or (document_row.content_hash if document_row else "") or ""),
+        ocr_text=str(payload.get("ocr_text") or (document_row.ocr_text if document_row else "") or ""),
+        notes=str(payload.get("notes") or "") or None,
+    )
+
+    if not decision.accepted_fields and (target.ocr_text or target.file_path):
+        text = target.ocr_text or ""
+        refreshed = evaluate_for_doctype(
+            InputContext(doc_type_code=doc_type_code, text_original=text, text_german=text),
+            db=db,
+        )
+        decision = refreshed
+
+    result = commit_for_doctype(
+        db,
+        doc_type_code=doc_type_code,
+        decision=decision,
+        target=target,
+        user_fields=dict(payload.get("user_fields") or {}),
+    )
+    if result.skipped and result.status == "unsupported":
+        raise HTTPException(status_code=400, detail=result.message or "commit_unsupported")
+    db.commit()
+    return {
+        "status": result.status,
+        "document_id": str(result.document_id) if result.document_id else None,
+        "message": result.message,
+        "details": result.details,
+    }
+
+
 @router.post("/{document_id}/invoice/push", summary="Push invoice metadata to Buchhaltungsbutler")
 def push_document_invoice(
     document_id: UUID,
@@ -554,33 +621,26 @@ def push_document_invoice(
     }
 
 
-@router.post("/{document_id}/invoice/hydrate-missing", summary="Hydrate missing invoice fields from document text")
+
+@router.post("/{document_id}/invoice/hydrate-missing", summary="Removed — use repair scripts", deprecated=True)
 def hydrate_document_invoice_missing(
     document_id: UUID,
-    db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    try:
-        row, meta = document_invoices.hydrate_invoice_missing_fields(db, document_id=document_id)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    doc = db.get(Document, document_id)
-    return {
-        "ok": True,
-        "meta": meta,
-        "invoice": _serialize_document_invoice(db, row, document_row=doc),
-    }
+    raise HTTPException(
+        status_code=410,
+        detail="hydrate-missing removed; use backend/scripts/repair_invoice_data_standalone.py",
+    )
 
 
-@router.post("/invoices/hydrate-missing", summary="Hydrate missing fields for invoices batch")
+@router.post("/invoices/hydrate-missing", summary="Removed — use repair scripts", deprecated=True)
 def hydrate_missing_invoice_batch(
-    payload: dict[str, Any] | None = None,
-    db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> dict[str, Any]:
-    data = payload or {}
-    limit = int(data.get("limit") or 100)
-    return document_invoices.hydrate_missing_invoices(db, limit=limit)
+    raise HTTPException(
+        status_code=410,
+        detail="hydrate-missing removed; use backend/scripts/repair_invoice_data_standalone.py",
+    )
 
 
 @router.get("/invoices/consistency", summary="Diagnose invoice DB/file consistency")
@@ -818,6 +878,39 @@ def list_documents_overview_route(
         limit=limit,
         offset=offset,
     )
+
+
+@router.patch("/{document_id}", summary="Patch document metadata (scheine dates/type)")
+def patch_document_metadata(
+    document_id: UUID,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    row = db.get(Document, document_id)
+    if row is None or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="document_not_found")
+    data = payload or {}
+    if "valid_from" in data:
+        raw = data.get("valid_from")
+        row.valid_from = date.fromisoformat(str(raw)) if raw else None
+    if "valid_until" in data:
+        raw = data.get("valid_until")
+        row.valid_until = date.fromisoformat(str(raw)) if raw else None
+    if "document_type_id" in data and data.get("document_type_id"):
+        try:
+            row.document_type_id = UUID(str(data["document_type_id"]))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="document_type_id_must_be_uuid") from exc
+    db.commit()
+    db.refresh(row)
+    return {
+        "ok": True,
+        "id": str(row.id),
+        "valid_from": row.valid_from.isoformat() if row.valid_from else None,
+        "valid_until": row.valid_until.isoformat() if row.valid_until else None,
+        "document_type_id": str(row.document_type_id),
+    }
 
 
 @router.get("/{document_id}/file", summary="Get document file")

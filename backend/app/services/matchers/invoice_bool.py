@@ -27,6 +27,7 @@ from __future__ import annotations
 import logging
 import re
 import time
+from decimal import Decimal
 from datetime import date, datetime, timedelta
 from typing import Any
 
@@ -39,6 +40,13 @@ from app.schemas.invoice_policy import (
     InvoiceProposalSet,
 )
 from app.services.invoice_policy_engine import evaluate_policy
+from app.services.invoice_amount_extract import (
+    extract_best_invoice_amount as _extract_best_invoice_amount_raw,
+    extract_invoice_amount_breakdown as _extract_invoice_amount_breakdown_raw,
+    extract_total_for_currency as _extract_total_for_currency_raw,
+    normalize_invoice_amounts,
+)
+from app.services.money_parse import parse_money_decimal
 
 from app.services.matchers.types import Decision, InputContext
 
@@ -85,7 +93,7 @@ _DEFAULT_INVOICE_NR_PATTERNS = [
     r"\brechnung(?:\s+(?:nr\.?|nummer))?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     r"\brechnungsnummer\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     r"\binvoice(?:\s*(?:no\.?|number|nr\.?))?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
-    r"\bfaktura(?:\s*(?:nr\.?|numer))?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
+    r"\bfaktura(?:\s+(?:nr\.?|numer))?\s*[:#\-/]?\s*(?:/\s*)?\n?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     r"\b(?:numer\s+faktury|nr\s+faktury)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
 ]
 
@@ -489,6 +497,64 @@ def _is_poland_country(value: str | None) -> bool:
     return token in _PL_COUNTRY_TOKENS or token.startswith("pol")
 
 
+def looks_like_recipient_label_garbage(value: str | None) -> bool:
+    """OCR party section openers (Käufer/Erwerber/Nabywca) are not company names."""
+    text = str(value or "").strip()
+    if not text:
+        return False
+    low = re.sub(r"\s+", " ", text.lower()).strip(" -:;,.")
+    if not low:
+        return False
+    if low.startswith("/") or low.startswith("("):
+        return True
+    garbage_tokens = (
+        "käufer",
+        "kaeufer",
+        "kaufer",
+        "käufer/-in",
+        "käufer/in",
+        "käufer -in",
+        "käufer und zahler",
+        "käufer und zahler",
+        "kupujacy i platnik",
+        "nabywca",
+        "odbiorca",
+        "erwerber",
+        "verkäufer",
+        "verkaeufer",
+        "empfänger",
+        "empfaenger",
+        "rechnungsempfänger",
+        "rechnungsempfaenger",
+        "leistungsempfänger",
+        "leistungsempfaenger",
+        "auftraggeber",
+        "buyer",
+        "bill to",
+    )
+    if low in garbage_tokens:
+        return True
+    if re.fullmatch(r"[\s/(-]*(?:käufer|kaeufer|kaufer|erwerber|nabywca|odbiorca)[\s/-in]*", low):
+        return True
+    if len(low) <= 48 and any(token in low for token in garbage_tokens):
+        return True
+    if re.search(r"\b(käufer|kaeufer|kaufer|erwerber)\s*[-/]\s*in\b", low):
+        return True
+    if re.search(r"\b(käufer|kaeufer)\s+und\s+(zahler|zahlerin)\b", low):
+        return True
+    return False
+
+
+def _text_has_both_eur_and_pln(text: str | None) -> bool:
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return False
+    low = blob.lower()
+    has_pln = bool(re.search(r"(\bpln\b|zł|\bzl\b|zloty|złoty)", low))
+    has_eur = bool(re.search(r"(€|\beur\b)", low))
+    return has_pln and has_eur
+
+
 def _text_has_pln_total_without_eur(text: str | None) -> bool:
     blob = _clean_invoice_text(text)
     if not blob:
@@ -513,6 +579,12 @@ def resolve_invoice_currency(
     text: str | None,
 ) -> dict[str, Any]:
     """Deterministic invoice currency resolver (no LLM)."""
+    if _text_has_both_eur_and_pln(text):
+        return {
+            "currency": "EUR",
+            "reason": "dual_currency_eur_wins",
+            "confidence": 0.95,
+        }
     kind = str(entity_kind or "").strip().lower()
     if kind in {"lieferant", "lieferantenkontakt"}:
         if _is_poland_country(sender_country) and _is_poland_country(mandant_country):
@@ -534,7 +606,74 @@ def resolve_invoice_currency(
     }
 
 
-def evaluate(ctx: InputContext) -> Decision:
+def extract_invoice_amount_breakdown(
+    text: str | None,
+    *,
+    preferred_currency: str | None = None,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    """Invoice amount breakdown (net/vat/gross) — domain entry point for invoice_bool."""
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return {"gross": None, "net": None, "vat": None, "tax_exchange": True}
+    return _extract_invoice_amount_breakdown_raw(
+        blob,
+        preferred_currency=preferred_currency,
+        db=db,
+    )
+
+
+def extract_best_invoice_amount(text: str | None, *, db: Session | None = None) -> str | None:
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return None
+    return _extract_best_invoice_amount_raw(blob, db=db)
+
+
+def extract_total_for_currency(text: str | None, currency: str, *, db: Session | None = None) -> str | None:
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return None
+    return _extract_total_for_currency_raw(blob, currency, db=db)
+
+
+def _quantize_amount_detail(
+    gross: Decimal | None,
+    net: Decimal | None,
+    vat: Decimal | None,
+) -> str | None:
+    parts = []
+    for label, value in (("g", gross), ("n", net), ("v", vat)):
+        if value is None:
+            continue
+        parts.append(f"{label}={value.quantize(Decimal('0.01'))}")
+    return "/".join(parts) if parts else None
+
+
+def _amounts_consistent(
+    gross: Decimal | None,
+    net: Decimal | None,
+    vat: Decimal | None,
+    *,
+    tax_exchange: bool = False,
+) -> tuple[bool, str, float]:
+    if gross is None:
+        return False, "amount_gross_missing", 0.0
+    if tax_exchange or vat is None or vat == Decimal("0"):
+        if net is None:
+            return True, "amount_reverse_charge_gross_only", 0.75
+        if abs(gross - net) <= Decimal("0.03"):
+            return True, "amount_reverse_charge_net_equals_gross", 0.85
+        return False, "amount_reverse_charge_net_mismatch", 0.2
+    if net is None or vat is None:
+        return False, "amount_breakdown_incomplete", 0.0
+    expected = (net + vat).quantize(Decimal("0.01"))
+    if abs(expected - gross) <= Decimal("0.05"):
+        return True, "amount_net_vat_gross_consistent", 0.92
+    return False, "amount_net_vat_gross_mismatch", 0.15
+
+
+def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
     decision = Decision(doc_type_code=ctx.doc_type_code or "invoice")
     text = (ctx.text_german or ctx.text_original or "")
     has_text = bool(text.strip())
@@ -627,6 +766,46 @@ def evaluate(ctx: InputContext) -> Decision:
         detail=currency_value,
     )
 
+    preferred_currency = currency_value.lower() if currency_value == "PLN" else None
+    amount_breakdown = (
+        extract_invoice_amount_breakdown(text, preferred_currency=preferred_currency, db=db)
+        if has_text
+        else {}
+    )
+    amount_field_map = {
+        "gross": "value_gross_euro",
+        "net": "value_net_euro",
+        "vat": "value_vat_euro",
+        "vat_percent": "value_vat_percent",
+    }
+    for breakdown_key, field_key in amount_field_map.items():
+        value = amount_breakdown.get(breakdown_key)
+        if value and not str(decision.accepted_fields.get(field_key) or "").strip():
+            decision.accepted_fields[field_key] = value
+    if amount_breakdown.get("tax_exchange") is not None and decision.accepted_fields.get("tax_exchange") is None:
+        decision.accepted_fields["tax_exchange"] = bool(amount_breakdown.get("tax_exchange"))
+
+    gross_dec = parse_money_decimal(decision.accepted_fields.get("value_gross_euro"))
+    net_dec = parse_money_decimal(decision.accepted_fields.get("value_net_euro"))
+    vat_dec = parse_money_decimal(decision.accepted_fields.get("value_vat_euro"))
+    tax_exchange = bool(decision.accepted_fields.get("tax_exchange"))
+    amounts_ok, amounts_reason, amounts_conf = _amounts_consistent(
+        gross_dec,
+        net_dec,
+        vat_dec,
+        tax_exchange=tax_exchange,
+    )
+    decision.add_node(
+        name="amounts_consistent_net_vat_gross",
+        value=amounts_ok,
+        reason_code=amounts_reason,
+        confidence=amounts_conf,
+        detail=_quantize_amount_detail(gross_dec, net_dec, vat_dec),
+    )
+    if not amounts_ok and gross_dec is None:
+        if "value_gross_euro" not in decision.required_missing:
+            decision.required_missing.append("value_gross_euro")
+
     decision.add_node(
         name="policy_engine_evaluated",
         value=True,
@@ -677,11 +856,6 @@ def _pick_mandant_contact(contacts: list[Any]) -> Any | None:
     if not contacts:
         return None
     for contact in contacts:
-        first = str(getattr(contact, "first_name", None) or "").strip().lower()
-        last = str(getattr(contact, "last_name", None) or "").strip().lower()
-        if first == "kai" and last == "bischoff":
-            return contact
-    for contact in contacts:
         position = str(getattr(contact, "position", None) or "").strip().lower()
         if "ansprechpartner" in position:
             return contact
@@ -693,13 +867,214 @@ def _pick_mandant_contact(contacts: list[Any]) -> Any | None:
     )[0]
 
 
+_COMPANY_TOKEN_STOP = frozenset(
+    {
+        "spolka",
+        "ograniczona",
+        "odpowiedzialnoscia",
+        "ograniczoną",
+        "odpowiedzialnością",
+        "gmbh",
+        "anlagenservice",
+        "anlegenservice",
+        "sp",
+        "z",
+        "oo",
+        "und",
+        "the",
+        "firma",
+        "spółka",
+    }
+)
+
+
+def _company_match_tokens(value: str | None) -> set[str]:
+    tokens = re.split(r"[^a-z0-9]+", str(value or "").strip().lower())
+    return {t for t in tokens if len(t) >= 3 and t not in _COMPANY_TOKEN_STOP}
+
+
+def _mandant_compatible_with_ocr(mandant: Any, ocr_company: str | None) -> bool:
+    ocr = str(ocr_company or "").strip()
+    if not ocr:
+        return True
+    mandant_norm = _normalize_name_token(mandant.company_name)
+    ocr_norm = _normalize_name_token(ocr)
+    if mandant_norm and ocr_norm and (mandant_norm in ocr_norm or ocr_norm in mandant_norm):
+        return True
+    overlap = _company_match_tokens(mandant.company_name) & _company_match_tokens(ocr)
+    return len(overlap) >= 1
+
+
+def mandant_recipient_db_fields(mandant: Any) -> dict[str, Any]:
+    return {
+        "recipient_company": mandant.company_name,
+        "recipient_street": mandant.street,
+        "recipient_hausnr": mandant.house_number,
+        "recipient_plz": mandant.postal_code,
+        "recipient_city": mandant.city,
+        "recipient_country": mandant.country or "Deutschland",
+    }
+
+
+def find_best_mandant_by_invoice_text(
+    db: Session,
+    *,
+    invoice_text: str,
+    ocr_party: dict[str, Any] | None = None,
+) -> tuple[Any | None, dict[str, Any]]:
+    """Score mandants against invoice document text only (never mailbox/recipient email)."""
+    from app.models.mandant import Mandant
+    from app.models.mandant_contact import MandantContact
+
+    ocr_party = dict(ocr_party or {})
+    ocr_company_raw = str(ocr_party.get("recipient_company") or "").strip()
+    if looks_like_recipient_label_garbage(ocr_company_raw):
+        ocr_party["recipient_company"] = None
+    mandants = db.execute(select(Mandant).where(Mandant.deleted_at.is_(None))).scalars().all()
+    if not mandants:
+        return None, {"score": 0, "reasons": [], "validated": False}
+    contacts = db.execute(select(MandantContact).where(MandantContact.deleted_at.is_(None))).scalars().all()
+    contacts_by_mandant: dict[str, list[MandantContact]] = {}
+    for contact in contacts:
+        mid = str(contact.mandant_id or "").strip()
+        if mid:
+            contacts_by_mandant.setdefault(mid, []).append(contact)
+
+    text_blob = str(invoice_text or "").strip()
+    blob_norm = _normalize_name_token(text_blob)
+    if not blob_norm:
+        return None, {"score": 0, "reasons": [], "validated": False}
+
+    ocr_company = str(ocr_party.get("recipient_company") or "").strip()
+    recipient_company_norm = _normalize_name_token(ocr_company)
+    recipient_name_norm = _normalize_name_token(ocr_party.get("recipient_name"))
+    recipient_first_norm = _normalize_name_token(ocr_party.get("recipient_firstname"))
+
+    candidates: list[tuple[Any, int, bool, list[str]]] = []
+    for mandant in mandants:
+        score = 0
+        anchor = False
+        reasons: list[str] = []
+        company_norm = _normalize_name_token(mandant.company_name)
+        if company_norm and company_norm in blob_norm:
+            score += 5
+            anchor = True
+            reasons.append("company_in_invoice_text")
+        if company_norm and recipient_company_norm and company_norm == recipient_company_norm:
+            score += 4
+            anchor = True
+            reasons.append("ocr_recipient_company_exact")
+        street_norm = _normalize_name_token(mandant.street)
+        if street_norm and street_norm in blob_norm:
+            score += 2
+            anchor = True
+            reasons.append("street_in_invoice_text")
+        plz = str(mandant.postal_code or "").strip()
+        if plz and _normalize_name_token(plz) in blob_norm:
+            score += 2
+            anchor = True
+            reasons.append("postal_code_in_invoice_text")
+        city_norm = _normalize_name_token(mandant.city)
+        if city_norm and city_norm in blob_norm:
+            score += 1
+            reasons.append("city_in_invoice_text")
+
+        for contact in contacts_by_mandant.get(str(mandant.id), []):
+            first_norm = _normalize_name_token(contact.first_name)
+            last_norm = _normalize_name_token(contact.last_name)
+            full_norm = f"{first_norm}{last_norm}" if first_norm and last_norm else ""
+            if full_norm and full_norm in blob_norm:
+                score += 2
+                anchor = True
+                reasons.append("contact_name_in_invoice_text")
+                break
+            if last_norm and last_norm in blob_norm and recipient_name_norm == last_norm:
+                score += 2
+                reasons.append("contact_last_name_in_invoice_text")
+                break
+
+        if not anchor or score < 4:
+            continue
+        candidates.append((mandant, score, anchor, reasons))
+
+    if not candidates:
+        return None, {"score": 0, "reasons": ["no_mandant_text_match"], "validated": False}
+
+    candidates.sort(key=lambda row: (-row[1], -len(row[3]), str(row[0].company_name or "")))
+    best_mandant, best_score, _, best_reasons = candidates[0]
+    meta: dict[str, Any] = {
+        "score": best_score,
+        "reasons": best_reasons,
+        "validated": True,
+        "source": "invoice_text_db_match",
+    }
+    if len(candidates) > 1 and candidates[1][1] == best_score:
+        meta["ambiguous"] = True
+        meta["runner_up"] = str(candidates[1][0].company_name or "")
+    return best_mandant, meta
+
+
+def resolve_validated_mandant_recipient(
+    db: Session,
+    *,
+    invoice_text: str,
+    ocr_party: dict[str, Any] | None = None,
+) -> tuple[Any | None, dict[str, Any], dict[str, Any]]:
+    """Validate mandant via invoice text, then return recipient fields from DB master."""
+    mandant, meta = find_best_mandant_by_invoice_text(db, invoice_text=invoice_text, ocr_party=ocr_party)
+    if mandant is None:
+        return None, {}, meta
+    return mandant, mandant_recipient_db_fields(mandant), meta
+
+
+def resolve_subcontractor_contractor_id(
+    db: Session,
+    *,
+    entity_kind: str | None,
+    entity_id: str | None,
+) -> "UUID | None":
+    """Resolve prematch to contractor UUID (never contact UUID) for invoice sender reference."""
+    from uuid import UUID
+
+    from app.models.contractor import Contractor
+    from app.models.contractor_contact import ContractorContact
+
+    kind = str(entity_kind or "").strip()
+    ref = str(entity_id or "").strip()
+    if not ref:
+        return None
+    try:
+        entity_uuid = UUID(ref)
+    except (ValueError, TypeError):
+        return None
+    if kind == "subunternehmer":
+        contractor = db.get(Contractor, entity_uuid)
+        if contractor and contractor.deleted_at is None:
+            return contractor.id
+        return None
+    if kind == "subunternehmerkontakt":
+        contact = db.get(ContractorContact, entity_uuid)
+        if contact and contact.deleted_at is None and contact.contractor_id:
+            return contact.contractor_id
+        return None
+    # Fallback: ref might be contact UUID while kind already remapped.
+    contact = db.get(ContractorContact, entity_uuid)
+    if contact and contact.deleted_at is None and contact.contractor_id:
+        return contact.contractor_id
+    contractor = db.get(Contractor, entity_uuid)
+    if contractor and contractor.deleted_at is None:
+        return contractor.id
+    return None
+
+
 def resolve_mandant_recipient_contact_prefill(
     db: Session,
     *,
     mandant_id: Any | None,
     recipient_company: str | None = None,
+    invoice_text: str | None = None,
 ) -> dict[str, str | None]:
-    """Return recipient person fields from mandant_contacts when invoice has none."""
+    """Return recipient person fields only when contact name appears in invoice text."""
     from uuid import UUID
 
     from app.models.mandant import Mandant
@@ -714,16 +1089,6 @@ def resolve_mandant_recipient_contact_prefill(
                 mandant = None
             if mandant is not None and mandant.deleted_at is not None:
                 mandant = None
-        if mandant is None:
-            mandant = db.execute(
-                select(Mandant)
-                .where(
-                    Mandant.deleted_at.is_(None),
-                    Mandant.company_name_normalized == "askb_anlagenservice",
-                )
-                .order_by(Mandant.updated_at.desc())
-                .limit(1)
-            ).scalar_one_or_none()
         if mandant is None:
             return {}
         contacts = db.execute(
@@ -742,6 +1107,13 @@ def resolve_mandant_recipient_contact_prefill(
         first_name = str(contact.first_name or "").strip() or None
         if not last_name or not _looks_person_name_line(last_name):
             return {}
+        text_blob = _normalize_name_token(invoice_text or "")
+        if text_blob:
+            last_norm = _normalize_name_token(last_name)
+            first_norm = _normalize_name_token(first_name or "")
+            full_norm = f"{first_norm}{last_norm}" if first_norm and last_norm else last_norm
+            if last_norm and last_norm not in text_blob and (not full_norm or full_norm not in text_blob):
+                return {}
         company_norm = _normalize_name_token(recipient_company or mandant.company_name)
         if company_norm and _normalize_name_token(last_name) == company_norm:
             return {}
@@ -800,6 +1172,13 @@ def _entity_kind_prefill_from_uuid(db: Session, kind: str, entity_uuid: "UUID") 
                 "sender_country": contractor.contractor_country,
                 "sender_email": contractor.contractor_email,
             }
+    elif kind == "subunternehmerkontakt":
+        from app.models.contractor_contact import ContractorContact
+
+        contact = db.get(ContractorContact, entity_uuid)
+        if contact and contact.deleted_at is None and contact.contractor_id:
+            # Kontakt nur für Matching — Rechnungsdaten immer vom Subunternehmer-Stamm.
+            return _entity_kind_prefill_from_uuid(db, "subunternehmer", contact.contractor_id)
     elif kind == "kunde":
         customer = db.get(Customer, entity_uuid)
         if customer and customer.deleted_at is None:
@@ -916,7 +1295,7 @@ def load_entity_master_prefill(
     except Exception:
         logger.exception("entity_master_prefill_identity_lookup_failed email=%s", email)
         return {}
-    sender_kinds = ("subunternehmer", "lieferant", "kunde", "kundenkontakt", "lieferantenkontakt")
+    sender_kinds = ("subunternehmer", "subunternehmerkontakt", "lieferant", "kunde", "kundenkontakt", "lieferantenkontakt")
     ordered = sorted(
         candidates,
         key=lambda row: (
@@ -943,11 +1322,19 @@ def load_entity_master_prefill(
 
 __all__ = [
     "evaluate",
+    "extract_best_invoice_amount",
+    "extract_invoice_amount_breakdown",
     "extract_invoice_date_with_evidence",
     "extract_invoice_number_hint",
     "extract_tax_id_with_evidence",
+    "extract_total_for_currency",
     "load_entity_master_prefill",
+    "normalize_invoice_amounts",
     "normalize_invoice_number_candidate",
     "resolve_invoice_currency",
     "resolve_mandant_recipient_contact_prefill",
+    "resolve_subcontractor_contractor_id",
+    "resolve_validated_mandant_recipient",
+    "mandant_recipient_db_fields",
+    "find_best_mandant_by_invoice_text",
 ]

@@ -149,18 +149,26 @@ def build_invoice_dto(att: MailStageAttachment, *, item: MailStageItem) -> Invoi
     invoice_preview = dict(features.get("invoice_preview_cached") or {})
     finalize_contract = dict(invoice_preview.get("finalize_contract") or {})
     accepted = dict(finalize_contract.get("accepted_fields") or {})
+    prefill = dict(invoice_preview.get("prefill") or {})
+    currency = (
+        _safe_str(accepted.get("currency"))
+        or _safe_str(prefill.get("currency"))
+        or _safe_str(features.get("currency"))
+        or "EUR"
+    )
     return InvoiceClassificationDTO(
         attachment_id=str(att.id),
         item_id=str(item.id),
-        invoice_nr=_safe_str(accepted.get("invoice_nr") or features.get("invoice_nr")),
-        invoice_date=_safe_date(accepted.get("invoice_date") or features.get("invoice_date_hint")),
+        invoice_nr=_safe_str(accepted.get("invoice_nr") or features.get("invoice_nr") or prefill.get("invoice_nr")),
+        invoice_date=_safe_date(accepted.get("invoice_date") or features.get("invoice_date_hint") or prefill.get("invoice_date")),
         invoice_date_source=_safe_str(features.get("invoice_date_source")),
         invoice_date_confidence=_safe_float(features.get("invoice_date_confidence")),
         invoice_date_ambiguous=bool(features.get("invoice_date_ambiguous")) if features.get("invoice_date_ambiguous") is not None else None,
-        value_net_euro=_safe_float(accepted.get("value_net_euro")),
-        value_vat_euro=_safe_float(accepted.get("value_vat_euro")),
-        value_vat_percent=_safe_float(accepted.get("value_vat_percent")),
-        value_gross_euro=_safe_float(accepted.get("value_gross_euro")),
+        value_net_euro=_safe_float(accepted.get("value_net_euro") if accepted.get("value_net_euro") is not None else prefill.get("value_net_euro")),
+        value_vat_euro=_safe_float(accepted.get("value_vat_euro") if accepted.get("value_vat_euro") is not None else prefill.get("value_vat_euro")),
+        value_vat_percent=_safe_float(accepted.get("value_vat_percent") if accepted.get("value_vat_percent") is not None else prefill.get("value_vat_percent")),
+        value_gross_euro=_safe_float(accepted.get("value_gross_euro") if accepted.get("value_gross_euro") is not None else prefill.get("value_gross_euro")),
+        currency=currency,
         tax_exchange=_safe_str(accepted.get("tax_exchange")),
         tax_id=_safe_str(accepted.get("tax_id")),
         sender_company=_safe_str(accepted.get("sender_company")),

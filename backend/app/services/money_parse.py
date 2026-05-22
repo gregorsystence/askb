@@ -7,7 +7,11 @@ from typing import Any
 
 
 def parse_money_decimal(value: Any) -> Decimal | None:
-    text = str(value or "").strip()
+    if value is None:
+        return None
+    if isinstance(value, Decimal):
+        return value
+    text = str(value).strip()
     if not text:
         return None
     cleaned = text.replace("\u00a0", " ")

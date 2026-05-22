@@ -20,6 +20,11 @@ from app.models.mandant import Mandant
 from app.models.mandant_contact import MandantContact
 from app.models.supplier import Supplier
 from app.models.supplier_contact import SupplierContact
+from app.services.matchers.classification_validate import (
+    infer_classification_from_text,
+    validate_classification_candidate,
+)
+from app.services.matchers.doc_type_buzzwords import match_doc_type_from_buzzwords
 from app.services.matchers.types import MailContext, MailDecision
 from app.services.text_extraction import detect_document_type_with_llm
 
@@ -58,6 +63,9 @@ CLASSIFICATION_TO_DOC_TYPE = {
     "subcontractor_timesheet": "subcontractor_timesheet",
     "customer_timesheet": "customer_timesheet",
     "purchase_order": "purchase_order",
+    "order_attachment": "order_attachment",
+    "contract_attachment": "contract_attachment",
+    "construction_plan": "construction_plan",
     "bank_statement": "bank_statement",
     "contract": "contract",
     "other_proof": "other_proof",
@@ -322,6 +330,71 @@ def extract_recipient_hints(text: str | None) -> list[str]:
     return hints[:10]
 
 
+INTERNAL_MAIL_DOMAINS = frozenset({"askb.eu"})
+
+
+def is_internal_mailbox_email(email: str | None, mailbox: str | None = None) -> bool:
+    low = str(email or "").strip().lower()
+    if not low or "@" not in low:
+        return False
+    mb = str(mailbox or "").strip().lower()
+    if mb and low == mb:
+        return True
+    domain = extract_email_domain(low)
+    return domain in INTERNAL_MAIL_DOMAINS
+
+
+def merge_recipient_address_hints(
+    *,
+    graph_to_recipients: list[str] | None = None,
+    body_recipient_hints: list[str] | None = None,
+) -> list[str]:
+    out: list[str] = []
+    for source in (graph_to_recipients or [], body_recipient_hints or []):
+        for addr in source:
+            low = str(addr or "").strip().lower()
+            if low and low not in out:
+                out.append(low)
+    return out[:20]
+
+
+def infer_mail_direction(
+    *,
+    source_folder_path: str | None,
+    source_folder_name: str | None,
+    sender_email: str | None,
+    mailbox: str | None,
+) -> str:
+    folder = str(source_folder_path or source_folder_name or "").lower()
+    if "sent items" in folder or "gesendet" in folder or "postausgang" in folder or "/sent/" in folder:
+        return "sent"
+    sender = str(sender_email or "").strip().lower()
+    mb = str(mailbox or "").strip().lower()
+    if sender and mb and sender == mb:
+        return "sent"
+    return "received"
+
+
+def resolve_counterparty_emails(
+    *,
+    sender_email: str | None,
+    recipient_hints: list[str] | None,
+    mailbox: str | None = None,
+    direction: str | None = None,
+) -> list[str]:
+    sender_low = str(sender_email or "").strip().lower()
+    hints = [str(h or "").strip().lower() for h in (recipient_hints or []) if str(h or "").strip()]
+    external_hints = [h for h in hints if not is_internal_mailbox_email(h, mailbox)]
+    sent_like = str(direction or "").strip().lower() == "sent"
+    if not sent_like and is_internal_mailbox_email(sender_low, mailbox):
+        sent_like = True
+    if sent_like:
+        return external_hints[:10]
+    if sender_low and not is_internal_mailbox_email(sender_low, mailbox):
+        return [sender_low]
+    return external_hints[:10]
+
+
 def build_matching_token_blob(
     *,
     sender_email: str | None,
@@ -351,10 +424,20 @@ def score_entity_records(
     token_blob: str,
     sender_email: str | None,
     records: list[dict[str, Any]],
+    counterparty_emails: list[str] | None = None,
+    allow_token_match: bool = True,
 ) -> list[dict[str, Any]]:
     scored: list[dict[str, Any]] = []
     normalized_blob = normalize_token(token_blob)
     sender_email_low = str(sender_email or "").strip().lower()
+    counterparty_lows = [
+        str(email or "").strip().lower()
+        for email in (counterparty_emails or [])
+        if str(email or "").strip()
+    ]
+    identity_emails = counterparty_lows or ([sender_email_low] if sender_email_low else [])
+    primary_identity_email = identity_emails[0] if identity_emails else sender_email_low
+    primary_domain = extract_email_domain(primary_identity_email)
     sender_domain = extract_email_domain(sender_email)
     for record in records:
         entity_id = str(record.get("entity_id") or "").strip()
@@ -369,25 +452,39 @@ def score_entity_records(
         }
         domains = {str(d).strip().lower() for d in set(record.get("domains") or []) if str(d).strip()}
         domains = {domain for domain in domains if not is_generic_email_domain(domain)}
-        domain_match = bool(sender_domain and sender_domain in domains and not is_generic_email_domain(sender_domain))
+        domain_match = bool(
+            primary_domain
+            and primary_domain in domains
+            and not is_generic_email_domain(primary_domain)
+        )
         require_domain_for_token = bool(record.get("require_domain_for_token"))
         pattern_rows = list(record.get("email_patterns") or [])
         pattern_hit: dict[str, Any] | None = None
         for prow in pattern_rows:
             mode = str(prow.get("match_mode") or "domain_suffix").strip().lower()
             pat = str(prow.get("pattern") or "").strip()
-            if mode == "domain_suffix" and sender_matches_domain_pattern(sender_domain, pat):
+            probe_domain = primary_domain or sender_domain
+            if mode == "domain_suffix" and sender_matches_domain_pattern(probe_domain, pat):
                 pattern_hit = prow
                 break
         source = "token"
         score = 0.0
         reason = str(record.get("reason_token") or "identity_token_match")
         matched_tokens: list[str] = []
-        if sender_email_low and sender_email_low in exact_emails:
+        matched_identity_email: str | None = None
+        for probe in identity_emails:
+            if probe and probe in exact_emails:
+                matched_identity_email = probe
+                break
+        if matched_identity_email:
             source = "exact_email"
             score = 0.99
             reason = str(record.get("reason_exact") or "identity_exact_email_match")
-        elif sender_email_low and any(email_local_parts_near_match(sender_email_low, exact) for exact in exact_emails):
+        elif any(
+            probe
+            and any(email_local_parts_near_match(probe, exact) for exact in exact_emails)
+            for probe in identity_emails
+        ):
             source = "exact_email"
             score = 0.93
             reason = str(record.get("reason_exact") or "identity_exact_email_match").replace(
@@ -403,7 +500,7 @@ def score_entity_records(
             source = "domain"
             score = float(record.get("domain_base_score") or 0.74)
             reason = str(record.get("reason_domain") or "identity_domain_match")
-        else:
+        elif allow_token_match:
             for key in list(record.get("keys") or []):
                 normalized_key = normalize_token(key)
                 # Skip ultra-short tokens (e.g. "bis" inside "bischoff") — they cause false SU hits.
@@ -425,6 +522,8 @@ def score_entity_records(
                 reason = str(record.get("reason_domain") or "identity_domain_match")
             else:
                 continue
+        else:
+            continue
         scored.append(
             {
                 "kind": kind,
@@ -707,6 +806,9 @@ def resolve_identity_candidates(
     signature_text: str | None,
     attachment_names: list[str],
     recipient_hints: list[str] | None = None,
+    mailbox: str | None = None,
+    direction: str | None = None,
+    has_attachments: bool = True,
 ) -> list[dict[str, Any]]:
     cache_key = id(db)
     records = _IDENTITY_RECORDS_CACHE.get(cache_key)
@@ -714,6 +816,12 @@ def resolve_identity_candidates(
         records = _build_identity_entity_records(db)
         _IDENTITY_RECORDS_CACHE[cache_key] = records
 
+    counterparty_emails = resolve_counterparty_emails(
+        sender_email=sender_email,
+        recipient_hints=recipient_hints,
+        mailbox=mailbox,
+        direction=direction,
+    )
     token_blob = build_matching_token_blob(
         sender_email=sender_email,
         sender_name=sender_name,
@@ -727,6 +835,8 @@ def resolve_identity_candidates(
         token_blob=token_blob,
         sender_email=sender_email,
         records=records,
+        counterparty_emails=counterparty_emails,
+        allow_token_match=bool(has_attachments),
     )
     merged: dict[tuple[str, str], dict[str, Any]] = {}
     for cand in raw:
@@ -813,7 +923,17 @@ def apply_identity_first_resolution(
     signature_text: str | None,
     attachment_names: list[str],
     recipient_hints: list[str] | None = None,
+    mailbox: str | None = None,
+    direction: str | None = None,
+    has_attachments: bool | None = None,
 ) -> dict[str, Any]:
+    resolved_direction = direction or infer_mail_direction(
+        source_folder_path=getattr(item, "source_folder_path", None),
+        source_folder_name=getattr(item, "source_folder_name", None),
+        sender_email=sender_email,
+        mailbox=mailbox or getattr(item, "mailbox", None),
+    )
+    attachment_present = bool(has_attachments) if has_attachments is not None else bool(attachment_names)
     candidates = resolve_identity_candidates(
         db,
         sender_email=sender_email,
@@ -823,6 +943,9 @@ def apply_identity_first_resolution(
         signature_text=signature_text,
         attachment_names=attachment_names,
         recipient_hints=recipient_hints,
+        mailbox=mailbox or getattr(item, "mailbox", None),
+        direction=resolved_direction,
+        has_attachments=attachment_present,
     )
     best, has_conflict = choose_identity_candidate(candidates)
     reasons = dict(item.matching_reasons or {})
@@ -835,6 +958,13 @@ def apply_identity_first_resolution(
         }
         for c in candidates[:5]
     ]
+    reasons["counterparty_emails"] = resolve_counterparty_emails(
+        sender_email=sender_email,
+        recipient_hints=recipient_hints,
+        mailbox=mailbox or getattr(item, "mailbox", None),
+        direction=resolved_direction,
+    )
+    reasons["mail_direction"] = resolved_direction
 
     if has_conflict:
         item.entity_kind = "unknown"
@@ -911,6 +1041,7 @@ def _match_document_type_terms(
     body_preview: str | None,
     attachment_names: list[str],
     document_text: str | None = None,
+    db: Session | None = None,
 ) -> tuple[str | None, list[str]]:
     blob = " ".join(
         [subject or "", body_preview or "", document_text or "", " ".join(attachment_names or [])]
@@ -918,8 +1049,25 @@ def _match_document_type_terms(
     mail_blob = " ".join([subject or "", body_preview or "", " ".join(attachment_names or [])]).lower()
     invoice_priority_terms = ("rechnung", "invoice", "faktura", "fv/")
     invoice_mail_hits = [term for term in invoice_priority_terms if term in mail_blob]
+
+    buzzword_code: str | None = None
+    buzzword_hits: list[str] = []
+    doc_blob = " ".join(x for x in [document_text or "", body_preview or ""] if x).strip()
+    if db is not None and doc_blob:
+        buzzword_code, buzzword_hits = match_doc_type_from_buzzwords(db, doc_blob)
+        if buzzword_code:
+            validated, _reasons = validate_classification_candidate(
+                buzzword_code,
+                text=doc_blob,
+                matched_terms=buzzword_hits,
+            )
+            if validated:
+                if invoice_mail_hits and validated in {"tax_certificate", "other_proof"}:
+                    return "subcontractor_invoice", invoice_mail_hits
+                return validated, buzzword_hits
+
     term_catalog: list[tuple[str, tuple[str, ...]]] = [
-        ("a1", ("a1", "bescheinigung", "zaswiadczenie", "zaświadczenie", "certificate")),
+        ("a1", ("formular a1", "a1-bescheinigung", "a1 bescheinigung", "a1-formular", "formularz a1", "zaświadczenie a1", "zaswiadczenie a1", "certificate a1")),
         ("first_aid_certificate", ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")),
         ("trade_registration", ("gewerbeanmeldung", "dzialalnosc gospodarcza", "trade registration")),
         (
@@ -927,16 +1075,21 @@ def _match_document_type_terms(
             (
                 "steuerbescheinigung",
                 "steuerbescheid",
+                "steuerschuldnerschaft",
+                "freistellungsbescheinigung",
+                "bescheinigung in steuersachen",
                 "ust-id",
                 "steuer-id",
                 "finanzamt",
                 "urzad skarbowy",
+                "§13b",
+                "§ 13b",
             ),
         ),
-        ("insurance", ("versicherung", "insurance", "oc polisa", "polisa")),
-        ("forklift_license", ("staplerschein", "forklift", "wozek widlowy")),
+        ("insurance", ("versicherung", "insurance", "oc polisa", "polisa", "versicherungsbestätigung", "haftpflicht")),
+        ("forklift_license", ("staplerschein", "forklift", "wozek widlowy", "gabelstapler")),
         ("lift_platform_license", ("hubarbeitsbühne", "hubarbeitsbuehne", "hebebühne", "hebebuehne", "arbeitsbühne", "arbeitsbuehne", "lift platform", "podest ruchomy")),
-        ("welder_pass", ("schweisser", "spawacz", "welder")),
+        ("welder_pass", ("schweisserpass", "schweißerpass", "schweisser", "schweißer", "spawacz", "welding certificate")),
         ("contract", ("vertrag", "verträge", "contract", "rahmenvertrag")),
         ("customer_timesheet", ("customer timesheet", "timesheet customer", "kundenzeiten")),
         ("subcontractor_timesheet", ("stundenzettel", "timesheet", "godziny")),
@@ -956,6 +1109,14 @@ def _match_document_type_terms(
         if len(hits) > len(best_hits):
             best_code = code
             best_hits = hits
+    validation_blob = doc_blob or blob
+    if best_code and validation_blob:
+        validated, _reasons = validate_classification_candidate(
+            best_code,
+            text=validation_blob,
+            matched_terms=best_hits,
+        )
+        best_code = validated
     if invoice_mail_hits and best_code in {"tax_certificate", "other_proof"}:
         return "subcontractor_invoice", invoice_mail_hits
     return best_code, best_hits
@@ -983,8 +1144,22 @@ def _classify_message_fallback(
         "wp.eu",
     }
     is_polish_sender = bool(sender_domain.endswith(".pl") or sender_domain in polish_mail_domains)
-    if "a1" in hay and any(k in hay for k in ("bescheinigung", "certificate", "zaświadczenie", "zaswiadczenie")):
-        return "a1"
+    if any(
+        k in hay
+        for k in (
+            "formular a1",
+            "a1-bescheinigung",
+            "a1 bescheinigung",
+            "formularz a1",
+            "zaświadczenie a1",
+            "zaswiadczenie a1",
+            "certificate a1",
+        )
+    ) or re.search(r"\ba1\b", hay):
+        candidate = "a1"
+        validated, _ = validate_classification_candidate(candidate, text=hay)
+        if validated:
+            return validated
     if any(k in hay for k in ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")):
         return "first_aid_certificate"
     if any(k in hay for k in ("gewerbeanmeldung", "dzialalnosc gospodarcza", "trade registration")):
@@ -994,6 +1169,8 @@ def _classify_message_fallback(
         for k in (
             "steuerbescheinigung",
             "steuerbescheid",
+            "steuerschuldnerschaft",
+            "freistellungsbescheinigung",
             "bescheinigung in steuersachen",
             "umsatzsteuer-identifikationsnummer",
             "ust-id",
@@ -1001,6 +1178,8 @@ def _classify_message_fallback(
             "identifikationsnummer aktiviert",
             "finanzamt",
             "urzad skarbowy",
+            "§13b",
+            "§ 13b",
         )
     ):
         return "tax_certificate"
@@ -1010,7 +1189,7 @@ def _classify_message_fallback(
         return "forklift_license"
     if any(k in hay for k in ("hubarbeitsbühne", "hubarbeitsbuehne", "hebebühne", "hebebuehne", "arbeitsbühne", "arbeitsbuehne", "lift platform", "podest ruchomy")):
         return "lift_platform_license"
-    if any(k in hay for k in ("schweisser", "spawacz", "welder")):
+    if any(k in hay for k in ("schweisserpass", "schweißerpass", "schweisser", "schweißer", "spawacz", "welding certificate")):
         return "welder_pass"
     if any(k in hay for k in ("vertrag", "verträge", "contract", "rahmenvertrag")):
         return "contract"
@@ -1029,8 +1208,9 @@ def _classify_message_fallback(
         if is_polish_sender or any(k in hay for k in ("faktura", "sprzedawca", "nabywca", "nip", "rachunek")):
             return "subcontractor_invoice"
         return "supplier_invoice"
-    if any(k in hay for k in ("schein", "a1", "versicherung", "steuerbescheinigung")):
-        return "other_proof"
+    inferred = infer_classification_from_text(hay)
+    if inferred:
+        return inferred
     return "other"
 
 
@@ -1041,16 +1221,32 @@ def classify_mail_heuristic(
     attachment_names: list[str],
     *,
     document_text: str | None = None,
+    db: Session | None = None,
 ) -> str:
-    term_code, _term_hits = _match_document_type_terms(
+    term_code, term_hits = _match_document_type_terms(
         subject=subject,
         body_preview=body_preview,
         attachment_names=attachment_names,
         document_text=document_text,
+        db=db,
     )
     if term_code and term_code not in {"other", "other_proof"}:
-        return term_code
-    return _classify_message_fallback(subject, sender, attachment_names, document_text=document_text)
+        code = term_code
+    else:
+        code = _classify_message_fallback(subject, sender, attachment_names, document_text=document_text)
+    validation_blob = " ".join(x for x in [document_text or "", body_preview or ""] if x).strip()
+    if validation_blob:
+        validated, _reasons = validate_classification_candidate(
+            code,
+            text=validation_blob,
+            matched_terms=term_hits or None,
+        )
+        if validated:
+            return validated
+        inferred = infer_classification_from_text(validation_blob)
+        if inferred:
+            return inferred
+    return code or "other"
 
 
 def build_email_first_stage_cache(
@@ -1084,6 +1280,7 @@ def build_email_first_stage_cache(
             "name": str(sender_name or "").strip() or None,
         },
         "recipient_hints": recipient_hints[:10],
+        "recipient_addresses": recipient_hints[:10],
         "doc_type_terms": {
             "code": term_code,
             "hits": term_hits[:8],
@@ -1578,13 +1775,18 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         # Respect explicit user selection from Stage table edits.
         return
     attachments = list_stage_attachments(db, item.id)
+    reasons_cache = dict(item.matching_reasons or {})
+    email_first_existing = dict(reasons_cache.get("email_first_cache") or {})
+    recipient_hints = list(email_first_existing.get("recipient_addresses") or email_first_existing.get("recipient_hints") or [])
+    if not recipient_hints:
+        recipient_hints = extract_recipient_hints(item.body_preview)
     email_first_cache = build_email_first_stage_cache(
         sender_email=item.sender_email,
         sender_name=item.sender_name,
         subject=item.subject,
         body_preview=item.body_preview,
         attachment_names=[str(a.attachment_name or "") for a in attachments],
-        recipient_hints=extract_recipient_hints(item.body_preview),
+        recipient_hints=recipient_hints,
     )
     confidence = 0.0
     reasons: list[str] = []
@@ -1670,7 +1872,9 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         body_preview=item.body_preview,
         signature_text=item.signature_text,
         attachment_names=[str(a.attachment_name or "") for a in attachments],
-        recipient_hints=extract_recipient_hints(item.body_preview),
+        recipient_hints=recipient_hints,
+        mailbox=item.mailbox,
+        has_attachments=bool(attachments),
     )
     if identity_result.get("state") == "resolved":
         confidence = max(confidence, float(identity_result.get("confidence") or 0.0))
@@ -1761,6 +1965,11 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
 
 
 def evaluate_mail(ctx: MailContext, db: Session, item: MailStageItem) -> MailDecision:
+    reasons_cache = dict(item.matching_reasons or {})
+    email_first_existing = dict(reasons_cache.get("email_first_cache") or {})
+    recipient_hints = list(email_first_existing.get("recipient_addresses") or email_first_existing.get("recipient_hints") or [])
+    if not recipient_hints:
+        recipient_hints = extract_recipient_hints(ctx.body_preview)
     apply_identity_first_resolution(
         db,
         item=item,
@@ -1770,7 +1979,9 @@ def evaluate_mail(ctx: MailContext, db: Session, item: MailStageItem) -> MailDec
         body_preview=ctx.body_preview,
         signature_text=ctx.signature_text,
         attachment_names=list(ctx.attachment_names or []),
-        recipient_hints=extract_recipient_hints(ctx.body_preview),
+        recipient_hints=recipient_hints,
+        mailbox=item.mailbox,
+        has_attachments=bool(ctx.attachment_names),
     )
     return MailDecision(
         classification_type=item.classification_type,

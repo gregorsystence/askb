@@ -264,8 +264,24 @@ function isLiveMailProcessingComplete(liveItem) {
   const stageItemId = String(liveItem?.stage_item_id || '').trim()
   if (!stageItemId) return false
   const checks = Array.isArray(liveItem?.checks) ? liveItem.checks : []
-  const persistCheck = checks.find((check) => check.name === 'persist')
-  return String(persistCheck?.status || '') === 'done'
+  const checkDone = (name) => {
+    const row = checks.find((check) => check.name === name)
+    const status = String(row?.status || '')
+    return status === 'done' || status === 'skipped'
+  }
+  const required = ['attachment_fetch', 'doc_classification', 'entity_match', 'persist']
+  if (liveItem?.has_attachments) {
+    required.push('ocr', 'ocr_enrichment')
+  }
+  return required.every((name) => checkDone(name))
+}
+
+function folderDisplayLabel(row) {
+  const direction = String(row?.direction || row?.matching_reasons?.mail_direction || '').toLowerCase()
+  if (direction === 'sent') return 'Postausgang'
+  const folderText = String(row?.source_folder_path || row?.source_folder_name || row?.source_folder_id || '')
+  if (/gesendet|sent items|postausgang|\/sent\//i.test(folderText)) return 'Postausgang'
+  return row?.source_folder_name || row?.source_folder_path || row?.source_folder_id || '—'
 }
 
 function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
@@ -310,6 +326,8 @@ function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
     source_folder_id: liveItem.source_folder_id || hydrated.source_folder_id,
     source_folder_name: liveItem.source_folder_name || hydrated.source_folder_name,
     source_folder_path: liveItem.source_folder_path || hydrated.source_folder_path,
+    direction: liveItem.direction || hydrated.direction,
+    matching_reasons: liveItem.matching_reasons || hydrated.matching_reasons || {},
   }
   if (userEdit && userEdit.fields) {
     for (const key of USER_EDIT_FIELDS) {
@@ -785,7 +803,6 @@ export function EmailImportWizardPage() {
     },
   })
 
-
   const patchMutation = useMutation({
     mutationFn: ({ id, payload }) => emailStageApi.patchItem(id, payload),
     onMutate: ({ id, payload }) => {
@@ -1126,6 +1143,23 @@ export function EmailImportWizardPage() {
     }
     return rows
   }, [items, q, classificationType, entityKind, sourceFolderId])
+
+  useEffect(() => {
+    if (!expandedId || runQuery.data?.status === 'running') return
+    const row = stageAllRows.find((entry) => String(entry.id) === String(expandedId))
+    if (!row || !rowHasAttachments(row)) return
+    if (!attachmentsQuery.isSuccess || (attachmentsQuery.data || []).length) return
+    let cancelled = false
+    emailStageApi.repairMissingAttachments({ limit: 25 }).then(() => {
+      if (!cancelled) {
+        qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
+      }
+    }).catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [expandedId, attachmentsQuery.isSuccess, attachmentsQuery.data, runQuery.data?.status, stageAllRows, qc])
+
   // Client-side optical filters on the run-live list only.
   const stageRows = useMemo(() => {
     if (!stageAllRows.length) return []
@@ -2341,7 +2375,7 @@ export function EmailImportWizardPage() {
                       </td>
                       <td className="px-2 py-2 text-text-primary">{clip(row.subject, 88)}</td>
                       <td className="px-2 py-2 text-text-muted">{clip(row.body_preview, 96)}</td>
-                      <td className="px-2 py-2 text-text-muted">{clip(row.source_folder_name || row.source_folder_id || '—', 18)}</td>
+                      <td className="px-2 py-2 text-text-muted">{clip(folderDisplayLabel(row), 18)}</td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
                         <select
                           className={TABLE_SELECT_CLASS}

@@ -394,6 +394,44 @@ def hard_delete_invoice_mail_chain(db: Session, row: DocumentInvoice) -> dict[st
     }
 
 
+def _requeue_mail_to_classify_after_delete(db: Session, row: DocumentInvoice) -> dict[str, Any]:
+    from app.models.mail_to_classify import MailToClassify
+
+    mailbox = str(row.mailbox or "").strip()
+    message_id = str(row.message_id_o365 or "").strip()
+    if not mailbox or not message_id:
+        return {"requeued": False, "reason": "missing_mail_ref"}
+
+    queue_row = db.execute(
+        select(MailToClassify).where(
+            MailToClassify.mailbox == mailbox,
+            MailToClassify.message_id_o365 == message_id,
+        )
+    ).scalar_one_or_none()
+    now = datetime.now(UTC)
+    if queue_row is None:
+        queue_row = MailToClassify(
+            mailbox=mailbox,
+            message_id_o365=message_id,
+            status="pending",
+            last_mailbox_scan_at=now,
+        )
+        db.add(queue_row)
+        created = True
+    else:
+        queue_row.status = "pending"
+        queue_row.stage_item_id = None
+        queue_row.last_error = None
+        queue_row.last_mailbox_scan_at = now
+        created = False
+    return {
+        "requeued": True,
+        "created": created,
+        "mailbox": mailbox,
+        "message_id_o365": message_id,
+    }
+
+
 def delete_invoice(
     db: Session,
     *,
@@ -424,6 +462,7 @@ def delete_invoice(
     if normalized_mode == "full":
         mail_meta = hard_delete_invoice_mail_chain(db, row)
         meta.update(mail_meta)
+        meta.update(_requeue_mail_to_classify_after_delete(db, row))
 
         sharepoint_item_ids: list[str] = []
         if row.document_id:
