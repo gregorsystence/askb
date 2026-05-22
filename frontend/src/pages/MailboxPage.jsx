@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { documentsApi, emailStageApi } from '../lib/api'
+import { authApi, documentsApi, emailStageApi, mandantContactsApi, mandantsApi } from '../lib/api'
 import { MailboxAttachmentViewer } from '../features/mailbox/MailboxAttachmentViewer'
+import {
+  buildAskSignatureHtml,
+  buildMailboxBodyHtml,
+  resolveSignatureContact,
+} from '../lib/emailSignature'
 import {
   filterAttachmentClassificationDocumentTypes,
   filterMailTypeDocumentTypes,
@@ -91,6 +96,26 @@ export function MailboxPage() {
     queryKey: ['document-types-mailbox-page'],
     queryFn: documentsApi.documentTypes,
   })
+  const authUserQuery = useQuery({
+    queryKey: ['auth-me-mailbox'],
+    queryFn: authApi.me,
+  })
+  const mandantsQuery = useQuery({
+    queryKey: ['mandants-mailbox-signature'],
+    queryFn: () => mandantsApi.list({}),
+  })
+  const contactsQuery = useQuery({
+    queryKey: ['mandant-contacts-mailbox-signature'],
+    queryFn: () => mandantContactsApi.list({}),
+  })
+  const signatureMandant = useMemo(() => {
+    const active = (mandantsQuery.data || []).filter((row) => row.status === 'active')
+    return active.find((row) => String(row.company_name || '').toLowerCase().includes('askb')) || active[0] || null
+  }, [mandantsQuery.data])
+  const signatureContact = useMemo(
+    () => resolveSignatureContact(contactsQuery.data || [], authUserQuery.data?.email),
+    [contactsQuery.data, authUserQuery.data?.email],
+  )
   const allDocumentTypes = documentTypesQuery.data || []
   const mailTypeOptions = useMemo(
     () => filterMailTypeDocumentTypes(allDocumentTypes).map((docType) => ({
@@ -259,13 +284,25 @@ export function MailboxPage() {
     [uploadMutation],
   )
 
-  function submitCompose() {
+  async function submitCompose() {
     const uploadIds = composeUploads.map((u) => u.upload_id).filter(Boolean)
+    let bodyHtml = null
+    try {
+      const signatureHtml = await buildAskSignatureHtml({
+        mandant: signatureMandant,
+        contact: signatureContact,
+      })
+      bodyHtml = buildMailboxBodyHtml(composeForm.body_text, signatureHtml)
+    } catch (err) {
+      setComposeNotice(err?.message || 'Signatur konnte nicht erzeugt werden')
+      return
+    }
     if (composeMode === 'reply' && selectedMessageId) {
       replyMutation.mutate({
         emailId: selectedMessageId,
         payload: {
           body_text: composeForm.body_text,
+          body_html: bodyHtml,
           document_type_code: composeForm.document_type_code || null,
           attachment_upload_ids: uploadIds,
         },
@@ -277,6 +314,7 @@ export function MailboxPage() {
       cc: composeForm.cc.split(/[;,]/).map((v) => v.trim()).filter(Boolean),
       subject: composeForm.subject,
       body_text: composeForm.body_text,
+      body_html: bodyHtml,
       document_type_code: composeForm.document_type_code || null,
       entity_kind: composeForm.entity_kind || null,
       attachment_upload_ids: uploadIds,

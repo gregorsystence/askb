@@ -37,7 +37,9 @@ function emptyContactForm() {
     first_name: '',
     last_name: '',
     email: '',
+    email_aliases: '',
     phone: '',
+    mobile_phone: '',
     position: '',
     notes: '',
     active: true,
@@ -49,9 +51,24 @@ function hasContactInput(contactForm) {
     contactForm.first_name.trim()
     || contactForm.last_name.trim()
     || contactForm.email.trim()
+    || contactForm.email_aliases.trim()
     || contactForm.phone.trim()
+    || contactForm.mobile_phone.trim()
     || contactForm.position.trim(),
   )
+}
+
+function parseEmailAliases(raw) {
+  const values = String(raw || '')
+    .split(/[;,]/)
+    .map((value) => value.trim())
+    .filter(Boolean)
+  return values.length ? values : null
+}
+
+function formatEmailAliases(aliases) {
+  if (!Array.isArray(aliases) || !aliases.length) return ''
+  return aliases.join(', ')
 }
 
 function contactSaveLabel(selectedContactId) {
@@ -288,7 +305,9 @@ export function MandantsPage() {
       first_name: contactForm.first_name.trim() || null,
       last_name: contactForm.last_name.trim() || null,
       email: contactForm.email.trim() || null,
+      email_aliases: parseEmailAliases(contactForm.email_aliases),
       phone: contactForm.phone.trim() || null,
+      mobile_phone: contactForm.mobile_phone.trim() || null,
       position: contactForm.position.trim() || null,
       notes: contactForm.notes.trim() || null,
       active: Boolean(contactForm.active),
@@ -476,7 +495,9 @@ export function MandantsPage() {
                             first_name: contact.first_name || '',
                             last_name: contact.last_name || '',
                             email: contact.email || '',
+                            email_aliases: formatEmailAliases(contact.email_aliases),
                             phone: contact.phone || '',
+                            mobile_phone: contact.mobile_phone || '',
                             position: contact.position || '',
                             notes: contact.notes || '',
                             active: Boolean(contact.active),
@@ -654,7 +675,8 @@ function ContactsTable({ contacts, onRowClick, selectedContactId = null }) {
           <tr className="border-b border-border-glow/40 text-left text-[10px] uppercase tracking-[0.14em] text-text-muted">
             <th className="px-1 py-2 font-normal">Vorname</th>
             <th className="px-1 py-2 font-normal">Nachname</th>
-            <th className="px-1 py-2 font-normal">Telefon</th>
+            <th className="px-1 py-2 font-normal">Festnetz</th>
+            <th className="px-1 py-2 font-normal">Mobil</th>
             <th className="px-1 py-2 font-normal">E-Mail</th>
           </tr>
         </thead>
@@ -668,6 +690,7 @@ function ContactsTable({ contacts, onRowClick, selectedContactId = null }) {
               <td className="px-1 py-2 align-top">{contact.first_name || '—'}</td>
               <td className="px-1 py-2 align-top">{contact.last_name || '—'}</td>
               <td className="px-1 py-2 align-top">{contact.phone || '—'}</td>
+              <td className="px-1 py-2 align-top">{contact.mobile_phone || '—'}</td>
               <td className="px-1 py-2 align-top break-all"><EmailLink email={contact.email} stopPropagation /></td>
             </tr>
           ))}
@@ -736,8 +759,10 @@ function ContactEditor({
       <div className="mt-3 grid gap-3 sm:grid-cols-2">
         <FormInput label="Vorname" value={contactForm.first_name} onChange={(v) => setContactForm((p) => ({ ...p, first_name: v }))} />
         <FormInput label="Nachname" value={contactForm.last_name} onChange={(v) => setContactForm((p) => ({ ...p, last_name: v }))} />
-        <FormInput label="Telefon" value={contactForm.phone} onChange={(v) => setContactForm((p) => ({ ...p, phone: v }))} />
+        <FormInput label="Festnetz" value={contactForm.phone} onChange={(v) => setContactForm((p) => ({ ...p, phone: v }))} />
+        <FormInput label="Mobil" value={contactForm.mobile_phone} onChange={(v) => setContactForm((p) => ({ ...p, mobile_phone: v }))} />
         <FormInput label="E-Mail" value={contactForm.email} onChange={(v) => setContactForm((p) => ({ ...p, email: v }))} />
+        <FormInput label="E-Mail-Aliase" value={contactForm.email_aliases} onChange={(v) => setContactForm((p) => ({ ...p, email_aliases: v }))} />
         <FormInput label="Position" value={contactForm.position} onChange={(v) => setContactForm((p) => ({ ...p, position: v }))} />
         <label className="flex items-center gap-2 text-sm text-text-primary">
           <input

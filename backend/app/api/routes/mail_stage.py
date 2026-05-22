@@ -835,6 +835,7 @@ def mailbox_send(
             bcc=payload.bcc,
             subject=payload.subject,
             body_text=payload.body_text,
+            body_html=payload.body_html,
             document_type_code=payload.document_type_code,
             entity_kind=payload.entity_kind,
             attachment_upload_ids=payload.attachment_upload_ids,
@@ -861,6 +862,7 @@ def mailbox_reply(
             email_id=email_id,
             mailbox=target_mailbox,
             body_text=payload.body_text,
+            body_html=payload.body_html,
             document_type_code=payload.document_type_code,
             attachment_upload_ids=payload.attachment_upload_ids,
         )

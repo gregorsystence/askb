@@ -50,6 +50,8 @@ class MandantContactBase(BaseModel):
     last_name: str = Field(min_length=1, max_length=255)
     email: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=64)
+    mobile_phone: str | None = Field(default=None, max_length=64)
+    email_aliases: list[str] | None = Field(default=None)
     position: str | None = Field(default=None, max_length=255)
     notes: str | None = Field(default=None, max_length=10000)
     active: bool = True
@@ -65,6 +67,8 @@ class MandantContactUpdate(BaseModel):
     last_name: str | None = Field(default=None, min_length=1, max_length=255)
     email: str | None = Field(default=None, max_length=255)
     phone: str | None = Field(default=None, max_length=64)
+    mobile_phone: str | None = Field(default=None, max_length=64)
+    email_aliases: list[str] | None = Field(default=None)
     position: str | None = Field(default=None, max_length=255)
     notes: str | None = Field(default=None, max_length=10000)
     active: bool | None = None

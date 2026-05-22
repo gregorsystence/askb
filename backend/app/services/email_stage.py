@@ -8520,7 +8520,8 @@ def _sync_non_invoice_documents_from_stage_item(
     for att in attachments:
         features = dict(att.extracted_features or {})
         meta = _normalize_document_meta(features.get("document_meta_manual") or {})
-        valid_from = _coerce_date(meta.get("valid_from") or meta.get("issue_date"))
+        issue_date = _coerce_date(meta.get("issue_date"))
+        valid_from = _coerce_date(meta.get("valid_from"))
         valid_until = _coerce_date(meta.get("valid_until"))
         if doc_type_code == "lift_platform_license":
             valid_until = None
@@ -8549,6 +8550,7 @@ def _sync_non_invoice_documents_from_stage_item(
                 source=DocumentSource.email.value,
                 owner_kind=owner_kind,
                 owner_id=owner_id,
+                issue_date=issue_date,
                 valid_from=valid_from,
                 valid_until=valid_until,
                 reference_no=reference_no,
@@ -8567,6 +8569,8 @@ def _sync_non_invoice_documents_from_stage_item(
             existing_doc.document_type_id = doc_type_id
             existing_doc.owner_kind = owner_kind
             existing_doc.owner_id = owner_id
+            if issue_date:
+                existing_doc.issue_date = issue_date
             if valid_from:
                 existing_doc.valid_from = valid_from
             if valid_until:
@@ -8605,7 +8609,8 @@ def _sync_customer_documents_from_stage_item(
     for att in attachments:
         features = dict(att.extracted_features or {})
         meta = _normalize_document_meta(features.get("document_meta_manual") or {})
-        valid_from = _coerce_date(meta.get("valid_from") or meta.get("issue_date"))
+        issue_date = _coerce_date(meta.get("issue_date"))
+        valid_from = _coerce_date(meta.get("valid_from"))
         valid_until = _coerce_date(meta.get("valid_until"))
         if doc_type_code == "lift_platform_license":
             valid_until = None
@@ -10363,6 +10368,7 @@ def send_mailbox_message(
     bcc: list[str] | None = None,
     subject: str,
     body_text: str,
+    body_html: str | None = None,
     document_type_code: str | None = None,
     entity_kind: str | None = None,
     attachment_upload_ids: list[str] | None = None,
@@ -10383,7 +10389,10 @@ def send_mailbox_message(
         )
     message: dict[str, Any] = {
         "subject": subject,
-        "body": {"contentType": "Text", "content": body_text or ""},
+        "body": {
+            "contentType": "HTML" if body_html else "Text",
+            "content": body_html if body_html else (body_text or ""),
+        },
         "toRecipients": [{"emailAddress": {"address": addr}} for addr in to_addrs],
     }
     cc_addrs = _normalize_email_list(cc)
@@ -10404,6 +10413,7 @@ def reply_mailbox_message(
     email_id: UUID,
     mailbox: str,
     body_text: str,
+    body_html: str | None = None,
     document_type_code: str | None = None,
     attachment_upload_ids: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -10423,6 +10433,7 @@ def reply_mailbox_message(
         mailbox,
         email.message_id_o365,
         comment=body_text or "",
+        comment_html=body_html,
         attachments=attachments or None,
     )
     return {"status": "sent", "email_id": email.id, "message": None}

@@ -48,22 +48,26 @@ _DOC_CODE_TO_CERT_TYPE: dict[str, str] = {
 _CERT_TYPE_LABELS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("a1_certificate", ("a1-bescheinigung", "a1 bescheinigung", "formularz a1", "a1-formular", "formular a1", "certificate a1", "zaświadczenie a1")),
     ("stapler_certificate", ("staplerschein", "flurförderfahrzeug", "gabelstapler", "fork lift", "wózek widłowy")),
-    ("lift_certificate", ("hebebühne", "arbeitsbühne", "podest ruchomy", "aerial work platform", "scissor lift", "podnośnik")),
+    ("lift_certificate", ("hebebühne", "hebebuehne", "hebebuehnenpass", "hebebühnenpass", "hebebuehnenschein", "hebebühnenschein", "arbeitsbühne", "podest ruchomy", "aerial work platform", "scissor lift", "podnośnik")),
     ("welder_certificate", ("schweisserpass", "schweißerpass", "świadectwo spawacza", "welding certificate")),
     ("insurance_certificate", ("versicherung", "versicherungsbestätigung", "haftpflicht", "ubezpieczenie", "insurance certificate")),
     ("tax_certificate", ("steuerbescheinigung", "steuerschuldnerschaft", "freistellungsbescheinigung", "bescheinigung in steuersachen", "zaświadczenie podatkowe", "tax certificate", "§13b", "§ 13b")),
     ("first_aid_certificate", ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")),
 )
 
+_ISSUE_DATE_LABELS = (
+    "ausgestellt am",
+    "ausstellungsdatum",
+    "issue date",
+    "data wystawienia",
+    "wystawiono",
+)
 _VALID_FROM_LABELS = (
     "gültig ab",
     "gültig von",
     "gültig vom",
     "valid from",
     "ważne od",
-    "ausgestellt am",
-    "issue date",
-    "data wystawienia",
 )
 _VALID_UNTIL_LABELS = (
     "gültig bis",
@@ -186,7 +190,8 @@ def evaluate(ctx: InputContext) -> Decision:
     if cert_type:
         decision.accepted_fields["cert_type"] = cert_type
 
-    issue_date = _extract_labeled_date(text, _VALID_FROM_LABELS)
+    issue_date = _extract_labeled_date(text, _ISSUE_DATE_LABELS)
+    valid_from = _extract_labeled_date(text, _VALID_FROM_LABELS)
     expiry_date = _extract_labeled_date(text, _VALID_UNTIL_LABELS)
     reference_no = _extract_reference_no(text)
     skip_expiry = (
@@ -195,7 +200,8 @@ def evaluate(ctx: InputContext) -> Decision:
     )
     if issue_date:
         decision.accepted_fields["issue_date"] = issue_date
-        decision.accepted_fields["valid_from"] = issue_date
+    if valid_from:
+        decision.accepted_fields["valid_from"] = valid_from
     if expiry_date and not skip_expiry:
         decision.accepted_fields["expiry_date"] = expiry_date
         decision.accepted_fields["valid_until"] = expiry_date

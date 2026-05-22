@@ -91,6 +91,7 @@ class Document(Base, TimestampMixin, SoftDeleteMixin):
     )
     owner_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
 
+    issue_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     valid_from: Mapped[date | None] = mapped_column(Date, nullable=True)
     valid_until: Mapped[date | None] = mapped_column(Date, nullable=True)
     reference_no: Mapped[str | None] = mapped_column(String(128), nullable=True)

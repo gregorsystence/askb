@@ -76,7 +76,7 @@ def upload_scheine_document_to_sharepoint(
         logger.warning("sharepoint folder ensure failed contractor_id=%s: %s", contractor.id, exc)
         return False
 
-    issue = document.valid_from or document.valid_until or date.today()
+    issue = document.issue_date or document.valid_from or document.valid_until or date.today()
     target_name = _build_target_filename(
         issue,
         document_type.label_de or document_type.code or "schein",

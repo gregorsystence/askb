@@ -96,6 +96,50 @@ function moneyColumnLabel(base, currency = 'EUR') {
   return `${base} ${code}`
 }
 
+function InvoiceRowActionsBar({ row, onReclassify, onRemoveFromList, onRemoveComplete, pending }) {
+  const actions = [
+    {
+      id: 'reclassify',
+      label: 'Reklass.',
+      className: 'border-accent-soft/60 text-text-primary hover:bg-accent-soft/10',
+      onClick: onReclassify,
+    },
+    {
+      id: 'db_only',
+      label: 'Aus Liste',
+      className: 'border-border-glow/60 text-text-muted hover:text-text-primary',
+      onClick: onRemoveFromList,
+    },
+    {
+      id: 'full',
+      label: 'Komplett',
+      className: 'border-danger/50 text-danger hover:bg-danger/10',
+      onClick: onRemoveComplete,
+    },
+  ]
+
+  return (
+    <div className="rounded border border-border-glow/40 bg-bg-base/40 p-4">
+      <div className="flex flex-wrap justify-end gap-2">
+        {actions.map((action) => (
+          <button
+            key={action.id}
+            type="button"
+            disabled={pending}
+            className={`rounded border px-2 py-1 text-[10px] uppercase tracking-[0.14em] ${action.className}`}
+            onClick={(event) => {
+              event.stopPropagation()
+              action.onClick(row)
+            }}
+          >
+            {action.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function InvoiceRowViewer({ row }) {
   const loadBlob = useCallback((invoiceId) => invoicesApi.invoiceFileBlob(invoiceId), [])
   const germanText = row.invoice_text_german || row.invoices_text_original || ''
@@ -376,7 +420,6 @@ export function DocumentsInvoicesPage() {
                   <th className="px-2 py-2">Absender-Typ</th>
                   <th className="px-2 py-2">Netto</th>
                   <th className="px-2 py-2">Brutto</th>
-                  <th className="px-2 py-2">Aktion</th>
                 </tr>
               </thead>
               <tbody>
@@ -413,56 +456,10 @@ export function DocumentsInvoicesPage() {
                         <td className="px-2 py-2 text-text-muted">{SENDER_TYPE_LABELS[row.sender_type] || row.sender_type || '—'}</td>
                         <td className="px-2 py-2 text-text-primary">{formatMoneyDE(row.value_net_euro, row.currency || 'EUR')}</td>
                         <td className="px-2 py-2 text-text-primary">{formatMoneyDE(row.value_gross_euro, row.currency || 'EUR')}</td>
-                        <td className="px-2 py-2">
-                          <div className="flex flex-wrap gap-1">
-                            <button
-                              type="button"
-                              className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-text-primary hover:bg-accent-soft/10"
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                setReclassifyRow(row)
-                              }}
-                            >
-                              Reklass.
-                            </button>
-                            <button
-                              type="button"
-                              className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-text-muted hover:text-text-primary"
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                if (
-                                  window.confirm(
-                                    'Rechnung aus der Liste entfernen? Die PDF-Datei bleibt auf dem Server erhalten.',
-                                  )
-                                ) {
-                                  deleteMutation.mutate({ row, mode: 'db_only' })
-                                }
-                              }}
-                            >
-                              Aus Liste
-                            </button>
-                            <button
-                              type="button"
-                              className="rounded border border-danger/50 px-2 py-1 text-[10px] uppercase tracking-[0.12em] text-danger hover:bg-danger/10"
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                if (
-                                  window.confirm(
-                                    'Rechnung, verknüpfte Mail-Einträge und PDF vollständig entfernen (PDF nur wenn nicht geteilt)? Danach kann die Mail neu importiert werden.',
-                                  )
-                                ) {
-                                  deleteMutation.mutate({ row, mode: 'full' })
-                                }
-                              }}
-                            >
-                              Komplett
-                            </button>
-                          </div>
-                        </td>
                       </tr>
                       {isExpanded && (
                         <tr className="border-t border-border-glow/30 bg-bg-base/20">
-                          <td colSpan={10} className="px-3 py-3">
+                          <td colSpan={9} className="px-3 py-3">
                             <div className="grid gap-3 xl:grid-cols-[52%_48%]">
                               <div className="rounded border border-border-glow/40 bg-bg-base/30 p-3">
                                 <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Dokumentenviewer</p>
@@ -471,18 +468,32 @@ export function DocumentsInvoicesPage() {
                                 </div>
                               </div>
                               <div className="rounded border border-border-glow/40 bg-bg-base/30 p-3">
-                                <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Rechnungswerte</p>
+                                <InvoiceRowActionsBar
+                                  row={row}
+                                  pending={deleteMutation.isPending}
+                                  onReclassify={() => setReclassifyRow(row)}
+                                  onRemoveFromList={() => {
+                                    if (
+                                      window.confirm(
+                                        'Rechnung aus der Liste entfernen? Die PDF-Datei bleibt auf dem Server erhalten.',
+                                      )
+                                    ) {
+                                      deleteMutation.mutate({ row, mode: 'db_only' })
+                                    }
+                                  }}
+                                  onRemoveComplete={() => {
+                                    if (
+                                      window.confirm(
+                                        'Rechnung, verknüpfte Mail-Einträge und PDF vollständig entfernen (PDF nur wenn nicht geteilt)? Danach kann die Mail neu importiert werden.',
+                                      )
+                                    ) {
+                                      deleteMutation.mutate({ row, mode: 'full' })
+                                    }
+                                  }}
+                                />
+                                <p className="mt-3 text-[10px] uppercase tracking-[0.16em] text-text-muted">Rechnungswerte</p>
                                 <div className="mt-2 grid gap-2 md:grid-cols-2">
                                   {buildEditableFields(row).map((field) => renderInvoiceField(row, field))}
-                                </div>
-                                <div className="mt-3">
-                                  <button
-                                    type="button"
-                                    className="rounded border border-accent-soft/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
-                                    onClick={() => setReclassifyRow(row)}
-                                  >
-                                    Neuklassifizieren
-                                  </button>
                                 </div>
                               </div>
                             </div>

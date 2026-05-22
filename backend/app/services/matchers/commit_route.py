@@ -91,7 +91,8 @@ def commit_subscheine_document(
         return CommitResult(status="missing_doc_type", message=f"unknown_doc_type:{code}", skipped=True)
 
     fields = {**dict((decision.accepted_fields if decision else {}) or {}), **dict(user_fields or {})}
-    valid_from = _coerce_date(fields.get("valid_from") or fields.get("issue_date"))
+    issue_date = _coerce_date(fields.get("issue_date"))
+    valid_from = _coerce_date(fields.get("valid_from"))
     skip_expiry = _cert_type_skips_expiry(code, decision)
     valid_until = None if skip_expiry else _coerce_date(fields.get("valid_until") or fields.get("expiry_date"))
     reference_no = str(fields.get("document_number") or fields.get("schein_number") or fields.get("reference_no") or "").strip() or None
@@ -120,6 +121,7 @@ def commit_subscheine_document(
             source=target.source,
             owner_kind=owner_kind,
             owner_id=target.owner_id,
+            issue_date=issue_date,
             valid_from=valid_from,
             valid_until=valid_until,
             reference_no=reference_no,
@@ -135,6 +137,8 @@ def commit_subscheine_document(
         existing_doc.document_type_id = doc_type_id
         existing_doc.owner_kind = owner_kind
         existing_doc.owner_id = target.owner_id
+        if issue_date:
+            existing_doc.issue_date = issue_date
         if valid_from:
             existing_doc.valid_from = valid_from
         existing_doc.valid_until = valid_until

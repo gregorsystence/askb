@@ -706,7 +706,8 @@ class MailboxSendRequest(BaseModel):
     cc: list[str] = Field(default_factory=list)
     bcc: list[str] = Field(default_factory=list)
     subject: str
-    body_text: str
+    body_text: str = ""
+    body_html: str | None = None
     document_type_code: str | None = None
     entity_kind: str | None = None
     attachment_upload_ids: list[str] = Field(default_factory=list)
@@ -719,7 +720,8 @@ class MailboxSendResponse(BaseModel):
 
 
 class MailboxReplyRequest(BaseModel):
-    body_text: str
+    body_text: str = ""
+    body_html: str | None = None
     document_type_code: str | None = None
     attachment_upload_ids: list[str] = Field(default_factory=list)
 

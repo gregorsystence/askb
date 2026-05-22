@@ -186,6 +186,7 @@ def _serialize_document_list_item(
         "owner_id": str(r.owner_id) if r.owner_id else None,
         "valid_from": r.valid_from.isoformat() if r.valid_from else None,
         "valid_until": r.valid_until.isoformat() if r.valid_until else None,
+        "issue_date": r.issue_date.isoformat() if r.issue_date else None,
         "reference_no": r.reference_no,
         "content_hash": r.content_hash,
         "sharepoint_item_id": r.sharepoint_item_id,
@@ -894,6 +895,9 @@ def patch_document_metadata(
     if "valid_from" in data:
         raw = data.get("valid_from")
         row.valid_from = date.fromisoformat(str(raw)) if raw else None
+    if "issue_date" in data:
+        raw = data.get("issue_date")
+        row.issue_date = date.fromisoformat(str(raw)) if raw else None
     if "valid_until" in data:
         raw = data.get("valid_until")
         row.valid_until = date.fromisoformat(str(raw)) if raw else None
@@ -909,6 +913,7 @@ def patch_document_metadata(
         "id": str(row.id),
         "valid_from": row.valid_from.isoformat() if row.valid_from else None,
         "valid_until": row.valid_until.isoformat() if row.valid_until else None,
+        "issue_date": row.issue_date.isoformat() if row.issue_date else None,
         "document_type_id": str(row.document_type_id),
     }
 

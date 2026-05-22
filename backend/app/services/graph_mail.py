@@ -192,11 +192,20 @@ class GraphMailClient:
         message_id: str,
         *,
         comment: str,
+        comment_html: str | None = None,
         attachments: list[dict[str, Any]] | None = None,
     ) -> None:
         body: dict[str, Any] = {"comment": comment or ""}
+        if comment_html:
+            body["message"] = {
+                "body": {
+                    "contentType": "HTML",
+                    "content": comment_html,
+                }
+            }
         if attachments:
-            body["message"] = {"attachments": attachments}
+            body.setdefault("message", {})
+            body["message"]["attachments"] = attachments
         self._request("POST", f"/users/{mailbox}/messages/{message_id}/reply", json=body)
 
     @staticmethod

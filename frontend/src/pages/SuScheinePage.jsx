@@ -160,8 +160,15 @@ function ExpandedSuScheinePanel({ doc, docTypeMap, docTypeOptions, owner, editor
           <InlineEditDateField
             editor={editor}
             recordId={doc.id}
+            field="issue_date"
+            label="Ausstellungsdatum"
+            value={doc.issue_date}
+          />
+          <InlineEditDateField
+            editor={editor}
+            recordId={doc.id}
             field="valid_from"
-            label="Dokumentdatum"
+            label="Gültig ab"
             value={doc.valid_from}
           />
           {hasExpiry ? (
@@ -169,7 +176,7 @@ function ExpandedSuScheinePanel({ doc, docTypeMap, docTypeOptions, owner, editor
               editor={editor}
               recordId={doc.id}
               field="valid_until"
-              label="Ablaufdatum"
+              label="Gültig bis"
               value={doc.valid_until}
             />
           ) : null}
@@ -206,8 +213,9 @@ function ExpandedDocumentMeta({ doc, docTypeMap, owner }) {
     ['Besitzer', ownerKindLabel(doc.owner_kind)],
     ['Name', contractorDisplayName(owner)],
     ['Erfassung', formatDate(doc.created_at)],
-    ['Dokumentdatum', formatDate(doc.valid_from)],
-    ...(hasExpiry ? [['Ablaufdatum', formatDate(doc.valid_until)]] : []),
+    ['Ausstellungsdatum', formatDate(doc.issue_date)],
+    ['Gültig ab', formatDate(doc.valid_from)],
+    ...(hasExpiry ? [['Gültig bis', formatDate(doc.valid_until)]] : []),
     ['Dateistatus', fileStatusLabel(doc.file_status)],
     ['Quelle', doc.source],
     ['MIME', doc.mime_type],
@@ -433,23 +441,25 @@ export function SuScheinePage() {
           <div className="mt-3 overflow-x-auto">
             <table className="w-full min-w-[1100px] table-fixed border-collapse text-xs">
               <colgroup>
-                <col className="w-[16%]" />
-                <col className="w-[20%]" />
                 <col className="w-[14%]" />
-                <col className="w-[10%]" />
-                <col className="w-[10%]" />
+                <col className="w-[18%]" />
+                <col className="w-[12%]" />
                 <col className="w-[9%]" />
                 <col className="w-[9%]" />
-                <col className="w-[7%]" />
+                <col className="w-[9%]" />
                 <col className="w-[8%]" />
+                <col className="w-[7%]" />
+                <col className="w-[7%]" />
+                <col className="w-[7%]" />
               </colgroup>
               <thead className="bg-bg-elev/60 text-text-muted uppercase tracking-[0.16em]">
                 <tr className="border-b border-border-glow/60">
                   <th className="px-2 py-2 text-left">Besitzer</th>
                   <th className="px-2 py-2 text-left">Dateiname</th>
                   <th className="px-2 py-2 text-left">Typ</th>
-                  <th className="px-2 py-2 text-left">Dokumentdatum</th>
-                  <th className="px-2 py-2 text-left">Ablaufdatum</th>
+                  <th className="px-2 py-2 text-left">Ausstellung</th>
+                  <th className="px-2 py-2 text-left">Gültig ab</th>
+                  <th className="px-2 py-2 text-left">Gültig bis</th>
                   <th className="px-2 py-2 text-left">Status</th>
                   <th className="px-2 py-2 text-left">Datei</th>
                   <th className="px-2 py-2 text-left">Viewer</th>
@@ -491,9 +501,10 @@ export function SuScheinePage() {
                           </p>
                         </td>
                         <td className="px-2 py-2.5">
-                          <p className="text-sm font-semibold text-text-primary">{formatDate(doc.valid_from)}</p>
+                          <p className="text-sm font-semibold text-text-primary">{formatDate(doc.issue_date)}</p>
                           <p className="mt-1 text-[10px] text-text-muted">Erfassung {formatDate(doc.created_at)}</p>
                         </td>
+                        <td className="px-2 py-2.5 text-sm font-semibold text-text-primary">{formatDate(doc.valid_from)}</td>
                         <td className="px-2 py-2.5 text-sm font-semibold text-text-primary">
                           {hasExpiry ? formatDate(doc.valid_until) : '—'}
                         </td>
@@ -530,7 +541,7 @@ export function SuScheinePage() {
                       </tr>
                       {expanded && (
                         <tr className="border-b border-border-glow/40 bg-bg-elev/30">
-                          <td colSpan={9} className="px-3 py-4">
+                          <td colSpan={10} className="px-3 py-4">
                             <ExpandedSuScheinePanel
                               doc={doc}
                               docTypeMap={docTypeMap}
