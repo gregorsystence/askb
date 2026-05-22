@@ -4,6 +4,7 @@ import { authApi, contractorsApi, customerContactsApi, customersApi, documentsAp
 import { formatEuroDE, formatMoneyDE, parseMoneyDE } from '../lib/currencyFormat'
 import { useBatchStatus } from '../app/BatchStatusContext'
 import { ClassificationWorkspace } from './email_import/ClassificationWorkspace'
+import { DocumentViewTabs } from './email_import/DocumentViewTabs'
 import { StageItemDetailPanel } from './email_import/StageItemDetailPanel'
 import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
 
@@ -237,7 +238,6 @@ const USER_EDIT_FIELDS = [
 ]
 
 function rowHasAttachments(row) {
-  if (typeof row?.has_attachments === 'boolean') return row.has_attachments
   return Number(row?.attachment_count || 0) > 0
 }
 
@@ -270,7 +270,7 @@ function isLiveMailProcessingComplete(liveItem) {
     return status === 'done' || status === 'skipped'
   }
   const required = ['attachment_fetch', 'doc_classification', 'entity_match', 'persist']
-  if (liveItem?.has_attachments) {
+  if (Number(liveItem?.attachment_count || 0) > 0) {
     required.push('ocr', 'ocr_enrichment')
   }
   return required.every((name) => checkDone(name))
@@ -291,6 +291,9 @@ function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
   const sender = String(liveItem?.sender || '').trim()
   const senderEmail = String(liveItem?.sender_email || hydrated?.sender_email || '').trim()
   const senderName = String(liveItem?.sender_name || hydrated?.sender_name || sender || '').trim()
+  const liveAttachmentCount = Number(liveItem.attachment_count ?? 0)
+  const hydratedAttachmentCount = Number(hydrated.attachment_count ?? 0)
+  const attachmentCount = liveItem.attachment_count != null ? liveAttachmentCount : hydratedAttachmentCount
   const row = {
     id: stageItemId,
     message_id: liveItem.message_id,
@@ -308,17 +311,8 @@ function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
     matching_status: liveItem.matching_status || hydrated.matching_status || 'needs_review',
     matching_quality: liveItem.matching_quality || hydrated.matching_quality,
     processing_state: liveItem.processing_state || hydrated.processing_state || 'staged',
-    attachment_count: Math.max(
-      Number(liveItem.attachment_count ?? 0),
-      Number(hydrated.attachment_count ?? 0),
-    ),
-    has_attachments: rowHasAttachments({
-      has_attachments: liveItem.has_attachments ?? hydrated.has_attachments,
-      attachment_count: Math.max(
-        Number(liveItem.attachment_count ?? 0),
-        Number(hydrated.attachment_count ?? 0),
-      ),
-    }),
+    attachment_count: attachmentCount,
+    has_attachments: attachmentCount > 0,
     ocr_ready: Boolean(liveItem.ocr_ready ?? hydrated.ocr_ready),
     is_ready_for_stage_list: Boolean(liveItem.is_ready_for_stage_list ?? hydrated.is_ready_for_stage_list),
     storage_concept_status: liveItem.storage_concept_status || hydrated.storage_concept_status,
@@ -363,13 +357,48 @@ const STRICT_FINALIZE_FIELDS = [
   'invoice_nr',
   'invoice_date',
   'tax_id',
-  'value_euro',
   'value_net_euro',
+  'value_vat_euro',
+  'value_vat_percent',
   'value_gross_euro',
   'tax_exchange',
 ]
 
-const MONEY_FIELDS = new Set(['value_euro', 'value_net_euro', 'value_vat_euro', 'value_gross_euro'])
+const MONEY_FIELDS = new Set(['value_net_euro', 'value_vat_euro', 'value_gross_euro'])
+const PERCENT_FIELDS = new Set(['value_vat_percent'])
+
+const INVOICE_FORM_FIELD_ORDER = [
+  'invoice_nr',
+  'invoice_date',
+  'tax_id',
+  'value_net_euro',
+  'value_gross_euro',
+  'value_vat_percent',
+  'value_vat_euro',
+  'tax_exchange',
+  'sender_name',
+  'sender_firstname',
+  'sender_company',
+  'sender_street',
+  'sender_hausnr',
+  'sender_plz',
+  'sender_city',
+  'sender_country',
+  'sender_email',
+  'recipient_name',
+  'recipient_firstname',
+  'recipient_company',
+  'recipient_street',
+  'recipient_hausnr',
+  'recipient_plz',
+  'recipient_city',
+  'recipient_country',
+  'sender_type',
+  'sender_reference_id',
+  'invoice_type',
+  'paid_status',
+  'classification_status',
+]
 
 const SU_SCHEINE_DOC_CODES = new Set([
   'a1',
@@ -390,12 +419,28 @@ function formatMoneyField(value, currency = 'EUR') {
   return formatMoneyDE(parsed, currency)
 }
 
+function formatPercentField(value) {
+  if (value == null || value === '') return ''
+  const cleaned = String(value).replace(/[€zł\s]/g, '').trim()
+  const parsed = parseMoneyDE(cleaned)
+  if (parsed == null) return cleaned
+  if (Math.abs(parsed - Math.round(parsed)) < 0.0001) return String(Math.round(parsed))
+  return String(parsed).replace('.', ',')
+}
+
+function canonicalPercentField(value) {
+  const cleaned = String(value || '').replace(/[€zł\s]/g, '').trim()
+  const parsed = parseMoneyDE(cleaned)
+  if (parsed == null) return value
+  return String(parsed)
+}
+
 function invoiceMoneyLabel(fieldKey, currency = 'EUR') {
   const code = String(currency || 'EUR').toUpperCase()
   const labels = {
-    value_euro: code === 'PLN' ? 'Betrag PLN' : 'Betrag EUR',
     value_net_euro: code === 'PLN' ? 'Netto PLN' : 'Netto EUR',
     value_vat_euro: code === 'PLN' ? 'USt PLN' : 'USt EUR',
+    value_vat_percent: 'USt %',
     value_gross_euro: code === 'PLN' ? 'Brutto PLN' : 'Brutto EUR',
   }
   return labels[fieldKey] || INVOICE_FIELD_LABELS[fieldKey] || fieldKey
@@ -416,9 +461,9 @@ const INVOICE_FIELD_LABELS = {
   invoice_nr: 'Rechnungsnummer',
   invoice_date: 'Rechnungsdatum',
   tax_id: 'Steuernummer',
-  value_euro: 'Betrag EUR',
   value_net_euro: 'Netto EUR',
   value_vat_euro: 'USt EUR',
+  value_vat_percent: 'USt %',
   value_gross_euro: 'Brutto EUR',
   tax_exchange: 'Steuerschuldnerschaft',
   sender_name: 'Absender Nachname',
@@ -476,6 +521,73 @@ function formatSupplierLabel(s) {
 
 function formatCustomerLabel(c) {
   return String(c?.company_name || '').trim() || String(c?.id || '')
+}
+
+function cleanContactNameToken(value) {
+  return String(value || '').trim().replace(/^[,.\s]+|[,.\s]+$/g, '')
+}
+
+function titleCaseContactWord(value) {
+  const text = cleanContactNameToken(value)
+  if (!text) return ''
+  return text.charAt(0).toUpperCase() + text.slice(1).toLowerCase()
+}
+
+function parseContactNameFields({ senderName, senderEmail, suggestionFirst, suggestionLast }) {
+  let firstName = cleanContactNameToken(suggestionFirst)
+  let lastName = cleanContactNameToken(suggestionLast)
+  if (firstName || lastName) {
+    return { firstName, lastName }
+  }
+  const display = cleanContactNameToken(senderName)
+  if (display.includes(',')) {
+    const [left, right] = display.split(',').map((part) => cleanContactNameToken(part))
+    if (left && right) {
+      return { firstName: titleCaseContactWord(right), lastName: titleCaseContactWord(left) }
+    }
+  }
+  const parts = display.split(/\s+/).map(cleanContactNameToken).filter(Boolean)
+  if (parts.length >= 2) {
+    return {
+      firstName: parts.slice(0, -1).map(titleCaseContactWord).join(' '),
+      lastName: titleCaseContactWord(parts[parts.length - 1]),
+    }
+  }
+  const email = String(senderEmail || '').trim().toLowerCase()
+  if (email.includes('@')) {
+    const local = email.split('@')[0]
+    const match = local.match(/^([a-z0-9]+)[._-]([a-z0-9]+)(?:[._-]([a-z0-9]+))?$/i)
+    if (match) {
+      if (match[3]) {
+        return {
+          firstName: titleCaseContactWord(match[1]),
+          lastName: titleCaseContactWord(`${match[2]} ${match[3]}`),
+        }
+      }
+      return { firstName: titleCaseContactWord(match[1]), lastName: titleCaseContactWord(match[2]) }
+    }
+  }
+  if (parts.length === 1) {
+    return { firstName: '', lastName: titleCaseContactWord(parts[0]) }
+  }
+  return { firstName: '', lastName: display }
+}
+
+function resolveIdentityCustomerId(row) {
+  const cands = Array.isArray(row?.matching_reasons?.identity_candidates)
+    ? row.matching_reasons.identity_candidates
+    : []
+  for (const cand of cands) {
+    if (cand?.kind === 'kunde' && cand?.entity_id) return String(cand.entity_id)
+    if (
+      cand?.kind === 'kundenkontakt'
+      && cand?.parent_entity_kind === 'kunde'
+      && cand?.parent_entity_id
+    ) {
+      return String(cand.parent_entity_id)
+    }
+  }
+  return ''
 }
 
 function prematchDisplayLabel(row, entityOptionsByKindMap) {
@@ -596,7 +708,7 @@ export function EmailImportWizardPage() {
     qc.invalidateQueries({ queryKey: ['documents-invoices-sub-list'] })
   }, [qc])
 
-  const prematchListsEnabled = Boolean(expandedId)
+  const prematchListsEnabled = true
   const contractorsQuery = useQuery({
     queryKey: ['contractors-for-email-prematch'],
     queryFn: contractorsApi.list,
@@ -711,7 +823,11 @@ export function EmailImportWizardPage() {
     queryKey: ['email-stage-item-hydration', expandedId],
     queryFn: async () => {
       const bundle = await emailStageApi.getClassificationBundle(expandedId)
-      return bundle?.email || bundle?.stage_item || bundle
+      return {
+        ...(bundle?.email || bundle?.stage_item || bundle),
+        matching_reasons: bundle?.matching_reasons || {},
+        direction: bundle?.matching_reasons?.mail_direction || bundle?.email?.direction,
+      }
     },
     enabled: Boolean(expandedId),
   })
@@ -854,6 +970,13 @@ export function EmailImportWizardPage() {
     queryKey: ['email-stage-research', expandedId],
     queryFn: () => emailStageApi.crossResearch(expandedId),
     enabled: Boolean(expandedId),
+  })
+
+  const classificationBundleQuery = useQuery({
+    queryKey: ['email-stage-classification-bundle', expandedId],
+    queryFn: () => emailStageApi.getClassificationBundle(expandedId),
+    enabled: Boolean(expandedId),
+    staleTime: 4000,
   })
 
   const actionEventsQuery = useQuery({
@@ -1010,34 +1133,6 @@ export function EmailImportWizardPage() {
     },
   })
 
-  const blobQuery = useQuery({
-    queryKey: ['mail-stage-attachment-blob', selectedAttachment?.id, selectedAttachment?.preview_pdf_available],
-    enabled: Boolean(selectedAttachment?.id),
-    queryFn: async ({ queryKey }) => {
-      const attachmentId = queryKey?.[1]
-      if (!attachmentId) return null
-      const variant = queryKey?.[2] ? 'preview' : undefined
-      try {
-        const { blob } = await emailStageApi.attachmentFileBlob(attachmentId, { variant })
-        return URL.createObjectURL(blob)
-      } catch (err) {
-        if (err?.response?.status === 401) {
-          await authApi.refresh()
-          const { blob } = await emailStageApi.attachmentFileBlob(attachmentId, { variant })
-          return URL.createObjectURL(blob)
-        }
-        throw err
-      }
-    },
-    staleTime: 0,
-    gcTime: 0,
-    refetchOnMount: 'always',
-    retry: (failureCount, err) => {
-      if (err?.response?.status === 401) return false
-      return failureCount < 2
-    },
-  })
-
   const spreadsheetPreviewQuery = useQuery({
     queryKey: ['mail-stage-spreadsheet-preview', selectedAttachment?.id],
     enabled: Boolean(selectedAttachment?.id && isSpreadsheetAttachment(selectedAttachment)),
@@ -1063,13 +1158,6 @@ export function EmailImportWizardPage() {
       setNotice(`Download fehlgeschlagen: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
     },
   })
-
-  useEffect(() => {
-    const value = blobQuery.data
-    return () => {
-      if (value) URL.revokeObjectURL(value)
-    }
-  }, [blobQuery.data])
 
   useEffect(() => {
     if (!selectedAttachment) return undefined
@@ -1402,11 +1490,12 @@ export function EmailImportWizardPage() {
   }
 
   function entityChoicesForRow(row) {
-    const choices = entityOptionsByKind[row.entity_kind] || []
-    const selectedId = String(row.prematch_entity_id || '').trim()
+    const entityKind = String(row?.entity_kind || 'unknown').trim()
+    const choices = entityOptionsByKind[entityKind] || []
+    const selectedId = String(row?.prematch_entity_id || '').trim()
     if (!selectedId) return choices
     if (choices.some((choice) => String(choice.id) === selectedId)) return choices
-    const fallbackLabel = row.prematch_label || prematchDisplayLabel(row, entityOptionsByKind)
+    const fallbackLabel = prematchDisplayLabel(row, entityOptionsByKind)
     return [{ id: selectedId, label: fallbackLabel }, ...choices]
   }
 
@@ -1533,19 +1622,25 @@ export function EmailImportWizardPage() {
   }, [])
 
   function openCreateForm(row, action, suggestion = {}, research = null) {
+    const senderEmail = suggestion.sender_email || row.sender_email || ''
     const fallbackName = row.sender_name || row.prematch_label || ''
-    const [first, ...rest] = String(fallbackName).trim().split(/\s+/)
-    const firstName = suggestion.sender_firstname || (rest.length ? first : '')
-    const lastName = suggestion.sender_name || (rest.length ? rest.join(' ') : fallbackName)
+    const parsed = parseContactNameFields({
+      senderName: fallbackName,
+      senderEmail,
+      suggestionFirst: suggestion.sender_firstname,
+      suggestionLast: suggestion.sender_name,
+    })
+    const firstName = parsed.firstName
+    const lastName = parsed.lastName
     const bestCustomerHit = research?.best?.kunde?.[0]
     const bestSupplierHit = research?.best?.lieferant?.[0]
-    let customerId = ''
-    if (row.entity_kind === 'kunde' || row.entity_kind === 'mandant') {
+    let customerId = resolveIdentityCustomerId(row)
+    if (!customerId && (row.entity_kind === 'kunde' || row.entity_kind === 'mandant')) {
       customerId = row.prematch_entity_id || ''
-    } else if (row.entity_kind === 'kundenkontakt' && row.prematch_entity_id) {
+    } else if (!customerId && row.entity_kind === 'kundenkontakt' && row.prematch_entity_id) {
       const linked = customerContacts.find((cc) => String(cc.id) === String(row.prematch_entity_id))
       customerId = linked?.customer_id || ''
-    } else if (bestCustomerHit?.entity_id) {
+    } else if (!customerId && bestCustomerHit?.entity_id) {
       customerId = bestCustomerHit.entity_id
     }
     let supplierId = ''
@@ -1580,7 +1675,7 @@ export function EmailImportWizardPage() {
         supplier_id: supplierId,
         contractor_id: contractorId,
         first_name: firstName || '',
-        last_name: lastName || fallbackName || '',
+        last_name: lastName || '',
         phone: suggestion.sender_phone || '',
         position: '',
       },
@@ -1703,10 +1798,13 @@ export function EmailImportWizardPage() {
         invoice_nr: suggestion.invoice_nr || '',
         invoice_date: suggestion.invoice_date || '',
         tax_id: suggestion.tax_id || '',
-        value_euro: formatMoneyField(suggestion.value_euro || '', invoiceCurrency),
         value_net_euro: formatMoneyField(suggestion.value_net_euro || '', invoiceCurrency),
+        value_vat_percent: formatPercentField(suggestion.value_vat_percent || ''),
         value_vat_euro: formatMoneyField(suggestion.value_vat_euro || '', invoiceCurrency),
-        value_gross_euro: formatMoneyField(suggestion.value_gross_euro || '', invoiceCurrency),
+        value_gross_euro: formatMoneyField(
+          suggestion.value_gross_euro || suggestion.value_euro || '',
+          invoiceCurrency,
+        ),
         tax_exchange: suggestion.tax_exchange ?? false,
         sender_name: suggestion.sender_name || '',
         sender_firstname: suggestion.sender_firstname || '',
@@ -1738,6 +1836,9 @@ export function EmailImportWizardPage() {
     }
     for (const key of MONEY_FIELDS) {
       if (key in payload) payload[key] = canonicalMoneyField(payload[key])
+    }
+    for (const key of PERCENT_FIELDS) {
+      if (key in payload) payload[key] = canonicalPercentField(payload[key])
     }
     if (mode === 'finalize') {
       const missing = STRICT_FINALIZE_FIELDS.filter((k) => !String(payload[k] ?? '').trim())
@@ -2488,6 +2589,11 @@ export function EmailImportWizardPage() {
                             row={row}
                             hierarchyStep={hierarchyStep}
                             research={researchQuery.data && expandedId === row.id ? researchQuery.data : null}
+                            classificationBundle={
+                              classificationBundleQuery.data && expandedId === row.id
+                                ? classificationBundleQuery.data
+                                : null
+                            }
                           />
                           {expandedId === row.id && (
                             <ClassificationWorkspace
@@ -2699,72 +2805,66 @@ export function EmailImportWizardPage() {
                                             {currentAttachment?.office_source_note || selectedAttachment?.office_source_note}
                                           </p>
                                         )}
-                                        {(blobQuery.isPending || blobQuery.isLoading) && <p className="text-xs text-text-muted">Lade Dokument…</p>}
-                                        {blobQuery.isError && <p className="text-xs text-warning">{attachmentBlobErrorText(blobQuery.error)}</p>}
                                         {isPdfNoTextLayerAttachment(currentAttachment || selectedAttachment) && (
                                           <p className="mb-2 text-xs text-warning">
                                             PDF sichtbar, aber kein Textlayer — Vision-OCR ausstehend.
                                           </p>
                                         )}
-                                        {isSpreadsheetAttachment(currentAttachment || selectedAttachment) && (
-                                          <div className="mb-2">
-                                            {(spreadsheetPreviewQuery.isPending || spreadsheetPreviewQuery.isLoading) && (
-                                              <p className="text-xs text-text-muted">Lade Tabellenvorschau…</p>
-                                            )}
-                                            {spreadsheetPreviewQuery.isError && (
-                                              <p className="text-xs text-warning">
-                                                Tabellenvorschau nicht verfügbar — Download nutzen.
-                                              </p>
-                                            )}
-                                            {spreadsheetPreviewQuery.data?.sheets?.map((sheet) => (
-                                              <div key={sheet.name || 'sheet'} className="mb-3">
-                                                <p className="mb-1 text-[10px] uppercase tracking-[0.16em] text-text-muted">
-                                                  {sheet.name || 'Sheet'}
-                                                </p>
-                                                <div className="max-h-[50vh] overflow-auto">
-                                                  <table className="w-full border-collapse text-xs">
-                                                    {!!sheet.headers?.length && (
-                                                      <thead>
-                                                        <tr>
-                                                          {sheet.headers.map((header, idx) => (
-                                                            <th key={`h-${idx}`} className="border border-border-glow/40 px-1 py-0.5 text-left font-medium">
-                                                              {header || '—'}
-                                                            </th>
-                                                          ))}
-                                                        </tr>
-                                                      </thead>
-                                                    )}
-                                                    <tbody>
-                                                      {(sheet.rows || []).map((rowCells, rowIdx) => (
-                                                        <tr key={`r-${rowIdx}`}>
-                                                          {(rowCells || []).map((cell, cellIdx) => (
-                                                            <td key={`c-${rowIdx}-${cellIdx}`} className="border border-border-glow/30 px-1 py-0.5">
-                                                              {cell || ''}
-                                                            </td>
-                                                          ))}
-                                                        </tr>
-                                                      ))}
-                                                    </tbody>
-                                                  </table>
+                                        <DocumentViewTabs
+                                          attachment={currentAttachment || selectedAttachment}
+                                          renderPreview={
+                                            isSpreadsheetAttachment(currentAttachment || selectedAttachment)
+                                              ? () => (
+                                                <div>
+                                                  {(spreadsheetPreviewQuery.isPending || spreadsheetPreviewQuery.isLoading) && (
+                                                    <p className="text-xs text-text-muted">Lade Tabellenvorschau…</p>
+                                                  )}
+                                                  {spreadsheetPreviewQuery.isError && (
+                                                    <p className="text-xs text-warning">
+                                                      Tabellenvorschau nicht verfügbar — Download nutzen.
+                                                    </p>
+                                                  )}
+                                                  {spreadsheetPreviewQuery.data?.sheets?.map((sheet) => (
+                                                    <div key={sheet.name || 'sheet'} className="mb-3">
+                                                      <p className="mb-1 text-[10px] uppercase tracking-[0.16em] text-text-muted">
+                                                        {sheet.name || 'Sheet'}
+                                                      </p>
+                                                      <div className="max-h-[50vh] overflow-auto">
+                                                        <table className="w-full border-collapse text-xs">
+                                                          {!!sheet.headers?.length && (
+                                                            <thead>
+                                                              <tr>
+                                                                {sheet.headers.map((header, idx) => (
+                                                                  <th key={`h-${idx}`} className="border border-border-glow/40 px-1 py-0.5 text-left font-medium">
+                                                                    {header || '—'}
+                                                                  </th>
+                                                                ))}
+                                                              </tr>
+                                                            </thead>
+                                                          )}
+                                                          <tbody>
+                                                            {(sheet.rows || []).map((rowCells, rowIdx) => (
+                                                              <tr key={`r-${rowIdx}`}>
+                                                                {(rowCells || []).map((cell, cellIdx) => (
+                                                                  <td key={`c-${rowIdx}-${cellIdx}`} className="border border-border-glow/30 px-1 py-0.5">
+                                                                    {cell || ''}
+                                                                  </td>
+                                                                ))}
+                                                              </tr>
+                                                            ))}
+                                                          </tbody>
+                                                        </table>
+                                                      </div>
+                                                    </div>
+                                                  ))}
+                                                  {spreadsheetPreviewQuery.data?.truncated && (
+                                                    <p className="text-[10px] text-text-muted">Vorschau gekürzt (max. 50 Zeilen).</p>
+                                                  )}
                                                 </div>
-                                              </div>
-                                            ))}
-                                            {spreadsheetPreviewQuery.data?.truncated && (
-                                              <p className="text-[10px] text-text-muted">Vorschau gekürzt (max. 50 Zeilen).</p>
-                                            )}
-                                          </div>
-                                        )}
-                                        {blobQuery.data && attachmentKind(currentAttachment || selectedAttachment) === 'image' && (
-                                          <img src={blobQuery.data} alt={(currentAttachment || selectedAttachment).attachment_name} className="max-h-[70vh] w-auto" />
-                                        )}
-                                        {blobQuery.data && attachmentKind(currentAttachment || selectedAttachment) === 'pdf' && (
-                                          <iframe title="attachment-inline-viewer" src={blobQuery.data} className="h-[70vh] w-full" />
-                                        )}
-                                        {blobQuery.data && attachmentKind(currentAttachment || selectedAttachment) === 'other' && (
-                                          <a className="text-sm text-accent-soft underline" href={blobQuery.data} target="_blank" rel="noreferrer">
-                                            Download / In neuem Tab öffnen
-                                          </a>
-                                        )}
+                                              )
+                                              : undefined
+                                          }
+                                        />
                                         {(currentAttachment?.preview_pdf_available || selectedAttachment?.preview_pdf_available) && (
                                           <div className="mt-2 flex flex-wrap gap-2">
                                             <button
@@ -2807,10 +2907,13 @@ export function EmailImportWizardPage() {
                                             {invoiceForm?.attachmentId === (currentAttachment?.id || selectedAttachment.id) ? (
                                               <>
                                                 <div className="grid gap-2 md:grid-cols-2">
-                                                  {Object.entries(invoiceForm.values).map(([key, value]) => {
+                                                  {INVOICE_FORM_FIELD_ORDER.filter((key) => key in invoiceForm.values).map((key) => {
+                                                    const value = invoiceForm.values[key]
                                                     if (key === 'currency') return null
                                                     const meta = currentAttachment?.invoice_field_meta?.[key] || {}
                                                     const state = meta.validation_state || (String(value || '').trim() ? 'filled' : 'empty')
+                                                    const isMoneyField = MONEY_FIELDS.has(key)
+                                                    const isPercentField = PERCENT_FIELDS.has(key)
                                                     const isBooleanField = key === 'tax_exchange'
                                                     const invoiceCurrency = String(invoiceForm.currency || invoiceForm.values.currency || 'EUR').toUpperCase()
                                                     return (
@@ -2849,8 +2952,14 @@ export function EmailImportWizardPage() {
                                                             className="askb-input"
                                                             value={value || ''}
                                                             type="text"
-                                                            inputMode={MONEY_FIELDS.has(key) ? 'decimal' : undefined}
-                                                            placeholder={MONEY_FIELDS.has(key) ? (invoiceCurrency === 'PLN' ? '34.560,00 zł' : '34.560,00 €') : undefined}
+                                                            inputMode={isMoneyField || isPercentField ? 'decimal' : undefined}
+                                                            placeholder={
+                                                              isMoneyField
+                                                                ? (invoiceCurrency === 'PLN' ? '34.560,00 zł' : '34.560,00 €')
+                                                                : isPercentField
+                                                                  ? '19'
+                                                                  : undefined
+                                                            }
                                                             onChange={(e) =>
                                                               setInvoiceForm((prev) => ({
                                                                 ...prev,
@@ -2858,14 +2967,25 @@ export function EmailImportWizardPage() {
                                                               }))
                                                             }
                                                             onBlur={() => {
-                                                              if (!MONEY_FIELDS.has(key)) return
-                                                              setInvoiceForm((prev) => ({
-                                                                ...prev,
-                                                                values: {
-                                                                  ...prev.values,
-                                                                  [key]: formatMoneyField(prev.values[key], prev.currency || prev.values.currency || 'EUR'),
-                                                                },
-                                                              }))
+                                                              if (isMoneyField) {
+                                                                setInvoiceForm((prev) => ({
+                                                                  ...prev,
+                                                                  values: {
+                                                                    ...prev.values,
+                                                                    [key]: formatMoneyField(prev.values[key], prev.currency || prev.values.currency || 'EUR'),
+                                                                  },
+                                                                }))
+                                                                return
+                                                              }
+                                                              if (isPercentField) {
+                                                                setInvoiceForm((prev) => ({
+                                                                  ...prev,
+                                                                  values: {
+                                                                    ...prev.values,
+                                                                    [key]: formatPercentField(prev.values[key]),
+                                                                  },
+                                                                }))
+                                                              }
                                                             }}
                                                           />
                                                         )}

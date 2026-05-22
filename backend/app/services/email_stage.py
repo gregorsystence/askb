@@ -82,7 +82,9 @@ from app.services import document_invoices
 from app.services import document_typed_storage
 from app.services.document_office_convert import is_office_document
 from app.services.zip_handling import expand_attachment_candidates
+from app.services.convert_and_save_image import convert_and_save_image
 from app.services.convert_and_save_doc import convert_and_save_doc, preview_pdf_path_for_source
+from app.services.image_document_convert import is_raster_image_document
 from app.services.document_import import REQUIRED_CODES as SHAREPOINT_REQUIRED_DOC_CODES
 from app.services.invoice_policy_engine import (
     evaluate_policy,
@@ -107,9 +109,13 @@ from app.services.matchers.email_bool import (
     quality_from_score as _quality_from_score,
     recompute_item_matching as _recompute_item_matching,
     resolve_identity_candidates as _resolve_identity_candidates,
+    resolve_matching_context as _resolve_matching_context,
+    ensure_item_matching_context as _ensure_item_matching_context,
     resolve_message_classification as _resolve_message_classification,
+    apply_entity_email_doc_type_lock as _apply_entity_email_doc_type_lock,
     same_classification_family as _same_classification_family,
     score_entity_records as _score_entity_records,
+    collect_entity_domains as _collect_entity_domains,
 )
 from app.services.matchers.invoice_bool import (
     extract_invoice_date_with_evidence,
@@ -121,6 +127,7 @@ from app.services.matchers.route import evaluate_for_doctype
 from app.services.matchers.classify_attachment import classify_attachment_after_text
 from app.services.matchers.commit_route import CommitTarget, commit_for_doctype
 from app.services.matchers.types import InputContext
+from app.services.invoice_amount_extract import reconcile_invoice_amount_fields
 from app.services.matchers.invoice_bool import (
     extract_best_invoice_amount as _extract_best_invoice_amount_impl,
     extract_invoice_amount_breakdown as _extract_invoice_amount_breakdown_impl,
@@ -309,14 +316,14 @@ def _classification_aliases(doc_type_code: str) -> set[str]:
     return aliases
 
 
-def _split_person_name(value: str | None) -> tuple[str | None, str | None]:
-    text = (value or "").strip()
-    if not text:
-        return None, None
-    parts = [p for p in re.split(r"\s+", text) if p]
-    if len(parts) == 1:
-        return parts[0], None
-    return parts[-1], " ".join(parts[:-1])
+def _split_person_name(value: str | None, *, sender_email: str | None = None) -> tuple[str | None, str | None]:
+    from app.services.matchers.bool_createcontact import resolve_contact_name_fields
+
+    first_name, last_name = resolve_contact_name_fields(
+        sender_email=sender_email,
+        sender_name=value,
+    )
+    return last_name, first_name
 
 
 def _proper_case_words(value: str | None) -> str | None:
@@ -1307,9 +1314,15 @@ def build_attachment_invoice_preview(
         prefill["value_vat_percent"] = amount_breakdown.get("vat_percent")
     if amount_breakdown.get("tax_exchange") is not None:
         prefill["tax_exchange"] = bool(amount_breakdown.get("tax_exchange"))
-    currency_total = _extract_total_for_currency(text_for_parsing, currency_low)
-    if currency_total:
-        prefill["value_gross_euro"] = currency_total
+    labeled_amounts = bool(
+        amount_breakdown.get("gross")
+        and amount_breakdown.get("net")
+        and amount_breakdown.get("vat")
+    )
+    if not labeled_amounts:
+        currency_total = _extract_total_for_currency(text_for_parsing, currency_low)
+        if currency_total:
+            prefill["value_gross_euro"] = currency_total
     db_master: dict[str, Any] = {}
     db_history: dict[str, Any] = {}
     mandant_contact_id: str | None = None
@@ -1428,9 +1441,10 @@ def build_attachment_invoice_preview(
             prefill["value_vat_percent"] = str(vat_percent_hint)
     if _has_reverse_charge_hint(text_for_parsing):
         prefill["tax_exchange"] = True
-        total_for_tax_exchange = prefill.get("value_gross_euro")
-        if _has_prefill_value(total_for_tax_exchange) and not _has_prefill_value(prefill.get("value_net_euro")):
+        total_for_tax_exchange = prefill.get("value_gross_euro") or prefill.get("value_net_euro")
+        if _has_prefill_value(total_for_tax_exchange):
             prefill["value_net_euro"] = total_for_tax_exchange
+            prefill["value_gross_euro"] = total_for_tax_exchange
         prefill["value_vat_euro"] = "0.00"
         prefill["value_vat_percent"] = "0.00"
         for company_field in ("recipient_company", "sender_company"):
@@ -1440,10 +1454,11 @@ def build_attachment_invoice_preview(
             prefill["recipient_name"] = None
 
     prefill.update(
-        normalize_invoice_amounts(
+        reconcile_invoice_amount_fields(
             prefill,
             currency=invoice_currency,
             text=text_for_parsing,
+            trust_labeled=labeled_amounts,
         )
     )
     required_missing = list(typed_extract.get("missing_required") or llm_pass.get("missing_required") or [])
@@ -1514,6 +1529,13 @@ def build_attachment_invoice_preview(
         ),
     )
     prefill = _normalize_invoice_prefill_strings(dict(policy_contract.final_fields or {}))
+    prefill.update(
+        reconcile_invoice_amount_fields(
+            prefill,
+            currency=invoice_currency,
+            text=text_for_parsing,
+        )
+    )
     if matched_mandant is not None and recipient_db:
         prefill.update(recipient_db)
         prefill["recipient_name"] = None
@@ -1699,20 +1721,36 @@ def ensure_mail_stage_attachments_schema(db: Session) -> None:
         _MAIL_STAGE_ATTACHMENTS_SCHEMA_READY = True
 
 
+def _sanitize_attachment_filename(value: str | None, fallback: str = "attachment.bin") -> str:
+    """Filesystem-safe attachment name: strip %, collapse dots in stem, normalize specials."""
+    raw = Path(str(value or "").strip()).name
+    if not raw:
+        return fallback
+    raw = raw.replace("%", "")
+    stem = Path(raw).stem.replace(".", "_").replace("%", "")
+    ext = Path(raw).suffix.lower().replace("%", "")
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", stem)
+    stem = re.sub(r"_+", "_", stem).strip("_")
+    ext = re.sub(r"[^a-z0-9.]+", "", ext)
+    if ext and not ext.startswith("."):
+        ext = f".{ext.lstrip('.')}"
+    safe = f"{stem}{ext}" if stem else fallback
+    return safe[:220] or fallback
+
+
 def _store_bytes(mailbox: str, message_id: str, file_name: str, data: bytes) -> str:
     root = Path(settings.documents_storage_root).parent / "raw" / "email"
     root.mkdir(parents=True, exist_ok=True)
     sub = root / _normalize(mailbox) / _normalize(message_id)
     sub.mkdir(parents=True, exist_ok=True)
-    safe_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", file_name or "attachment.bin")
+    safe_name = _sanitize_attachment_filename(file_name, "attachment.bin")
     target = sub / safe_name
     target.write_bytes(data)
     return str(target)
 
 
 def _safe_storage_name(value: str | None, fallback: str) -> str:
-    safe = re.sub(r"[^a-zA-Z0-9_.-]+", "_", str(value or "").strip())
-    return safe or fallback
+    return _sanitize_attachment_filename(value, fallback)
 
 
 def _safe_invoice_token(value: str | None, fallback: str) -> str:
@@ -1899,6 +1937,58 @@ def _prepare_office_working_file(
     if convert_result.get("convert_status") == "failed":
         err = str(convert_result.get("convert_error") or "office_convert_failed")[:80]
         flags.append(f"office_convert_failed:{err}")
+    return source_path, feature_patch, flags
+
+
+def _image_feature_patch_from_convert(convert_result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "source_file_path": convert_result.get("source_file_path"),
+        "source_original_filename": convert_result.get("source_original_filename"),
+        "source_mime_type": convert_result.get("source_mime_type"),
+        "preview_pdf_path": convert_result.get("preview_pdf_path"),
+        "image_convert_status": convert_result.get("convert_status"),
+        "image_convert_error": convert_result.get("convert_error"),
+    }
+
+
+def _prepare_image_working_file(
+    *,
+    source_path: Path,
+    attachment_name: str | None,
+    mime_type: str | None,
+    existing_features: dict[str, Any] | None = None,
+) -> tuple[Path, dict[str, Any], list[str]]:
+    """Resolve a PDF working file for raster images before text extraction / vision OCR."""
+    flags: list[str] = []
+    if not is_raster_image_document(mime_type=mime_type, filename=attachment_name):
+        return source_path, {}, flags
+
+    existing = dict(existing_features or {})
+    preview_raw = existing.get("preview_pdf_path")
+    preview_path = Path(str(preview_raw)) if preview_raw else preview_pdf_path_for_source(source_path)
+    if preview_path.exists() and preview_path.stat().st_size > 0:
+        flags.append("image_converted_for_preview")
+        return preview_path, {
+            "source_file_path": existing.get("source_file_path") or str(source_path),
+            "source_original_filename": existing.get("source_original_filename") or attachment_name,
+            "source_mime_type": existing.get("source_mime_type") or mime_type,
+            "preview_pdf_path": str(preview_path),
+            "image_convert_status": "done",
+            "image_convert_error": None,
+        }, flags
+
+    convert_result = convert_and_save_image(
+        source_path,
+        original_filename=attachment_name,
+        source_mime_type=mime_type,
+    )
+    feature_patch = _image_feature_patch_from_convert(convert_result)
+    if convert_result.get("convert_status") == "done" and convert_result.get("preview_pdf_path"):
+        flags.append("image_converted_for_preview")
+        return Path(str(convert_result["preview_pdf_path"])), feature_patch, flags
+    if convert_result.get("convert_status") == "failed":
+        err = str(convert_result.get("convert_error") or "image_convert_failed")[:80]
+        flags.append(f"image_convert_failed:{err}")
     return source_path, feature_patch, flags
 
 
@@ -2268,8 +2358,27 @@ def _file_hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _is_processable_file_attachment(meta: Any) -> bool:
+    """Only non-inline file attachments are stage documents; itemAttachment thread refs are ignored."""
+    if getattr(meta, "is_inline", False):
+        return False
+    odata_type = str(getattr(meta, "odata_type", "") or "").strip().lower()
+    if odata_type and odata_type != "#microsoft.graph.fileattachment":
+        return False
+    return True
+
+
+def _filter_processable_file_attachments(attachment_meta: list[Any] | None) -> list[Any]:
+    return [row for row in (attachment_meta or []) if _is_processable_file_attachment(row)]
+
+
+def _graph_processable_file_attachment_count(attachment_meta: list[Any] | None) -> int:
+    return len(_filter_processable_file_attachments(attachment_meta))
+
+
 def _graph_non_inline_attachment_count(attachment_meta: list[Any] | None) -> int:
-    return len([row for row in (attachment_meta or []) if not getattr(row, "is_inline", False)])
+    """Backward-compatible alias: count only ingestable file attachments, not thread itemAttachment refs."""
+    return _graph_processable_file_attachment_count(attachment_meta)
 
 
 def _stage_item_attachment_display(
@@ -2277,15 +2386,14 @@ def _stage_item_attachment_display(
     *,
     item: MailStageItem,
 ) -> tuple[int, bool]:
-    """Return (display_count, has_attachments) with Graph SoT on the stage item."""
+    """Return (display_count, has_attachments); persisted stage rows are the display SoT."""
     persisted_count = _attachment_row_count(db, item_id=item.id)
-    graph_count = int(item.attachment_count or 0)
-    has_attachments = bool(item.has_attachments or persisted_count > 0 or graph_count > 0)
-    if bool(item.has_attachments):
-        display_count = max(graph_count, persisted_count)
-    else:
-        display_count = persisted_count
-    return display_count, has_attachments
+    if persisted_count > 0:
+        return persisted_count, True
+    stored_count = int(item.attachment_count or 0)
+    if stored_count > 0 and bool(item.has_attachments):
+        return stored_count, True
+    return 0, False
 
 
 def _apply_graph_attachment_truth_on_item(
@@ -2295,12 +2403,27 @@ def _apply_graph_attachment_truth_on_item(
     graph_has_attachments: bool,
     attachment_meta: list[Any] | None,
 ) -> None:
-    """Graph metadata is the attachment SoT; persisted rows must not contradict it."""
-    graph_count = _graph_non_inline_attachment_count(attachment_meta)
-    has_graph = bool(graph_has_attachments) or graph_count > 0
+    """Persisted rows win; Graph counts only non-inline file attachments (not thread itemAttachment refs)."""
+    _ = graph_has_attachments
+    graph_count = _graph_processable_file_attachment_count(attachment_meta)
     persisted_count = _attachment_row_count(db, item_id=item.id)
-    item.has_attachments = has_graph
-    item.attachment_count = max(graph_count, persisted_count) if has_graph else persisted_count
+    display_count = max(graph_count, persisted_count)
+    item.has_attachments = display_count > 0
+    item.attachment_count = display_count
+
+
+def _repair_stale_item_attachment_flags(db: Session, *, item: MailStageItem) -> tuple[int, bool]:
+    """Normalize stale Graph flags (e.g. itemAttachment-only replies) from persisted rows."""
+    persisted_count = _attachment_row_count(db, item_id=item.id)
+    display_count = persisted_count
+    has_attachments = persisted_count > 0
+    if not has_attachments and (bool(item.has_attachments) or int(item.attachment_count or 0) > 0):
+        item.has_attachments = False
+        item.attachment_count = 0
+    elif item.has_attachments != has_attachments or int(item.attachment_count or 0) != display_count:
+        item.has_attachments = has_attachments
+        item.attachment_count = display_count
+    return display_count, has_attachments
 
 
 def _attachment_row_count(db: Session, *, item_id: UUID) -> int:
@@ -2516,7 +2639,7 @@ def _ingest_stage_item_attachments(
             skipped_non_file += 1
             continue
 
-        attachment_name = str(getattr(meta, "name", "") or "").strip()
+        attachment_name = _sanitize_attachment_filename(str(getattr(meta, "name", "") or "").strip(), "attachment.bin")
 
         try:
             payload = client.download_file_attachment_bytes(item.mailbox, item.message_id, meta.id)
@@ -2638,6 +2761,20 @@ def _ingest_stage_item_attachments(
                     working_mime = "application/pdf"
                     name_low = working_name.lower()
                     mime_low = "application/pdf"
+            elif is_raster_image_document(mime_type=candidate_mime, filename=attachment_name):
+                working_path, image_patch, image_flags = _prepare_image_working_file(
+                    source_path=Path(storage_path),
+                    attachment_name=attachment_name,
+                    mime_type=candidate_mime,
+                )
+                initial_office_features.update(image_patch)
+                ingest_flags.extend(image_flags)
+                if working_path.exists() and working_path.suffix.lower() == ".pdf":
+                    working_payload = working_path.read_bytes()
+                    working_name = working_path.name
+                    working_mime = "application/pdf"
+                    name_low = working_name.lower()
+                    mime_low = "application/pdf"
             if name_low.endswith(".pdf") or "pdf" in mime_low:
                 try:
                     quick_text = (extract_text_from_pdf_bytes(working_payload) or "").strip()
@@ -2658,6 +2795,8 @@ def _ingest_stage_item_attachments(
                         initial_translation_de = vision_de
             elif is_office_document(mime_type=candidate_mime, filename=attachment_name):
                 ingest_flags.append("office_convert_pending_or_failed")
+            elif is_raster_image_document(mime_type=candidate_mime, filename=attachment_name):
+                ingest_flags.append("image_convert_pending_or_failed")
             if initial_text and not initial_translation_de:
                 initial_translation_de = (translate_to_german(initial_text) or "")[:20000] or None
             initial_features = _extract_attachment_features(
@@ -3114,6 +3253,7 @@ def _live_mail_sync_from_item(
     bump_last_step_at: bool = True,
 ) -> None:
     """Push persisted stage-item fields into the in-memory run live log for UI rows."""
+    _repair_stale_item_attachment_flags(db, item=item)
     persisted_count = _attachment_row_count(db, item_id=item.id)
     display_count, has_attachments = _stage_item_attachment_display(db, item=item)
     counters = _attachment_ocr_counters(db, item_id=item.id)
@@ -4306,7 +4446,7 @@ def _ingest_single_mail_into_stage(
                 detail="loading_attachments_from_graph",
             )
             raw_attachment_meta = client.list_attachments(run.mailbox, msg.id)
-            non_inline_attachment_meta = [a for a in raw_attachment_meta if not a.is_inline]
+            non_inline_attachment_meta = _filter_processable_file_attachments(raw_attachment_meta)
             _live_mail_check_update(
                 run_id=run.id,
                 mailbox=run.mailbox,
@@ -4350,8 +4490,8 @@ def _ingest_single_mail_into_stage(
                 classification_type="other",
                 entity_kind="unknown",
                 matching_status="needs_review",
-                has_attachments=bool(msg.has_attachments),
-                attachment_count=_graph_non_inline_attachment_count(raw_attachment_meta),
+                has_attachments=len(non_inline_attachment_meta) > 0,
+                attachment_count=len(non_inline_attachment_meta),
                 processing_state="staged",
             )
             db.add(item)
@@ -4500,6 +4640,20 @@ def _ingest_single_mail_into_stage(
             )
             reasons_payload = dict(item.matching_reasons or {})
             reasons_payload["email_first_cache"] = email_first_cache
+            reasons_payload["recipient_addresses"] = recipient_hints
+            reasons_payload["mail_direction"] = mail_direction
+            reasons_payload["counterparty_emails"] = _resolve_matching_context(
+                sender_email=msg.sender_email,
+                body_preview=msg.body_preview,
+                mailbox=run.mailbox,
+                source_folder_path=folder_path,
+                source_folder_name=folder_name,
+                graph_recipients=graph_recipients,
+                matching_reasons={
+                    "recipient_addresses": recipient_hints,
+                    "mail_direction": mail_direction,
+                },
+            ).get("counterparty_emails") or []
             item.matching_reasons = reasons_payload
         else:
             _live_mail_check_update(
@@ -4567,11 +4721,24 @@ def _ingest_single_mail_into_stage(
                 )
                 item.classification_type = classification
                 cls_source = f"{cls_source}+identity_lock"
+            _apply_entity_email_doc_type_lock(item, has_attachments=bool(non_inline_attachment_meta))
             reasons_payload = dict(item.matching_reasons or {})
             reasons_payload["classification_source"] = cls_source
             reasons_payload["email_first_cache"] = email_first_cache
             reasons_payload["recipient_addresses"] = recipient_hints
             reasons_payload["mail_direction"] = mail_direction
+            reasons_payload["counterparty_emails"] = _resolve_matching_context(
+                sender_email=msg.sender_email,
+                body_preview=msg.body_preview,
+                mailbox=run.mailbox,
+                source_folder_path=folder_path,
+                source_folder_name=folder_name,
+                graph_recipients=graph_recipients,
+                matching_reasons={
+                    "recipient_addresses": recipient_hints,
+                    "mail_direction": mail_direction,
+                },
+            ).get("counterparty_emails") or []
             from app.services.contact_coverage import build_contact_coverage
 
             reasons_payload["contact_coverage"] = build_contact_coverage(
@@ -5267,6 +5434,8 @@ def list_stage_items(
         attachments_total = len(att_statuses)
         attachments_done = sum(1 for s in att_statuses if s == "done")
         attachments_failed = sum(1 for s in att_statuses if s == "failed")
+        row.attachment_count = attachments_total
+        row.has_attachments = attachments_total > 0
         row.ocr_done_count = attachments_done
         row.ocr_failed_count = attachments_failed
         row.ocr_total_count = attachments_total
@@ -5647,6 +5816,12 @@ def _extract_attachment_features(
     sub_hint = any(token in f"{name_low} {text_low}" for token in ("subunternehmer", "stundenzettel", "a1", "godziny"))
     document_blob = " ".join(x for x in [text_original, text] if x).strip()[:8000]
     classification_body = " ".join(x for x in [body_hint, document_blob] if x).strip() or None
+    subscheine_code: str | None = None
+    subscheine_reasons: list[str] = []
+    if entity_kind == "subunternehmer" or sub_hint:
+        from app.services.matchers.subscheine_bool import infer_subscheine_doc_type
+
+        subscheine_code, subscheine_reasons = infer_subscheine_doc_type(document_blob)
     matcher_classify = classify_attachment_after_text(
         db=db,
         subject=subject_hint,
@@ -5657,6 +5832,8 @@ def _extract_attachment_features(
         text_german=text or None,
     )
     cls = str(matcher_classify.get("classification_hint") or "other")
+    if subscheine_code:
+        cls = str(subscheine_code)
     invoice_date_hint, invoice_date_reason, invoice_date_ambiguous = _extract_invoice_date_hint_with_reason(text)
     out = {
         "invoice_no": invoice_no,
@@ -5671,6 +5848,8 @@ def _extract_attachment_features(
         "tax_exchange_hint": bool(amounts.get("tax_exchange")),
         "supplier_hint": supplier_hint,
         "subunternehmer_hint": sub_hint,
+        "subscheine_classification_hint": subscheine_code,
+        "subscheine_classification_reasons": list(subscheine_reasons),
         "text_length": len(text),
         "classification_hint": cls,
         "classification_hint_heuristic": matcher_classify.get("classification_hint_heuristic") or cls,
@@ -5706,6 +5885,10 @@ def _extract_attachment_features(
         llm_code=llm_doc_type,
         llm_confidence=llm_confidence,
     )
+    if subscheine_code and subscheine_code not in {"other", "other_proof"}:
+        final_cls = str(subscheine_code)
+        arbitration_reason = f"subscheine_heuristic_primary:{subscheine_code}"
+        arbitration_flags = list(arbitration_flags or []) + ["subscheine_heuristic_locked"]
     out["classification_hint"] = final_cls
     out["classification_hint_llm_proposal"] = llm_doc_type or None
     out["classification_source"] = "heuristic_primary" if final_cls == cls else "llm_proposal_fallback"
@@ -6164,6 +6347,17 @@ def _analyze_attachment(
             )
             flags.extend(office_flags)
             existing_features.update(office_patch)
+            image_path, image_patch, image_flags = _prepare_image_working_file(
+                source_path=source_path,
+                attachment_name=att.attachment_name,
+                mime_type=att.mime_type,
+                existing_features=existing_features,
+            )
+            if image_flags:
+                flags.extend(image_flags)
+                existing_features.update(image_patch)
+                if image_path.exists() and image_path.suffix.lower() == ".pdf":
+                    working_path = image_path
             payload = working_path.read_bytes() if working_path.exists() else b""
             name_low = (working_path.name if working_path.suffix.lower() == ".pdf" else att.attachment_name or "").lower()
             mime_low = (
@@ -6205,7 +6399,28 @@ def _analyze_attachment(
                     if vision.error:
                         flags.append(f"vision_error:{str(vision.error)[:80]}")
             elif name_low.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")) or mime_low.startswith("image/"):
-                flags.append("image_ocr_not_configured")
+                # Raster images should already be converted to PDF via _prepare_image_working_file above.
+                if working_path.suffix.lower() == ".pdf":
+                    vision_gate = should_run_vision(
+                        text_original=extracted_text,
+                        text_german=translation_text_de,
+                    )
+                    flags.append(f"vision_gate:{vision_gate.reason_code}")
+                    if vision_gate.should_run_vision:
+                        flags.append("vision_image_pdf_fallback")
+                        vision = vision_ocr_and_extract(
+                            payload,
+                            att.attachment_name or "attachment.pdf",
+                            contractor_hint=item.prematch_label or item.sender_name,
+                        )
+                        extracted_text = (vision.ocr_text_polish or "")[:20000]
+                        translation_text_de = (vision.translation_de or "")[:20000] or None
+                        if vision.used_fallback:
+                            flags.append("vision_fallback_used")
+                        if vision.error:
+                            flags.append(f"vision_error:{str(vision.error)[:80]}")
+                else:
+                    flags.append("image_convert_missing_pdf_for_vision")
             elif name_low.endswith((".xls", ".xlsx")):
                 flags.append("xls_preview_requires_secure_download")
                 preview_path = working_path if working_path.exists() else source_path
@@ -6297,7 +6512,8 @@ def _analyze_attachment(
         att.text_is_empty = text_is_empty
         att.extracted_features = features
         att.extracted_classification = features.get("classification_hint")
-        att.ocr_status = "done"
+        vision_failed = any(str(flag or "").startswith("vision_error:") for flag in merged_flags)
+        att.ocr_status = "done" if not text_is_empty else ("failed" if vision_failed else "queued")
         if reuse_cached_llm and isinstance(existing_features.get("invoice_preview_cached"), dict):
             features["invoice_preview_cached"] = dict(existing_features.get("invoice_preview_cached") or {})
             features["document_preview_cached"] = dict(existing_features.get("document_preview_cached") or {})
@@ -6812,12 +7028,16 @@ def _build_takeover_suggestion(db: Session, item: MailStageItem, attachments: li
             entity_id=str(contractor_id),
             sender_email=item.sender_email,
         )
-    sender_name = (item.sender_name or "").strip() or (item.prematch_label or "").strip() or None
-    last_name, first_name = _split_person_name(sender_name)
+    sender_name_raw = (item.sender_name or "").strip() or (item.prematch_label or "").strip() or None
+    contact_email = str(contact.get("email") or item.sender_email or "").strip() or None
+    last_name, first_name = _split_person_name(sender_name_raw, sender_email=contact_email)
     if entity_master.get("sender_name"):
-        sender_name = entity_master.get("sender_name")
-        last_name = entity_master.get("sender_name")
-        first_name = entity_master.get("sender_firstname")
+        master_last, master_first = _split_person_name(
+            str(entity_master.get("sender_name") or ""),
+            sender_email=contact_email,
+        )
+        last_name = master_last or last_name
+        first_name = master_first or entity_master.get("sender_firstname") or first_name
     best_invoice_preview: dict[str, Any] = {}
     amount_hint = None
     amount_net_hint = None
@@ -6900,8 +7120,8 @@ def _build_takeover_suggestion(db: Session, item: MailStageItem, attachments: li
             return None
         return fallback
     suggestion = {
-        "sender_name": entity_master.get("sender_name") or db_prefill.get("sender_name") or sender_name,
-        "sender_firstname": entity_master.get("sender_firstname") or db_prefill.get("sender_firstname") or first_name,
+        "sender_name": last_name or db_prefill.get("sender_name") or None,
+        "sender_firstname": first_name or db_prefill.get("sender_firstname") or None,
         "sender_company": _pick_field(
             "sender_company",
             entity_master.get("sender_company")
@@ -7417,6 +7637,10 @@ def _invoice_text_from_attachments(attachments: list[MailStageAttachment]) -> st
 
 
 def _stage_item_direction(item: MailStageItem) -> str:
+    reasons = dict(item.matching_reasons or {})
+    persisted = str(reasons.get("mail_direction") or "").strip().lower()
+    if persisted in {"sent", "received"}:
+        return persisted
     return _infer_mail_direction(
         source_folder_path=item.source_folder_path,
         source_folder_name=item.source_folder_name,
@@ -8869,6 +9093,42 @@ def process_pending_attachment_enrichment(
         _ATTACHMENT_ANALYSIS_LOCK.release()
 
 
+def repair_stale_attachment_flags(
+    db: Session,
+    *,
+    mailbox: str | None = None,
+    limit: int = 500,
+) -> dict[str, Any]:
+    """Clear ghost attachment flags where Graph itemAttachment refs inflated counts."""
+    stmt = (
+        select(MailStageItem)
+        .where(
+            MailStageItem.deleted_at.is_(None),
+            or_(
+                MailStageItem.has_attachments.is_(True),
+                MailStageItem.attachment_count > 0,
+            ),
+        )
+        .order_by(MailStageItem.updated_at.desc())
+        .limit(max(1, min(limit, 5000)))
+    )
+    if mailbox:
+        stmt = stmt.where(MailStageItem.mailbox == mailbox)
+    rows = db.execute(stmt).scalars().all()
+    checked = 0
+    repaired = 0
+    for item in rows:
+        checked += 1
+        before_count = int(item.attachment_count or 0)
+        before_has = bool(item.has_attachments)
+        _repair_stale_item_attachment_flags(db, item=item)
+        if int(item.attachment_count or 0) != before_count or bool(item.has_attachments) != before_has:
+            repaired += 1
+    if repaired:
+        db.commit()
+    return {"checked": checked, "repaired": repaired}
+
+
 def repair_stage_items_missing_attachments(
     db: Session,
     *,
@@ -8936,11 +9196,88 @@ def repair_stage_items_missing_attachments(
     }
 
 
+def _research_hits_from_records(
+    token_blob: str,
+    records: list[dict[str, Any]],
+    *,
+    sender_email: str | None = None,
+    counterparty_emails: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    scored = _score_entity_records(
+        token_blob=token_blob,
+        sender_email=sender_email,
+        records=records,
+        counterparty_emails=counterparty_emails,
+    )
+    return [
+        {
+            "entity_id": str(row.get("entity_id") or ""),
+            "label": str(row.get("label") or ""),
+            "confidence": float(row.get("score") or 0.0),
+            "reason": str(row.get("reason") or "research_match"),
+        }
+        for row in scored
+    ]
+
+
+def _merge_research_hits(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for group in groups:
+        for hit in group:
+            entity_id = str(hit.get("entity_id") or "").strip()
+            if not entity_id or entity_id in seen:
+                continue
+            seen.add(entity_id)
+            merged.append(hit)
+    merged.sort(key=lambda row: -float(row.get("confidence") or 0.0))
+    return merged
+
+
+def _identity_research_hits(
+    identity_hits: list[dict[str, Any]],
+    *,
+    kind: str,
+    parent_kind: str | None = None,
+    label_lookup: dict[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    labels = label_lookup or {}
+    for row in identity_hits:
+        entity_id = str(row.get("entity_id") or "").strip()
+        label = str(row.get("label") or entity_id)
+        if str(row.get("kind") or "") == kind and entity_id:
+            out.append(
+                {
+                    "entity_id": entity_id,
+                    "label": label,
+                    "confidence": float(row.get("score") or 0.0),
+                    "reason": f"identity_{row.get('source') or 'match'}",
+                }
+            )
+            continue
+        if not parent_kind or str(row.get("parent_entity_kind") or "") != parent_kind:
+            continue
+        parent_id = str(row.get("parent_entity_id") or "").strip()
+        if not parent_id:
+            continue
+        out.append(
+            {
+                "entity_id": parent_id,
+                "label": labels.get(parent_id) or label,
+                "confidence": float(row.get("score") or 0.0),
+                "reason": f"identity_parent_{row.get('source') or 'match'}",
+            }
+        )
+    return out
+
+
 def _score_hits(
     token_blob: str,
     candidates: list[tuple[str, str, str]],
     *,
     sender_email: str | None = None,
+    counterparty_emails: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     records = [
         {
@@ -8960,6 +9297,7 @@ def _score_hits(
         token_blob=token_blob,
         sender_email=sender_email,
         records=records,
+        counterparty_emails=counterparty_emails,
     )
     return [
         {
@@ -8978,6 +9316,10 @@ def build_stage_item_research(db: Session, *, item_id: UUID) -> dict[str, Any]:
         raise ValueError("Stage item not found")
 
     attachments = list_stage_attachments(db, item.id)
+    match_ctx = _resolve_matching_context(item, mailbox=item.mailbox)
+    recipient_hints = list(match_ctx.get("recipient_addresses") or [])
+    counterparty_emails = list(match_ctx.get("counterparty_emails") or [])
+    research_identity_email = counterparty_emails[0] if counterparty_emails else item.sender_email
     token_blob = _build_matching_token_blob(
         sender_email=item.sender_email,
         sender_name=item.sender_name,
@@ -8985,7 +9327,7 @@ def build_stage_item_research(db: Session, *, item_id: UUID) -> dict[str, Any]:
         body_preview=item.body_preview,
         signature_text=item.signature_text,
         attachment_names=[str(att.attachment_name or "") for att in attachments],
-        recipient_hints=_extract_recipient_hints(item.body_preview),
+        recipient_hints=recipient_hints,
         attachment_texts=[str(att.ocr_text or "") for att in attachments],
     )
 
@@ -8997,13 +9339,24 @@ def build_stage_item_research(db: Session, *, item_id: UUID) -> dict[str, Any]:
         )
         for c in db.execute(select(Contractor).where(Contractor.deleted_at.is_(None))).scalars().all()
     ]
-    customer_candidates = [
-        (
-            str(c.id),
-            c.company_name,
-            " ".join([_normalize(c.company_name), _normalize(c.company_name_normalized)]),
-        )
-        for c in db.execute(select(Customer).where(Customer.deleted_at.is_(None))).scalars().all()
+    customer_rows = list(db.execute(select(Customer).where(Customer.deleted_at.is_(None))).scalars().all())
+    customer_by_id = {str(c.id): c for c in customer_rows}
+    customer_records = [
+        {
+            "kind": "kunde",
+            "entity_id": str(c.id),
+            "label": c.company_name,
+            "keys": [c.company_name, c.company_name_normalized],
+            "exact_emails": [],
+            "domains": _collect_entity_domains(email_domain=getattr(c, "customer_domain", None), emails=[]),
+            "require_domain_for_token": True,
+            "reason_domain": "research_domain_kunde",
+            "reason_token": "research_token_kunde",
+            "token_base_score": 0.56,
+            "domain_base_score": 0.72,
+            "sort_rank": 30,
+        }
+        for c in customer_rows
     ]
     contact_candidates = [
         (
@@ -9062,6 +9415,34 @@ def build_stage_item_research(db: Session, *, item_id: UUID) -> dict[str, Any]:
         )
 
     takeover_suggestion = _build_takeover_suggestion(db, item, attachments)
+    identity_hits = _resolve_identity_candidates(
+        db,
+        sender_email=research_identity_email,
+        sender_name=item.sender_name,
+        subject=item.subject,
+        body_preview=item.body_preview,
+        signature_text=item.signature_text,
+        attachment_names=[str(att.attachment_name or "") for att in attachments],
+        recipient_hints=recipient_hints,
+        mailbox=item.mailbox,
+        direction=match_ctx.get("direction"),
+        has_attachments=bool(attachments),
+    )
+    customer_label_lookup = {str(c.id): str(c.company_name or c.id) for c in customer_rows}
+    kunde_hits = _merge_research_hits(
+        _research_hits_from_records(
+            token_blob,
+            customer_records,
+            sender_email=research_identity_email,
+            counterparty_emails=counterparty_emails,
+        ),
+        _identity_research_hits(
+            identity_hits,
+            kind="kunde",
+            parent_kind="kunde",
+            label_lookup=customer_label_lookup,
+        ),
+    )
     invoice_candidate = {
         "invoice_nr": takeover_suggestion.get("invoice_nr"),
         "value_gross_euro": takeover_suggestion.get("value_gross_euro"),
@@ -9076,21 +9457,21 @@ def build_stage_item_research(db: Session, *, item_id: UUID) -> dict[str, Any]:
     return {
         "item_id": str(item.id),
         "best": {
-            "subunternehmer": _score_hits(token_blob, contractor_candidates, sender_email=item.sender_email)[:3],
-            "kunde": _score_hits(token_blob, customer_candidates, sender_email=item.sender_email)[:3],
-            "kundenkontakt": _score_hits(token_blob, contact_candidates, sender_email=item.sender_email)[:3],
-            "mandant": _score_hits(token_blob, mandant_candidates, sender_email=item.sender_email)[:3],
-            "mandantkontakt": _score_hits(token_blob, mandant_contact_candidates, sender_email=item.sender_email)[:3],
-            "lieferant": _score_hits(token_blob, supplier_candidates, sender_email=item.sender_email)[:3],
+            "subunternehmer": _score_hits(token_blob, contractor_candidates, sender_email=research_identity_email, counterparty_emails=counterparty_emails)[:3],
+            "kunde": kunde_hits[:3],
+            "kundenkontakt": _score_hits(token_blob, contact_candidates, sender_email=research_identity_email, counterparty_emails=counterparty_emails)[:3],
+            "mandant": _score_hits(token_blob, mandant_candidates, sender_email=research_identity_email, counterparty_emails=counterparty_emails)[:3],
+            "mandantkontakt": _score_hits(token_blob, mandant_contact_candidates, sender_email=research_identity_email, counterparty_emails=counterparty_emails)[:3],
+            "lieferant": _score_hits(token_blob, supplier_candidates, sender_email=research_identity_email, counterparty_emails=counterparty_emails)[:3],
             "documents_by_hash": [h for h in hash_hits if h["existing_document_id"]],
         },
         "alternatives": {
-            "subunternehmer": _score_hits(token_blob, contractor_candidates, sender_email=item.sender_email)[3:8],
-            "kunde": _score_hits(token_blob, customer_candidates, sender_email=item.sender_email)[3:8],
-            "kundenkontakt": _score_hits(token_blob, contact_candidates, sender_email=item.sender_email)[3:8],
-            "mandant": _score_hits(token_blob, mandant_candidates, sender_email=item.sender_email)[3:8],
-            "mandantkontakt": _score_hits(token_blob, mandant_contact_candidates, sender_email=item.sender_email)[3:8],
-            "lieferant": _score_hits(token_blob, supplier_candidates, sender_email=item.sender_email)[3:8],
+            "subunternehmer": _score_hits(token_blob, contractor_candidates, sender_email=research_identity_email, counterparty_emails=counterparty_emails)[3:8],
+            "kunde": kunde_hits[3:8],
+            "kundenkontakt": _score_hits(token_blob, contact_candidates, sender_email=research_identity_email, counterparty_emails=counterparty_emails)[3:8],
+            "mandant": _score_hits(token_blob, mandant_candidates, sender_email=research_identity_email, counterparty_emails=counterparty_emails)[3:8],
+            "mandantkontakt": _score_hits(token_blob, mandant_contact_candidates, sender_email=research_identity_email, counterparty_emails=counterparty_emails)[3:8],
+            "lieferant": _score_hits(token_blob, supplier_candidates, sender_email=research_identity_email, counterparty_emails=counterparty_emails)[3:8],
             "documents_by_hash": [h for h in hash_hits if not h["existing_document_id"]],
         },
         "takeover_suggestion": takeover_suggestion,

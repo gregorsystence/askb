@@ -97,6 +97,7 @@ export function SupplierForm({ form, setForm }) {
       <FormInput label="Ort" value={form.city} onChange={(value) => setForm((prev) => ({ ...prev, city: value }))} />
       <FormInput label="Land" value={form.country} onChange={(value) => setForm((prev) => ({ ...prev, country: value }))} />
       <FormInput label="NIP / USt-ID" value={form.tax_id} onChange={(value) => setForm((prev) => ({ ...prev, tax_id: value }))} />
+      <FormInput label="Kundennummer" value={form.kundennummer} onChange={(value) => setForm((prev) => ({ ...prev, kundennummer: value }))} />
       <label className="flex flex-col gap-1">
         <span className="text-xs uppercase tracking-[0.18em] text-text-muted">Status</span>
         <select

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.db import get_db
 from app.models.customer import Customer
+from app.models.customer_contact import CustomerContact
 from app.models.user import User
 from app.schemas.customer import CustomerCreate, CustomerRead, CustomerUpdate
 from app.services.entity_crm_enrichment_jobs import schedule_customer_crm_enrichment
@@ -147,3 +149,26 @@ def update_customer(
     db.commit()
     db.refresh(row)
     return CustomerRead.model_validate(row)
+
+
+@router.delete("/{customer_id}", summary="Soft-delete customer and its contacts")
+def delete_customer(
+    customer_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, str]:
+    row = db.get(Customer, customer_id)
+    if not row or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Customer not found")
+    now = datetime.now(tz=UTC)
+    row.deleted_at = now
+    contacts = db.execute(
+        select(CustomerContact).where(
+            CustomerContact.customer_id == customer_id,
+            CustomerContact.deleted_at.is_(None),
+        )
+    ).scalars().all()
+    for contact in contacts:
+        contact.deleted_at = now
+    db.commit()
+    return {"ok": "true", "id": str(customer_id), "contacts_deleted": str(len(contacts))}

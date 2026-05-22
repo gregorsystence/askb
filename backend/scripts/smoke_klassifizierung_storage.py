@@ -184,7 +184,86 @@ def _check_newsletter_sender_email() -> None:
         sender_email="info@newsletter.bueromarkt-ag.de",
         db=None,
     ) is True
+    assert looks_email_newsletter(
+        subject="Shop-Angebot",
+        body_preview="Details im Shop",
+        sender_email="info@newsletter.bueromarkt-ag.de",
+        db=None,
+    ) is True
     print("newsletter_sender_email_ok")
+
+
+def _check_newsletter_entity_lock() -> None:
+    from app.core.db import SessionLocal
+    from app.models.mail_stage import MailStageItem
+    from app.services.matchers.email_bool import (
+        apply_entity_email_doc_type_lock,
+        resolve_message_classification,
+    )
+
+    db = SessionLocal()
+    try:
+        classification, source = resolve_message_classification(
+            db,
+            subject="Herr Bischoff ★ Angebot der Woche",
+            sender_email="info@newsletter.bueromarkt-ag.de",
+            sender_name="Böttcher AG",
+            body_preview="Im Online-Shop bestellen",
+            attachment_names=[],
+            locked_entity_kind="lieferant",
+        )
+        assert classification == "emailnewsletter", (classification, source)
+        item = MailStageItem(
+            sender_email="info@newsletter.bueromarkt-ag.de",
+            subject="Newsletter",
+            body_preview="",
+            classification_type="emailnewsletter",
+            entity_kind="lieferant",
+            prematch_label="Böttcher AG",
+        )
+        item.matching_reasons = {"identity_selected_kind": "lieferant"}
+        apply_entity_email_doc_type_lock(item, has_attachments=False, db=db)
+        assert item.classification_type == "emailnewsletter"
+    finally:
+        db.close()
+    print("newsletter_entity_lock_ok")
+
+
+def _check_subdomain_domain_match() -> None:
+    from app.core.db import SessionLocal
+    from app.services.matchers.email_bool import email_domains_match, resolve_identity_candidates
+
+    assert email_domains_match("newsletter.bueromarkt-ag.de", "bueromarkt-ag.de") is True
+    assert email_domains_match("bueromarkt-ag.de", "newsletter.bueromarkt-ag.de") is True
+    assert email_domains_match("teams.mail.microsoft.com", "microsoft.com") is True
+    db = SessionLocal()
+    try:
+        cands = resolve_identity_candidates(
+            db,
+            sender_email="info@newsletter.bueromarkt-ag.de",
+            sender_name="Böttcher AG",
+            subject="Newsletter",
+            body_preview="",
+            signature_text="",
+            attachment_names=[],
+            has_attachments=False,
+        )
+        assert cands and cands[0]["kind"] == "lieferant" and cands[0]["source"] == "domain"
+        ms_cands = resolve_identity_candidates(
+            db,
+            sender_email="billing@teams.mail.microsoft",
+            sender_name="Microsoft",
+            subject="Invoice",
+            body_preview="",
+            signature_text="",
+            attachment_names=[],
+            has_attachments=False,
+        )
+        assert ms_cands and ms_cands[0]["kind"] == "lieferant", ms_cands
+        assert ms_cands[0]["source"] in {"pattern", "domain"}, ms_cands[0]
+    finally:
+        db.close()
+    print("subdomain_domain_match_ok")
 
 
 def _check_entity_validation_helper() -> None:
@@ -243,6 +322,8 @@ def main() -> int:
     _check_entity_lock()
     _check_email_pattern_match()
     _check_newsletter_sender_email()
+    _check_newsletter_entity_lock()
+    _check_subdomain_domain_match()
     _check_entity_validation_helper()
     _check_invoice_amount_extract()
     _check_su_scheine_classification()

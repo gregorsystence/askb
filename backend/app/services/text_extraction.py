@@ -350,6 +350,52 @@ def pdf_to_images(pdf_bytes: bytes, dpi: int = 180, max_pages: int = 6) -> list[
     return out
 
 
+def _is_pdf_payload(payload: bytes) -> bool:
+    head = payload[:8].lstrip()
+    return head.startswith(b"%PDF")
+
+
+def _is_raster_image_payload(payload: bytes) -> bool:
+    if len(payload) < 12:
+        return False
+    if payload[:3] == b"\xff\xd8\xff":
+        return True
+    if payload[:8] == b"\x89PNG\r\n\x1a\n":
+        return True
+    if payload[:6] in {b"GIF87a", b"GIF89a"}:
+        return True
+    if payload[:4] == b"RIFF" and payload[8:12] == b"WEBP":
+        return True
+    return False
+
+
+def raster_image_bytes_to_pages(image_bytes: bytes, *, max_pages: int = 6) -> list[bytes]:
+    try:
+        from PIL import Image  # type: ignore
+    except Exception:
+        return []
+    try:
+        img = Image.open(BytesIO(image_bytes))
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+        buf = BytesIO()
+        img.save(buf, format="PNG")
+        return [buf.getvalue()][:max_pages]
+    except Exception:
+        return []
+
+
+def document_bytes_to_vision_pages(payload: bytes, *, dpi: int = 180, max_pages: int = 6) -> list[bytes]:
+    """Render PDF or raster image bytes to PNG page payloads for GPT-Vision."""
+    if _is_pdf_payload(payload):
+        pages = pdf_to_images(payload, dpi=dpi, max_pages=max_pages)
+        if pages:
+            return pages
+    if _is_raster_image_payload(payload):
+        return raster_image_bytes_to_pages(payload, max_pages=max_pages)
+    return []
+
+
 def _build_data_url(png_bytes: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
 
@@ -535,7 +581,7 @@ def vision_ocr_and_extract(
 
     Returns a VisionResult with original text, German translation and metadata.
     """
-    pages = pdf_to_images(pdf_bytes, dpi=180, max_pages=6)
+    pages = document_bytes_to_vision_pages(pdf_bytes, dpi=180, max_pages=6)
     if pages and settings.openai_api_key:
         data = _vision_request(pages, filename, contractor_hint)
         if data and "_error" not in data:
@@ -557,7 +603,7 @@ def vision_ocr_and_extract(
     else:
         error = "no_pages_or_no_api_key"
 
-    fallback_text = extract_text_from_pdf_bytes(pdf_bytes)
+    fallback_text = extract_text_from_pdf_bytes(pdf_bytes) if _is_pdf_payload(pdf_bytes) else ""
     meta = _heuristic_extract(fallback_text, filename, contractor_hint)
     return VisionResult(
         ocr_text_polish=fallback_text[:12000],

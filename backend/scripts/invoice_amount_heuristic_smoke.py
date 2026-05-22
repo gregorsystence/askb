@@ -2,9 +2,17 @@
 """Smoke tests for invoice amount heuristics and currency resolution."""
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from app.services.invoice_amount_extract import (
     extract_invoice_amount_breakdown,
     normalize_invoice_amounts,
+    reconcile_invoice_amount_fields,
     text_has_both_eur_and_pln,
 )
 from app.services.matchers.invoice_bool import resolve_invoice_currency
@@ -103,6 +111,38 @@ def test_pln_summary_table_amounts() -> None:
     assert breakdown.get("gross") == "2029.50"
 
 
+def test_reverse_charge_forces_net_equals_gross_even_with_wrong_net() -> None:
+    text = "Rechnung ohne Umsatzsteuer gemäß § 13b UStG\nGesamtbetrag: 2 204,00 EUR"
+    out = reconcile_invoice_amount_fields(
+        {
+            "value_gross_euro": "2204.00",
+            "value_net_euro": "1800.00",
+            "value_vat_euro": "404.00",
+            "value_vat_percent": "19.00",
+            "tax_exchange": False,
+        },
+        text=text,
+    )
+    assert out["value_net_euro"] == "2204.00"
+    assert out["value_gross_euro"] == "2204.00"
+    assert out["value_vat_euro"] == "0.00"
+    assert out["tax_exchange"] is True
+
+
+def test_microsoft_summary_amounts() -> None:
+    text = """
+    Abrechnungszusammenfassung
+    Gebühren: 11,70
+    MwSt.: 2,22
+    Summe: 13,92
+    """
+    breakdown = extract_invoice_amount_breakdown(text)
+    assert breakdown.get("net") == "11.70"
+    assert breakdown.get("vat") == "2.22"
+    assert breakdown.get("gross") == "13.92"
+    assert breakdown.get("tax_exchange") is False
+
+
 def main() -> None:
     test_dual_currency_prefers_eur_amounts()
     test_pln_only_invoice()
@@ -112,6 +152,8 @@ def main() -> None:
     test_billing_summary_negative_offsets_ignored()
     test_vat_triangulation_without_labels()
     test_pln_summary_table_amounts()
+    test_reverse_charge_forces_net_equals_gross_even_with_wrong_net()
+    test_microsoft_summary_amounts()
     print("invoice_amount_heuristic_smoke_ok")
 
 

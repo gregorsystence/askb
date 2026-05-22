@@ -70,6 +70,14 @@ _INVOICE_NO_LABELS = (
     "fv nr",
 )
 
+_CORRECTION_TERMS = (
+    "rechnungskorrektur",
+    "korrekturrechnung",
+    "gutschrift",
+    "credit note",
+    "correction invoice",
+)
+
 _INVOICE_DATE_LABELS = (
     "rechnungsdatum",
     "datum der rechnung",
@@ -656,6 +664,7 @@ def _amounts_consistent(
     vat: Decimal | None,
     *,
     tax_exchange: bool = False,
+    vat_percent: Decimal | None = None,
 ) -> tuple[bool, str, float]:
     if gross is None:
         return False, "amount_gross_missing", 0.0
@@ -668,9 +677,29 @@ def _amounts_consistent(
     if net is None or vat is None:
         return False, "amount_breakdown_incomplete", 0.0
     expected = (net + vat).quantize(Decimal("0.01"))
-    if abs(expected - gross) <= Decimal("0.05"):
+    gross_ok = abs(expected - gross) <= Decimal("0.05")
+    rate_ok = True
+    if vat_percent is not None and net > Decimal("0"):
+        expected_vat = (net * vat_percent / Decimal("100")).quantize(Decimal("0.01"))
+        rate_ok = abs(expected_vat - vat) <= Decimal("0.05")
+    if gross_ok and rate_ok:
         return True, "amount_net_vat_gross_consistent", 0.92
+    if gross_ok:
+        return True, "amount_printed_net_vat_gross", 0.88
+    if rate_ok and vat_percent is not None:
+        return True, "amount_printed_vat_rate_consistent", 0.84
     return False, "amount_net_vat_gross_mismatch", 0.15
+
+
+def detect_invoice_correction(
+    *,
+    subject: str | None = None,
+    filename: str | None = None,
+    text: str | None = None,
+) -> tuple[bool, list[str]]:
+    blob = " ".join([subject or "", filename or "", text or ""]).lower()
+    hits = [term for term in _CORRECTION_TERMS if term in blob]
+    return bool(hits), hits
 
 
 def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
@@ -683,6 +712,23 @@ def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
         reason_code="text_available_ok" if has_text else "text_missing",
         confidence=1.0 if has_text else 0.0,
     )
+
+    features = dict(ctx.extracted_features or {})
+    subject_hint = str(features.get("subject_hint") or "").strip() or None
+    is_correction, correction_hits = detect_invoice_correction(
+        subject=subject_hint,
+        filename=ctx.attachment_filename,
+        text=text,
+    )
+    decision.add_node(
+        name="invoice_correction_detected",
+        value=is_correction,
+        reason_code="invoice_correction_match" if is_correction else "invoice_correction_absent",
+        confidence=0.9 if is_correction else 0.0,
+        detail=",".join(correction_hits[:4]) if correction_hits else None,
+    )
+    if is_correction:
+        decision.accepted_fields["is_correction"] = True
 
     invoice_nr_extracted = extract_invoice_number_hint(text, db=None) if has_text else None
     date_evidence = extract_invoice_date_with_evidence(text) if has_text else {}
@@ -780,20 +826,36 @@ def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
     }
     for breakdown_key, field_key in amount_field_map.items():
         value = amount_breakdown.get(breakdown_key)
-        if value and not str(decision.accepted_fields.get(field_key) or "").strip():
+        if value is not None and str(value).strip() != "":
             decision.accepted_fields[field_key] = value
-    if amount_breakdown.get("tax_exchange") is not None and decision.accepted_fields.get("tax_exchange") is None:
+    if amount_breakdown.get("tax_exchange") is not None:
         decision.accepted_fields["tax_exchange"] = bool(amount_breakdown.get("tax_exchange"))
+
+    from app.services.invoice_amount_extract import reconcile_invoice_amount_fields
+
+    reconciled_amounts = reconcile_invoice_amount_fields(
+        {key: decision.accepted_fields.get(key) for key in amount_field_map.values()}
+        | {"tax_exchange": decision.accepted_fields.get("tax_exchange"), "currency": currency_value},
+        currency=currency_value,
+        text=text,
+    )
+    for field_key in amount_field_map.values():
+        if reconciled_amounts.get(field_key) is not None:
+            decision.accepted_fields[field_key] = reconciled_amounts.get(field_key)
+    if reconciled_amounts.get("tax_exchange") is not None:
+        decision.accepted_fields["tax_exchange"] = bool(reconciled_amounts.get("tax_exchange"))
 
     gross_dec = parse_money_decimal(decision.accepted_fields.get("value_gross_euro"))
     net_dec = parse_money_decimal(decision.accepted_fields.get("value_net_euro"))
     vat_dec = parse_money_decimal(decision.accepted_fields.get("value_vat_euro"))
+    vat_pct_dec = parse_money_decimal(decision.accepted_fields.get("value_vat_percent"))
     tax_exchange = bool(decision.accepted_fields.get("tax_exchange"))
     amounts_ok, amounts_reason, amounts_conf = _amounts_consistent(
         gross_dec,
         net_dec,
         vat_dec,
         tax_exchange=tax_exchange,
+        vat_percent=vat_pct_dec,
     )
     decision.add_node(
         name="amounts_consistent_net_vat_gross",

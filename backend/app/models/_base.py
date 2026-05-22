@@ -78,6 +78,7 @@ class DocumentTypeCode(str, enum.Enum):
     emailcustomers = "emailcustomers"
     emailsuppliers = "emailsuppliers"
     emailcontractors = "emailcontractors"
+    emailteam = "emailteam"
     abwesenheitsnotiz = "abwesenheitsnotiz"
     su_scheine = "su_scheine"
     other_proof = "other_proof"

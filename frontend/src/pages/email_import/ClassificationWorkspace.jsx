@@ -1,5 +1,4 @@
 import { useMemo } from 'react'
-import { formatEuroDE, formatMoneyDE } from '../../lib/currencyFormat'
 import { useQuery } from '@tanstack/react-query'
 import { emailStageApi } from '../../lib/api'
 
@@ -7,8 +6,8 @@ import { emailStageApi } from '../../lib/api'
  * Inline classification workspace for one Stage-1 item.
  *
  * Sources its data from `/mail-stage/items/{id}/classification-bundle`
- * (see backend ClassificationBundleDTO). The workspace is purely additive:
- * the rest of the wizard page keeps its existing inline blocks and actions.
+ * (see backend ClassificationBundleDTO). Document preview lives under
+ * "Dokument ansehen" in the attachment panel — not duplicated here.
  */
 export function ClassificationWorkspace({
   itemId,
@@ -29,7 +28,6 @@ export function ClassificationWorkspace({
   const bundle = bundleQuery.data
   const email = bundle?.email
   const documents = bundle?.documents || []
-  const invoices = bundle?.invoices || []
   const certificates = bundle?.certificates || []
   const blockingReasons = useMemo(() => {
     const seen = new Set()
@@ -109,8 +107,6 @@ export function ClassificationWorkspace({
     )
   }
 
-  const looksLikeInvoice = invoices.length > 0
-    || /invoice|rechnung|faktura/i.test(String(classificationType || ''))
   const looksLikeCertificate = certificates.length > 0
     || /certificate|nachweis|schein|pass|a1/i.test(String(classificationType || ''))
 
@@ -164,68 +160,9 @@ export function ClassificationWorkspace({
       )}
 
       {documents.length > 0 && (
-        <div className="mt-3 grid grid-cols-1 gap-2 text-xs lg:grid-cols-2">
-          {documents.map((doc) => (
-            <div
-              key={doc.attachment_id}
-              className="rounded border border-border-glow/30 bg-bg-base/10 p-2"
-            >
-              <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">
-                Dokument: {doc.attachment_name || doc.attachment_id}
-              </p>
-              <p className="text-text-primary">
-                Typ: {doc.doc_type_code}{doc.doc_type_label_de ? ` (${doc.doc_type_label_de})` : ''}
-              </p>
-              <p className="text-text-muted">
-                OCR: {doc.ocr_status} {doc.text_is_empty ? '· kein Text' : ''}
-              </p>
-              {doc.llm_used && (
-                <p className="text-text-muted">
-                  LLM-Fallback genutzt {doc.llm_revalidated ? '· revalidiert' : '· offen'}
-                </p>
-              )}
-              {Object.keys(doc.accepted_fields || {}).length > 0 && (
-                <details className="mt-1">
-                  <summary className="cursor-pointer text-[10px] uppercase tracking-[0.16em] text-text-muted">
-                    Felder ({Object.keys(doc.accepted_fields).length})
-                  </summary>
-                  <pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-[10px] text-text-primary">
-                    {JSON.stringify(doc.accepted_fields, null, 2)}
-                  </pre>
-                </details>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-
-      {looksLikeInvoice && (
-        <div className="mt-3 rounded border border-accent/40 bg-accent/5 p-2 text-xs">
-          <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Rechnungsdaten</p>
-          {invoices.length === 0 && (
-            <p className="text-text-muted">Noch keine Rechnungs-Extraktion verfügbar.</p>
-          )}
-          {invoices.map((inv) => {
-            const currency = String(inv.currency || 'EUR').toUpperCase()
-            const formatAmount = (raw) => (
-              raw != null && raw !== '' ? formatMoneyDE(raw, currency) : '—'
-            )
-            return (
-            <div key={inv.attachment_id} className="grid grid-cols-2 gap-x-3 gap-y-1">
-              <p>Rechnungsnr.: <span className="text-text-primary">{inv.invoice_nr || '—'}</span></p>
-              <p>Rechnungsdatum: <span className="text-text-primary">{inv.invoice_date || '—'}</span>
-                {inv.invoice_date_source ? ` (${inv.invoice_date_source})` : ''}
-                {inv.invoice_date_ambiguous ? ' · mehrdeutig' : ''}
-              </p>
-              <p>Währung: <span className="text-text-primary">{currency}</span></p>
-              <p>Netto: <span className="text-text-primary">{formatAmount(inv.value_net_euro)}</span></p>
-              <p>MwSt: <span className="text-text-primary">{formatAmount(inv.value_vat_euro)}</span></p>
-              <p>Brutto: <span className="text-text-primary">{formatAmount(inv.value_gross_euro ?? inv.value_euro)}</span></p>
-              <p>Lieferant: <span className="text-text-primary">{inv.sender_company || '—'}</span></p>
-            </div>
-            )
-          })}
-        </div>
+        <p className="mt-3 text-[11px] text-text-muted">
+          {documents.length} Dokument(e) klassifiziert — Preview/Text über „Dokument ansehen“ je Anhang.
+        </p>
       )}
 
       {looksLikeCertificate && (

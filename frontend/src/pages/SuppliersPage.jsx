@@ -1,28 +1,33 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { supplierContactsApi, suppliersApi } from '../lib/api'
-import { PencilIcon } from '../features/suppliers/PencilIcon'
+import { ConfirmDeleteDialog } from '../features/entities/ConfirmDeleteDialog'
+import { buildDeleteDialogCopy, ENTITY_DELETE_CONFIG } from '../features/entities/entityDeleteConfig'
 import { SupplierContactEditor, SupplierForm } from '../features/suppliers/SupplierContactEditor'
-import { SupplierContactsTable } from '../features/suppliers/SupplierContactsTable'
-import { EmailLink } from '../components/EmailLink'
+import { SupplierListCard } from '../features/suppliers/SupplierListCard'
 import {
   buildSupplierContactPayload,
   buildSupplierPayload,
   emptySupplierContactForm,
   emptySupplierForm,
   hasContactInput,
-  supplierDisplayName,
+  supplierContactFormFromRow,
+  supplierFormFromRow,
   supplierHasMinimumData,
+  supplierDisplayName,
 } from '../features/suppliers/supplierContactForm'
 
 export function SuppliersPage() {
   const qc = useQueryClient()
   const [q, setQ] = useState('')
   const [sort, setSort] = useState('name_asc')
-  const [editingId, setEditingId] = useState(null)
-  const [form, setForm] = useState(emptySupplierForm)
+  const [expandedId, setExpandedId] = useState(null)
+  const [creatingNew, setCreatingNew] = useState(false)
+  const [editingSupplierId, setEditingSupplierId] = useState(null)
+  const [editingContact, setEditingContact] = useState(null)
+  const [supplierForm, setSupplierForm] = useState(emptySupplierForm)
   const [contactForm, setContactForm] = useState(emptySupplierContactForm)
-  const [selectedContactId, setSelectedContactId] = useState(null)
+  const [deleteTarget, setDeleteTarget] = useState(null)
   const [notice, setNotice] = useState('')
 
   const suppliersQuery = useQuery({
@@ -49,80 +54,64 @@ export function SuppliersPage() {
     return map
   }, [contactsQuery.data])
 
-  const editingRow = useMemo(() => {
-    if (!editingId || editingId === 'new') return null
-    return rows.find((row) => String(row.id) === String(editingId)) || null
-  }, [rows, editingId])
-
-  const activeSupplierId = editingId === 'new' ? null : editingId
-
-  function closeEditor() {
-    setEditingId(null)
-    setForm(emptySupplierForm())
-    setContactForm(emptySupplierContactForm())
-    setSelectedContactId(null)
+  function invalidateAll() {
+    qc.invalidateQueries({ queryKey: ['suppliers'] })
+    qc.invalidateQueries({ queryKey: ['supplier-contacts-all'] })
   }
 
-  function startEdit(row) {
-    setEditingId(row.id)
-    setSelectedContactId(null)
-    setContactForm(emptySupplierContactForm())
-    setForm({
-      company: row.company || '',
-      name: row.name || '',
-      first_name: row.first_name || '',
-      category: row.category || '',
-      email: row.email || '',
-      email_domain: row.email_domain || '',
-      phone: row.phone || '',
-      mobile_phone: row.mobile_phone || '',
-      fax_number: row.fax_number || '',
-      street: row.street || '',
-      house_number: row.house_number || '',
-      postal_code: row.postal_code || '',
-      city: row.city || '',
-      country: row.country || 'Deutschland',
-      tax_id: row.tax_id || '',
-      status: row.status || 'active',
-      notes: row.notes || '',
-    })
+  function closeSupplierEditor() {
+    setEditingSupplierId(null)
+    setSupplierForm(emptySupplierForm())
   }
 
-  function startCreate() {
-    setEditingId('new')
-    setForm(emptySupplierForm())
+  function closeContactEditor() {
+    setEditingContact(null)
     setContactForm(emptySupplierContactForm())
-    setSelectedContactId(null)
+  }
+
+  function openSupplierEditor(row) {
+    setExpandedId(String(row.id))
+    setEditingSupplierId(String(row.id))
+    setEditingContact(null)
+    setContactForm(emptySupplierContactForm())
+    setSupplierForm(supplierFormFromRow(row))
+  }
+
+  function openContactEditor(supplierId, contact = null) {
+    setExpandedId(String(supplierId))
+    setEditingContact({ supplierId: String(supplierId), contactId: contact ? String(contact.id) : null })
+    setEditingSupplierId(null)
+    setContactForm(contact ? supplierContactFormFromRow(contact) : emptySupplierContactForm())
+  }
+
+  function toggleExpand(rowId) {
+    const id = String(rowId)
+    if (expandedId === id) {
+      setExpandedId(null)
+      closeSupplierEditor()
+      closeContactEditor()
+      return
+    }
+    setExpandedId(id)
+    closeSupplierEditor()
+    closeContactEditor()
   }
 
   const createMutation = useMutation({
     mutationFn: (payload) => suppliersApi.create(payload),
+    onSuccess: () => {
+      setNotice('Lieferant angelegt.')
+      invalidateAll()
+    },
+    onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
 
   const updateMutation = useMutation({
     mutationFn: ({ id, payload }) => suppliersApi.update(id, payload),
-    onSuccess: (saved) => {
+    onSuccess: () => {
       setNotice('Lieferant gespeichert.')
-      setForm({
-        company: saved.company || '',
-        name: saved.name || '',
-        first_name: saved.first_name || '',
-        category: saved.category || '',
-        email: saved.email || '',
-        email_domain: saved.email_domain || '',
-        phone: saved.phone || '',
-        mobile_phone: saved.mobile_phone || '',
-        fax_number: saved.fax_number || '',
-        street: saved.street || '',
-        house_number: saved.house_number || '',
-        postal_code: saved.postal_code || '',
-        city: saved.city || '',
-        country: saved.country || 'Deutschland',
-        tax_id: saved.tax_id || '',
-        status: saved.status || 'active',
-        notes: saved.notes || '',
-      })
-      qc.invalidateQueries({ queryKey: ['suppliers'] })
+      closeSupplierEditor()
+      invalidateAll()
     },
     onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
@@ -131,9 +120,8 @@ export function SuppliersPage() {
     mutationFn: (payload) => supplierContactsApi.create(payload),
     onSuccess: () => {
       setNotice('Ansprechpartner angelegt.')
-      setContactForm(emptySupplierContactForm())
-      setSelectedContactId(null)
-      qc.invalidateQueries({ queryKey: ['supplier-contacts-all'] })
+      closeContactEditor()
+      invalidateAll()
     },
     onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
@@ -142,137 +130,71 @@ export function SuppliersPage() {
     mutationFn: ({ id, payload }) => supplierContactsApi.update(id, payload),
     onSuccess: () => {
       setNotice('Ansprechpartner gespeichert.')
-      setContactForm(emptySupplierContactForm())
-      setSelectedContactId(null)
-      qc.invalidateQueries({ queryKey: ['supplier-contacts-all'] })
+      closeContactEditor()
+      invalidateAll()
+    },
+    onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: ({ kind, id }) => ENTITY_DELETE_CONFIG[kind].deleteFn(id),
+    onSuccess: () => {
+      setNotice('Eintrag gelöscht.')
+      setDeleteTarget(null)
+      closeSupplierEditor()
+      closeContactEditor()
+      setExpandedId(null)
+      invalidateAll()
     },
     onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
 
   async function saveNewSupplier() {
-    if (!supplierHasMinimumData(form)) {
+    if (!supplierHasMinimumData(supplierForm)) {
       setNotice('Bitte mindestens Firma oder Name (Einzelunternehmer) angeben.')
       return
     }
     try {
-      const created = await createMutation.mutateAsync(buildSupplierPayload(form))
+      const created = await createMutation.mutateAsync(buildSupplierPayload(supplierForm))
       if (hasContactInput(contactForm)) {
         await createContactMutation.mutateAsync(buildSupplierContactPayload(contactForm, created.id))
-      } else {
-        setNotice('Lieferant angelegt.')
       }
-      closeEditor()
-      qc.invalidateQueries({ queryKey: ['suppliers'] })
-    } catch (err) {
-      setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
+      setCreatingNew(false)
+      setSupplierForm(emptySupplierForm())
+      setContactForm(emptySupplierContactForm())
+    } catch {
+      // notice via mutation
     }
   }
 
   async function saveSupplier() {
-    if (!supplierHasMinimumData(form)) {
+    if (!supplierHasMinimumData(supplierForm)) {
       setNotice('Bitte mindestens Firma oder Name (Einzelunternehmer) angeben.')
       return
     }
-    if (editingId === 'new') {
-      await saveNewSupplier()
-      return
-    }
-    const supplierId = editingRow?.id
-    if (!supplierId) {
-      setNotice('Lieferant nicht gefunden. Bitte Bearbeitung erneut öffnen.')
-      return
-    }
-    try {
-      await updateMutation.mutateAsync({ id: supplierId, payload: buildSupplierPayload(form) })
-    } catch (err) {
-      setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
-    }
+    await updateMutation.mutateAsync({ id: editingSupplierId, payload: buildSupplierPayload(supplierForm) })
   }
 
   async function saveContact() {
-    if (editingId === 'new') {
-      await saveNewSupplier()
-      return
-    }
-    const supplierId = editingRow?.id
-    if (!supplierId) {
-      setNotice('Lieferant nicht gefunden. Bitte Bearbeitung erneut öffnen.')
-      return
-    }
+    if (!editingContact?.supplierId) return
     if (!hasContactInput(contactForm)) {
       setNotice('Bitte mindestens E-Mail, Telefon, Name oder Position ausfüllen.')
       return
     }
-    const payload = buildSupplierContactPayload(contactForm, supplierId)
-    try {
-      if (selectedContactId) {
-        await updateContactMutation.mutateAsync({ id: selectedContactId, payload })
-      } else {
-        await createContactMutation.mutateAsync(payload)
-      }
-    } catch (err) {
-      setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
+    const payload = buildSupplierContactPayload(contactForm, editingContact.supplierId)
+    if (editingContact.contactId) {
+      await updateContactMutation.mutateAsync({ id: editingContact.contactId, payload })
+    } else {
+      await createContactMutation.mutateAsync(payload)
     }
   }
 
-  const editingContacts = activeSupplierId ? contactsBySupplier.get(String(activeSupplierId)) || [] : []
-  const contactSavePending = createContactMutation.isPending || updateContactMutation.isPending
-  const supplierSavePending = createMutation.isPending || updateMutation.isPending
+  const deleteDialogCopy = deleteTarget
+    ? buildDeleteDialogCopy(deleteTarget.kind, deleteTarget.label)
+    : { title: '', message: '' }
 
-  function renderContactSection({ showEditor = true, editorOnClose = null } = {}) {
-    return (
-      <>
-        <hr className="border-border-glow/40" />
-        <div>
-          <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Ansprechpartner</p>
-          {activeSupplierId && (
-            <SupplierContactsTable
-              contacts={editingContacts}
-              selectedContactId={selectedContactId}
-              onRowClick={(contact) => {
-                setSelectedContactId(contact.id)
-                setContactForm({
-                  first_name: contact.first_name || '',
-                  last_name: contact.last_name || '',
-                  email: contact.email || '',
-                  phone: contact.phone || '',
-                  position: contact.position || '',
-                  notes: contact.notes || '',
-                  active: Boolean(contact.active),
-                })
-              }}
-            />
-          )}
-          {!activeSupplierId && (
-            <p className="mt-2 text-xs text-text-muted">Optional — wird zusammen mit dem Lieferanten angelegt.</p>
-          )}
-        </div>
-        {showEditor && (
-          <SupplierContactEditor
-            contactForm={contactForm}
-            setContactForm={setContactForm}
-            selectedContactId={selectedContactId}
-            onNewContact={() => {
-              setSelectedContactId(null)
-              setContactForm(emptySupplierContactForm())
-            }}
-            onClose={editorOnClose}
-            onSave={saveContact}
-            saveDisabled={
-              (editingId === 'new' && !supplierHasMinimumData(form))
-              || (editingId !== 'new' && !hasContactInput(contactForm))
-              || contactSavePending
-            }
-            saveLabel={
-              editingId === 'new'
-                ? 'Lieferant + Ansprechpartner anlegen'
-                : (selectedContactId ? 'Ansprechpartner speichern' : 'Ansprechpartner anlegen')
-            }
-          />
-        )}
-      </>
-    )
-  }
+  const supplierSavePending = createMutation.isPending || updateMutation.isPending
+  const contactSavePending = createContactMutation.isPending || updateContactMutation.isPending
 
   return (
     <div className="flex flex-col gap-6">
@@ -280,7 +202,7 @@ export function SuppliersPage() {
         <p className="text-xs uppercase tracking-[0.32em] text-text-muted">Lieferanten</p>
         <h1 className="mt-2 font-display text-3xl tracking-[0.16em] uppercase">Lieferantenliste</h1>
         <p className="mt-2 text-sm text-text-muted">
-          Stammdaten (Firma) und Ansprechpartner getrennt — Matching per Kontakt-E-Mail.
+          Kompakte Übersicht — Karte aufklappen für Details und Ansprechpartner.
         </p>
       </header>
 
@@ -301,129 +223,90 @@ export function SuppliersPage() {
           <button
             type="button"
             className="rounded border border-border-glow/60 px-3 py-2 text-xs uppercase tracking-[0.18em] text-text-muted hover:text-text-primary"
-            onClick={startCreate}
+            onClick={() => {
+              setCreatingNew(true)
+              setExpandedId(null)
+              closeSupplierEditor()
+              closeContactEditor()
+              setSupplierForm(emptySupplierForm())
+              setContactForm(emptySupplierContactForm())
+            }}
           >
             Neuer Lieferant
           </button>
         </div>
       </section>
 
-      {editingId === 'new' && (
+      {creatingNew && (
         <section className="askb-card p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Neuen Lieferanten anlegen</p>
             <button
               type="button"
               className="rounded border border-border-glow/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-muted hover:text-text-primary"
-              onClick={closeEditor}
+              onClick={() => {
+                setCreatingNew(false)
+                setSupplierForm(emptySupplierForm())
+                setContactForm(emptySupplierContactForm())
+              }}
             >
               Schließen
             </button>
           </div>
-          <p className="mt-2 text-[10px] uppercase tracking-[0.16em] text-text-muted">Lieferant (Stammdaten)</p>
-          <SupplierForm form={form} setForm={setForm} />
-          <div className="mt-4 flex flex-wrap gap-2">
-            <button
-              type="button"
-              className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.18em]"
-              disabled={!supplierHasMinimumData(form) || supplierSavePending}
-              onClick={saveSupplier}
-            >
-              Lieferant anlegen
-            </button>
-            <button
-              type="button"
-              className="rounded border border-border-glow/60 px-4 py-2 text-xs uppercase tracking-[0.18em] text-text-muted"
-              onClick={closeEditor}
-            >
-              Abbrechen
-            </button>
+          <SupplierForm form={supplierForm} setForm={setSupplierForm} />
+          <div className="mt-4">
+            <SupplierContactEditor
+              contactForm={contactForm}
+              setContactForm={setContactForm}
+              selectedContactId={null}
+              onSave={saveNewSupplier}
+              saveDisabled={!supplierHasMinimumData(supplierForm) || supplierSavePending || contactSavePending}
+              saveLabel="Lieferant anlegen"
+            />
           </div>
-          {renderContactSection({ showEditor: true, editorOnClose: closeEditor })}
         </section>
       )}
 
       <section className="askb-card p-5">
         <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Lieferanten ({rows.length})</p>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="mt-3 grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
           {rows.map((row) => {
             const contacts = contactsBySupplier.get(String(row.id)) || []
-            const isEditing = String(editingId) === String(row.id)
+            const rowId = String(row.id)
+            const expanded = expandedId === rowId
             return (
-              <article
+              <SupplierListCard
                 key={row.id}
-                className={`rounded border p-4 ${isEditing ? 'border-accent-soft/60 bg-accent-soft/10' : 'border-border-glow/50 bg-bg-base/30'}`}
-              >
-                <div className="flex items-start justify-between gap-3">
-                  <div>
-                    <p className="text-xs uppercase tracking-[0.2em] text-text-muted">Lieferant</p>
-                    <h2 className="mt-1 text-sm text-text-primary">{supplierDisplayName(row)}</h2>
-                  </div>
-                  <div className="flex gap-1">
-                    {isEditing ? (
-                      <button
-                        type="button"
-                        className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.14em] text-text-muted hover:text-text-primary"
-                        onClick={closeEditor}
-                      >
-                        Schließen
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="rounded border border-border-glow/60 p-1 text-text-muted hover:text-text-primary"
-                        onClick={() => startEdit(row)}
-                        aria-label={`Lieferant ${row.name} bearbeiten`}
-                      >
-                        <PencilIcon />
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {!isEditing && (
-                  <>
-                    <div className="mt-3 space-y-1 text-xs text-text-muted">
-                      <p>{[row.street, row.house_number].filter(Boolean).join(' ') || '—'}</p>
-                      <p>{[row.postal_code, row.city].filter(Boolean).join(' ') || '—'}</p>
-                      <p>{row.country || '—'}</p>
-                      <p>E-Mail: <EmailLink email={row.email} /></p>
-                      <p>E-Mail-Domain: {row.email_domain || '—'}</p>
-                      <p>Status: {row.status || '—'}</p>
-                    </div>
-
-                    <hr className="my-4 border-border-glow/40" />
-
-                    <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Ansprechpartner</p>
-                    <SupplierContactsTable contacts={contacts} />
-                  </>
-                )}
-
-                {isEditing && (
-                  <div className="mt-4 space-y-4">
-                    <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Lieferant (Stammdaten)</p>
-                    <SupplierForm form={form} setForm={setForm} />
-                    <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.18em]"
-                        disabled={!supplierHasMinimumData(form) || supplierSavePending}
-                        onClick={saveSupplier}
-                      >
-                        Lieferant speichern
-                      </button>
-                      <button
-                        type="button"
-                        className="rounded border border-border-glow/60 px-4 py-2 text-xs uppercase tracking-[0.18em] text-text-muted"
-                        onClick={closeEditor}
-                      >
-                        Abbrechen
-                      </button>
-                    </div>
-                    {renderContactSection({ showEditor: true, editorOnClose: closeEditor })}
-                  </div>
-                )}
-              </article>
+                row={row}
+                contacts={contacts}
+                expanded={expanded}
+                onToggleExpand={() => toggleExpand(row.id)}
+                onEditSupplier={() => openSupplierEditor(row)}
+                onDeleteSupplier={() => setDeleteTarget({
+                  kind: 'supplier',
+                  id: rowId,
+                  label: supplierDisplayName(row),
+                })}
+                onEditContact={(contact) => openContactEditor(row.id, contact)}
+                onDeleteContact={(contact) => setDeleteTarget({
+                  kind: 'supplierContact',
+                  id: String(contact.id),
+                  label: [contact.first_name, contact.last_name].filter(Boolean).join(' ').trim() || 'Ansprechpartner',
+                })}
+                onAddContact={() => openContactEditor(row.id, null)}
+                editingSupplier={editingSupplierId === rowId}
+                supplierForm={supplierForm}
+                setSupplierForm={setSupplierForm}
+                onSaveSupplier={saveSupplier}
+                onCancelSupplierEdit={closeSupplierEditor}
+                supplierSavePending={supplierSavePending}
+                editingContact={editingContact?.supplierId === rowId ? editingContact : null}
+                contactForm={contactForm}
+                setContactForm={setContactForm}
+                onSaveContact={saveContact}
+                onCancelContactEdit={closeContactEditor}
+                contactSavePending={contactSavePending}
+              />
             )
           })}
           {!rows.length && <p className="text-sm text-text-muted">Keine Lieferanten gefunden.</p>}
@@ -431,6 +314,18 @@ export function SuppliersPage() {
       </section>
 
       {notice && <p className="text-xs text-text-muted">{notice}</p>}
+
+      <ConfirmDeleteDialog
+        open={Boolean(deleteTarget)}
+        title={deleteDialogCopy.title}
+        message={deleteDialogCopy.message}
+        pending={deleteMutation.isPending}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={() => {
+          if (!deleteTarget) return
+          deleteMutation.mutate({ kind: deleteTarget.kind, id: deleteTarget.id })
+        }}
+      />
     </div>
   )
 }

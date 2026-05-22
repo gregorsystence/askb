@@ -33,6 +33,7 @@ _CERT_TYPE_TO_DOC_CODE: dict[str, str] = {
     "insurance_certificate": "insurance",
     "tax_certificate": "tax_certificate",
     "first_aid_certificate": "first_aid_certificate",
+    "trade_registration": "trade_registration",
 }
 
 _DOC_CODE_TO_CERT_TYPE: dict[str, str] = {
@@ -43,6 +44,7 @@ _DOC_CODE_TO_CERT_TYPE: dict[str, str] = {
     "insurance": "insurance_certificate",
     "tax_certificate": "tax_certificate",
     "first_aid_certificate": "first_aid_certificate",
+    "trade_registration": "trade_registration",
 }
 
 _CERT_TYPE_LABELS: tuple[tuple[str, tuple[str, ...]], ...] = (
@@ -51,8 +53,9 @@ _CERT_TYPE_LABELS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("lift_certificate", ("hebebühne", "hebebuehne", "hebebuehnenpass", "hebebühnenpass", "hebebuehnenschein", "hebebühnenschein", "arbeitsbühne", "podest ruchomy", "aerial work platform", "scissor lift", "podnośnik")),
     ("welder_certificate", ("schweisserpass", "schweißerpass", "świadectwo spawacza", "welding certificate")),
     ("insurance_certificate", ("versicherung", "versicherungsbestätigung", "haftpflicht", "ubezpieczenie", "insurance certificate")),
-    ("tax_certificate", ("steuerbescheinigung", "steuerschuldnerschaft", "freistellungsbescheinigung", "bescheinigung in steuersachen", "zaświadczenie podatkowe", "tax certificate", "§13b", "§ 13b")),
+    ("tax_certificate", ("steuerbescheinigung", "steuerschuldnerschaft", "freistellungsbescheinigung", "bescheinigung in steuersachen", "zaświadczenie podatkowe", "tax certificate", "§13b", "§ 13b", "vat-r (18)", "vat-r")),
     ("first_aid_certificate", ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")),
+    ("trade_registration", ("ceidg", "ewidencji i informacji o działalności", "centralnej ewidencji", "handelsregister", "gewerbeanmeldung", "trade registration")),
 )
 
 _ISSUE_DATE_LABELS = (
@@ -139,7 +142,27 @@ def _extract_reference_no(text: str) -> str | None:
 
 def _detect_cert_type(text: str) -> tuple[str | None, str | None]:
     lower = text.lower()
+    if "ceidg" in lower or "centralnej ewidencji" in lower:
+        code = _CERT_TYPE_TO_DOC_CODE.get("trade_registration", "trade_registration")
+        validated, _reasons = validate_classification_candidate(
+            code,
+            text=lower,
+            matched_terms=["ceidg"],
+        )
+        if validated:
+            return "trade_registration", "ceidg"
+    if "vat-r" in lower and "zgłoszenie rejestracyjne" in lower:
+        code = _CERT_TYPE_TO_DOC_CODE.get("tax_certificate", "tax_certificate")
+        validated, _reasons = validate_classification_candidate(
+            code,
+            text=lower,
+            matched_terms=["vat-r"],
+        )
+        if validated:
+            return "tax_certificate", "vat-r"
     for code, labels in _CERT_TYPE_LABELS:
+        if code == "insurance_certificate" and ("ceidg" in lower or "vat-r" in lower):
+            continue
         for label in labels:
             if label not in lower:
                 continue

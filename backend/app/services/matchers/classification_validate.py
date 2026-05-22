@@ -37,6 +37,8 @@ _POSITIVE_SIGNALS: dict[str, tuple[str, ...]] = {
         "urzad skarbowy",
         "urząd skarbowy",
         "zaświadczenie podatkowe",
+        "vat-r",
+        "zgłoszenie rejestracyjne",
     ),
     "welder_pass": (
         "schweißerpass",
@@ -80,6 +82,14 @@ _POSITIVE_SIGNALS: dict[str, tuple[str, ...]] = {
         "haftpflicht",
         "ubezpieczenie",
         "insurance certificate",
+    ),
+    "trade_registration": (
+        "ceidg",
+        "centralnej ewidencji",
+        "ewidencji i informacji o działalności",
+        "ewidencji i informacji o dzialalnosci",
+        "handelsregister",
+        "gewerbeanmeldung",
     ),
 }
 

@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.models.invoice_learning_memory import InvoiceLearningMemory
 from app.schemas.invoice_policy import FinalizeContract, InvoiceInputContext, InvoiceProposalSet
-from app.services.invoice_amount_extract import normalize_invoice_amounts
+from app.services.invoice_amount_extract import detect_reverse_charge, reconcile_invoice_amount_fields
 
 POLICY_VERSION = "invoice-policy-v1"
 POLICY_FIELD_STATUS_VALUES = {"provided", "derived", "allowed_empty", "missing_invalid"}
@@ -111,8 +111,7 @@ def _looks_like_noise_company(value: str | None) -> bool:
 
 
 def _reverse_charge_hint(text: str | None) -> bool:
-    low = _normalize_text(text)
-    return ("§13b" in low) or ("reverse charge" in low) or ("steuerschuldnerschaft" in low)
+    return detect_reverse_charge(text)
 
 
 def _split_person_name(value: str | None) -> tuple[str | None, str | None]:
@@ -325,7 +324,7 @@ def evaluate_policy(
         derived_fields.update({"tax_exchange", "value_vat_euro"})
         validation_flags.append("rule_reverse_charge_forced")
 
-    normalized = normalize_invoice_amounts(
+    normalized = reconcile_invoice_amount_fields(
         final_fields,
         currency=str(final_fields.get("currency") or "EUR"),
         text=context.text_german or context.text_original,

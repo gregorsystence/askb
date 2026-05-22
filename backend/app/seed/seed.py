@@ -149,6 +149,13 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "storage_data_table": "documents_email",
     },
     {
+        "code": DocumentTypeCode.emailteam.value,
+        "label_de": "E-Mail Team",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+        "storage_data_table": "documents_email",
+    },
+    {
         "code": DocumentTypeCode.abwesenheitsnotiz.value,
         "label_de": "Abwesenheitsnotiz",
         "has_expiry": False,

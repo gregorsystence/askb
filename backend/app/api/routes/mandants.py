@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.db import get_db
 from app.models.mandant import Mandant
+from app.models.mandant_contact import MandantContact
 from app.models.user import User
 from app.schemas.mandant import MandantCreate, MandantRead, MandantUpdate
 
@@ -139,3 +141,25 @@ def update_mandant(
     db.refresh(row)
     return MandantRead.model_validate(row)
 
+
+@router.delete("/{mandant_id}", summary="Soft-delete mandant and its contacts")
+def delete_mandant(
+    mandant_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, str]:
+    row = db.get(Mandant, mandant_id)
+    if not row or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Mandant not found")
+    now = datetime.now(tz=UTC)
+    row.deleted_at = now
+    contacts = db.execute(
+        select(MandantContact).where(
+            MandantContact.mandant_id == mandant_id,
+            MandantContact.deleted_at.is_(None),
+        )
+    ).scalars().all()
+    for contact in contacts:
+        contact.deleted_at = now
+    db.commit()
+    return {"ok": "true", "id": str(mandant_id), "contacts_deleted": str(len(contacts))}

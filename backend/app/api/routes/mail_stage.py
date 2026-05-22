@@ -88,6 +88,7 @@ from app.schemas.email_stage import (
     EmailStageManualMergeRequest,
     EmailStageManualMergeResponse,
 )
+from app.services.invoice_amount_extract import reconcile_invoice_amount_fields
 from app.services.email_stage import (
     analyze_stage_attachment,
     apply_stage_item_action,
@@ -145,6 +146,7 @@ from app.services.email_stage import (
 )
 from app.services.graph_mail import GraphMailError
 from app.services.document_office_convert import is_office_document
+from app.services.image_document_convert import is_raster_image_document
 from app.services import document_invoices
 
 
@@ -304,6 +306,29 @@ def _minimal_stage_attachment_payload(
     return payload
 
 
+def _reconcile_attachment_invoice_prefill(
+    payload: dict[str, Any],
+    *,
+    features: dict[str, Any],
+    attachment: MailStageAttachment,
+) -> None:
+    prefill = dict(payload.get("invoice_prefill") or {})
+    if not prefill:
+        return
+    text = (
+        features.get("invoice_text_german")
+        or features.get("translation_text_de")
+        or attachment.ocr_text
+        or ""
+    )
+    currency = str(prefill.get("currency") or "EUR").upper()
+    reconciled = reconcile_invoice_amount_fields(prefill, currency=currency, text=text)
+    payload["invoice_prefill"] = reconciled
+    fillable_fields = [k for k in INVOICE_PREFILL_FIELDS if _has_prefill_value(reconciled.get(k))]
+    payload["invoice_fillable_fields"] = fillable_fields
+    payload["invoice_fillable_count"] = len(fillable_fields)
+
+
 def _build_stage_attachment_list_payload(
     db: Session,
     *,
@@ -446,6 +471,7 @@ def _build_stage_attachment_list_payload(
         payload["required_missing"] = list(document_preview.get("required_missing") or [])
     if not payload["validation_flags"]:
         payload["validation_flags"] = list(document_preview.get("validation_flags") or [])
+    _reconcile_attachment_invoice_prefill(payload, features=features, attachment=r)
     _apply_office_attachment_payload(payload, features=features, attachment=r)
     return payload
 
@@ -971,9 +997,21 @@ def classification_bundle(
     ).scalar_one_or_none()
     if not item:
         raise HTTPException(status_code=404, detail="Stage item not found")
+    from app.services.matchers.email_bool import ensure_item_matching_context, recompute_item_matching
+
+    ensure_item_matching_context(db, item, persist=True)
+    attachments = list_stage_attachments(db, item_id=item_id)
+    if not attachments and str(item.matching_status or "") != "matched":
+        reasons = dict(item.matching_reasons or {})
+        if not reasons.get("manual_override"):
+            recompute_item_matching(db, item)
+    db.commit()
+    db.refresh(item)
     attachments = list_stage_attachments(db, item_id=item_id)
     bundle = build_classification_bundle(db, item=item, attachments=attachments)
-    return bundle.model_dump(mode="json")
+    payload = bundle.model_dump(mode="json")
+    payload["matching_reasons"] = dict(item.matching_reasons or {})
+    return payload
 
 
 @router.get("/items/{item_id}/attachments", response_model=list[EmailStageAttachmentRead], summary="List staged attachments")
@@ -1337,7 +1375,10 @@ def attachment_file(
         variant_norm in {"", "preview", "pdf"}
         and preview_path is not None
         and preview_path.exists()
-        and is_office_document(mime_type=row.mime_type, filename=row.attachment_name)
+        and (
+            is_office_document(mime_type=row.mime_type, filename=row.attachment_name)
+            or is_raster_image_document(mime_type=row.mime_type, filename=row.attachment_name)
+        )
     )
     use_source = variant_norm in {"source", "original", "doc"}
 

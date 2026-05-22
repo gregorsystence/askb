@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -12,6 +13,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.db import get_db
 from app.models.supplier import Supplier
+from app.models.supplier_contact import SupplierContact
 from app.models.user import User
 from app.schemas.supplier import SupplierCreate, SupplierRead, SupplierUpdate
 
@@ -106,6 +108,7 @@ def create_supplier(
         city=_trim_or_none(payload.city),
         country=_trim_or_none(payload.country),
         tax_id=_trim_or_none(payload.tax_id),
+        kundennummer=_trim_or_none(payload.kundennummer),
         status=_trim_or_none(payload.status) or "active",
         notes=_trim_or_none(payload.notes),
         email_domain=_normalize_email_domain(payload.email_domain),
@@ -170,6 +173,8 @@ def update_supplier(
         row.country = _trim_or_none(data["country"])
     if "tax_id" in data:
         row.tax_id = _trim_or_none(data["tax_id"])
+    if "kundennummer" in data:
+        row.kundennummer = _trim_or_none(data["kundennummer"])
     if "status" in data and data["status"] is not None:
         row.status = str(data["status"]).strip() or row.status
     if "notes" in data:
@@ -180,3 +185,26 @@ def update_supplier(
     db.commit()
     db.refresh(row)
     return SupplierRead.model_validate(row)
+
+
+@router.delete("/{supplier_id}", summary="Soft-delete supplier and its contacts")
+def delete_supplier(
+    supplier_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, str]:
+    row = db.get(Supplier, supplier_id)
+    if not row or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Supplier not found")
+    now = datetime.now(tz=UTC)
+    row.deleted_at = now
+    contacts = db.execute(
+        select(SupplierContact).where(
+            SupplierContact.supplier_id == supplier_id,
+            SupplierContact.deleted_at.is_(None),
+        )
+    ).scalars().all()
+    for contact in contacts:
+        contact.deleted_at = now
+    db.commit()
+    return {"ok": "true", "id": str(supplier_id), "contacts_deleted": str(len(contacts))}

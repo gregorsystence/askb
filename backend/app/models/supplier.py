@@ -30,6 +30,7 @@ class Supplier(Base, TimestampMixin, SoftDeleteMixin):
     city: Mapped[str | None] = mapped_column(String(128), nullable=True)
     country: Mapped[str | None] = mapped_column(String(128), nullable=True)
     tax_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    kundennummer: Mapped[str | None] = mapped_column(String(64), nullable=True)
     status: Mapped[str] = mapped_column(
         SAEnum(EntityStatus, name="entity_status", create_type=False),
         nullable=False,

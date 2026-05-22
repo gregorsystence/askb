@@ -1,6 +1,7 @@
 """Customer contacts CRUD routes."""
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -122,3 +123,17 @@ def update_customer_contact(
     db.commit()
     db.refresh(row)
     return CustomerContactRead.model_validate(row)
+
+
+@router.delete("/{contact_id}", summary="Soft-delete customer contact")
+def delete_customer_contact(
+    contact_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, str]:
+    row = db.get(CustomerContact, contact_id)
+    if not row or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Customer contact not found")
+    row.deleted_at = datetime.now(tz=UTC)
+    db.commit()
+    return {"ok": "true", "id": str(contact_id)}

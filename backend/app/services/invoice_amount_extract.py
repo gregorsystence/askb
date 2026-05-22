@@ -110,6 +110,11 @@ _VAT_TRIANGULATION_RATES = (Decimal("19"), Decimal("7"))
 _VAT_TRIANGULATION_RATES_PLN = (Decimal("23"), Decimal("8"), Decimal("5"), Decimal("19"), Decimal("7"))
 _VAT_AMOUNT_TOLERANCE = Decimal("0.03")
 
+_REVERSE_CHARGE_PATTERN = re.compile(
+    r"(§?\s*13\s*b|13b\s*ustg|reverse\s*charge|steuerschuldnerschaft|empfaenger\s+schuldet|recipient\s+liable|odwrotne\s+obci|umgekehrte\s+belastung|reverse-charge)",
+    re.I,
+)
+
 _PLN_AMOUNT = r"(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})"
 _PLN_MWST_SUMMARY_PATTERN = re.compile(
     rf"mwst\.?\s*(?P<rate>\d{{1,2}})\s*%?\s*{_PLN_AMOUNT}\s*{_PLN_AMOUNT}\s*{_PLN_AMOUNT}",
@@ -122,6 +127,36 @@ _PLN_TOTALS_ROW_PATTERN = re.compile(
 _PLN_GROSS_ONLY_PATTERN = re.compile(
     rf"gesamtsumme\s*:\s*{_PLN_AMOUNT}\s*pln",
     re.I,
+)
+
+_AMOUNT_TOKEN = r"(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})"
+_DE_POSITIONEN_NETTO_PATTERN = re.compile(
+    rf"positionen\s+netto\s*[:.]?\s*{_AMOUNT_TOKEN}\s*(?:€|eur)?",
+    re.I,
+)
+_DE_ENDSUMME_PATTERN = re.compile(
+    rf"(?:endsumme|gesamtbetrag|rechnungsbetrag|zu\s+zahlen)\s*[:.]?\s*{_AMOUNT_TOKEN}\s*(?:€|eur)?",
+    re.I,
+)
+_DE_UST_LINE_PATTERN = re.compile(
+    rf"positionen\s+ust\.?\s*(?P<rate>\d{{1,2}}(?:[.,]\d{{1,2}})?)\s*%\s*"
+    rf"(?:auf\s+{_AMOUNT_TOKEN}\s*(?:€|eur)?\s*)?(?P<vat>{_AMOUNT_TOKEN})\s*(?:€|eur)?",
+    re.I,
+)
+_DE_UST_ALT_PATTERN = re.compile(
+    rf"(?:mwst|ust|vat)\.?\s*(?P<rate>\d{{1,2}}(?:[.,]\d{{1,2}})?)\s*%\s*"
+    rf"(?:auf|von|from)\s+{_AMOUNT_TOKEN}\s*(?:€|eur)?\s*[:.]?\s*(?P<vat>{_AMOUNT_TOKEN})\s*(?:€|eur)?",
+    re.I,
+)
+_WEIGHT_CONTEXT_TOKENS = (
+    "nettogewicht",
+    "bruttogewicht",
+    "positions-nettogewicht",
+    "positions-bruttogewicht",
+    "gewicht",
+    " weight",
+    " kg",
+    "kilogramm",
 )
 
 _BUZZWORD_CACHE_TTL_SECONDS = 300
@@ -279,11 +314,148 @@ def _quantize_money(value: Decimal | None) -> str | None:
     return f"{value.quantize(Decimal('0.01'))}"
 
 
+def detect_reverse_charge(text: str | None) -> bool:
+    return bool(_REVERSE_CHARGE_PATTERN.search(str(text or "")))
+
+
+def amounts_vat_consistent(
+    gross: Decimal | None,
+    net: Decimal | None,
+    vat: Decimal | None,
+    *,
+    vat_percent: Decimal | None = None,
+    tolerance: Decimal = _VAT_AMOUNT_TOLERANCE,
+) -> bool:
+    if gross is None:
+        return False
+    if net is None and vat is None:
+        return True
+    if net is None or vat is None:
+        return False
+    if abs((net + vat) - gross) > tolerance:
+        return False
+    if vat_percent is not None and net > Decimal("0") and vat > Decimal("0"):
+        expected_vat = (net * vat_percent / Decimal("100")).quantize(Decimal("0.01"))
+        if abs(expected_vat - vat) > tolerance:
+            return False
+    return True
+
+
+def _apply_reverse_charge_amounts(out: dict[str, Any]) -> dict[str, Any]:
+    gross = parse_money_decimal(out.get("value_gross_euro"))
+    net = parse_money_decimal(out.get("value_net_euro"))
+    anchor = gross if gross is not None else net
+    if anchor is None:
+        out["tax_exchange"] = True
+        out["value_vat_euro"] = "0.00"
+        out["value_vat_percent"] = "0.00"
+        return out
+    anchor = anchor.quantize(Decimal("0.01"))
+    out["value_gross_euro"] = _quantize_money(anchor)
+    out["value_net_euro"] = _quantize_money(anchor)
+    out["value_vat_euro"] = "0.00"
+    out["value_vat_percent"] = "0.00"
+    out["tax_exchange"] = True
+    return out
+
+
+def reconcile_invoice_amount_fields(
+    fields: dict[str, Any] | None,
+    *,
+    currency: str | None = None,
+    text: str | None = None,
+    trust_labeled: bool = False,
+) -> dict[str, Any]:
+    """Linear amount-only pipeline: buzzword amounts -> reverse charge -> VAT validation."""
+    out = dict(fields or {})
+    cur = str(currency or out.get("currency") or "EUR").strip().upper() or "EUR"
+    blob = str(text or "").strip()
+    reverse_charge = bool(out.get("tax_exchange")) or detect_reverse_charge(blob)
+
+    if reverse_charge:
+        out = _apply_reverse_charge_amounts(out)
+        out["currency"] = cur
+        return out
+
+    out = normalize_invoice_amounts(
+        out,
+        currency=cur,
+        text=blob or None,
+        trust_labeled=trust_labeled,
+    )
+    gross = parse_money_decimal(out.get("value_gross_euro"))
+    net = parse_money_decimal(out.get("value_net_euro"))
+    vat = parse_money_decimal(out.get("value_vat_euro"))
+    vat_pct = parse_money_decimal(out.get("value_vat_percent"))
+    rates = _VAT_TRIANGULATION_RATES_PLN if cur == "PLN" else _VAT_TRIANGULATION_RATES
+
+    if amounts_vat_consistent(gross, net, vat, vat_percent=vat_pct):
+        out["currency"] = cur
+        return out
+
+    flags = list(out.get("validation_flags") or [])
+    if blob:
+        triangulated = _triangulate_vat_amounts(_collect_positive_document_amounts(blob), rates=rates)
+        tg = triangulated.get("gross")
+        tn = triangulated.get("net")
+        tv = triangulated.get("vat")
+        tp = triangulated.get("vat_percent")
+        if tg is not None and tn is not None and tv is not None and amounts_vat_consistent(tg, tn, tv, vat_percent=tp):
+            out["value_gross_euro"] = _quantize_money(tg)
+            out["value_net_euro"] = _quantize_money(tn)
+            out["value_vat_euro"] = _quantize_money(tv)
+            if tp is not None:
+                out["value_vat_percent"] = _quantize_money(tp)
+            out["tax_exchange"] = False
+            flags.append("amounts_reconciled_triangulation")
+            out["validation_flags"] = sorted(set(flags))
+            out["currency"] = cur
+            return out
+
+    if gross is not None and net is not None and vat is None:
+        diff = (gross - net).quantize(Decimal("0.01"))
+        if diff >= Decimal("0"):
+            out["value_vat_euro"] = _quantize_money(diff)
+            vat = diff
+
+    if gross is not None and net is not None and vat is not None and not amounts_vat_consistent(gross, net, vat, vat_percent=vat_pct):
+        for rate in rates:
+            if net <= Decimal("0"):
+                continue
+            expected_vat = (net * rate / Decimal("100")).quantize(Decimal("0.01"))
+            expected_gross = (net + expected_vat).quantize(Decimal("0.01"))
+            if abs(expected_gross - gross) <= _VAT_AMOUNT_TOLERANCE and _amount_near_value(
+                _collect_positive_document_amounts(blob) if blob else set(),
+                expected_vat,
+            ):
+                out["value_vat_euro"] = _quantize_money(expected_vat)
+                out["value_vat_percent"] = _quantize_money(rate)
+                flags.append("amounts_reconciled_vat_rate")
+                break
+
+    gross = parse_money_decimal(out.get("value_gross_euro"))
+    net = parse_money_decimal(out.get("value_net_euro"))
+    vat = parse_money_decimal(out.get("value_vat_euro"))
+    vat_pct = parse_money_decimal(out.get("value_vat_percent"))
+    if gross is not None and net is not None and vat is not None and not amounts_vat_consistent(gross, net, vat, vat_percent=vat_pct):
+        if vat == Decimal("0") or (vat_pct is not None and vat_pct == Decimal("0")):
+            out = _apply_reverse_charge_amounts(out)
+            flags.append("amounts_reconciled_reverse_charge_zero_vat")
+        else:
+            flags.append("invoice_amounts_printed_mismatch")
+
+    if flags:
+        out["validation_flags"] = sorted(set(flags))
+    out["currency"] = cur
+    return out
+
+
 def normalize_invoice_amounts(
     fields: dict[str, Any] | None,
     *,
     currency: str | None = None,
     text: str | None = None,
+    trust_labeled: bool = False,
 ) -> dict[str, Any]:
     """Normalize net/vat/gross breakdown and fix common OCR errors."""
     out = dict(fields or {})
@@ -297,6 +469,30 @@ def normalize_invoice_amounts(
     vat = dec("value_vat_euro")
     vat_pct = dec("value_vat_percent")
     tax_exchange = bool(out.get("tax_exchange"))
+
+    if detect_reverse_charge(text):
+        tax_exchange = True
+        out["tax_exchange"] = True
+
+    if tax_exchange:
+        out = _apply_reverse_charge_amounts({**out, "tax_exchange": True})
+        out["currency"] = cur
+        return out
+
+    if trust_labeled and gross is not None and net is not None and vat is not None:
+        expected_gross = (net + vat).quantize(Decimal("0.01"))
+        if abs(expected_gross - gross) > Decimal("0.05"):
+            out["validation_flags"] = list(
+                set((out.get("validation_flags") or []) + ["invoice_amounts_printed_mismatch"])
+            )
+        out["value_gross_euro"] = _quantize_money(gross)
+        out["value_net_euro"] = _quantize_money(net)
+        out["value_vat_euro"] = _quantize_money(vat)
+        if vat_pct is not None:
+            out["value_vat_percent"] = _quantize_money(vat_pct)
+        out["tax_exchange"] = tax_exchange or vat == Decimal("0")
+        out["currency"] = cur
+        return out
 
     if gross is not None and vat is not None and gross == vat and gross > Decimal("0"):
         vat = Decimal("0")
@@ -324,6 +520,13 @@ def normalize_invoice_amounts(
         net = gross.quantize(Decimal("0.01"))
         vat = Decimal("0.00")
         tax_exchange = True
+
+    if tax_exchange and gross is not None:
+        net = gross.quantize(Decimal("0.01"))
+        vat = Decimal("0.00")
+    elif tax_exchange and net is not None and gross is None:
+        gross = net.quantize(Decimal("0.01"))
+        vat = Decimal("0.00")
 
     if vat is None and gross is not None and net is not None:
         diff = gross - net
@@ -377,6 +580,50 @@ def _label_context_is_negative_offset(blob: str, start: int) -> bool:
     if re.search(r"-\s*$", ctx):
         return True
     return any(token in ctx for token in KEYWORD_NEGATIVE_OFFSET)
+
+
+def _context_is_weight_not_amount(blob: str, start: int, end: int) -> bool:
+    window = blob[max(0, start - 40) : min(len(blob), end + 16)].lower()
+    if any(token in window for token in _WEIGHT_CONTEXT_TOKENS):
+        return True
+    after = blob[end : min(len(blob), end + 8)].lower()
+    return bool(re.match(r"\s*kg\b", after))
+
+
+def _context_amount_is_vat_rate(blob: str, start: int, end: int) -> bool:
+    after = blob[end : min(len(blob), end + 6)].lower()
+    if re.match(r"\s*%\b", after):
+        return True
+    before = blob[max(0, start - 24) : start].lower()
+    return bool(re.search(r"(?:ust|mwst|vat)\.?\s*$", before))
+
+
+def _extract_german_invoice_footer_amounts(blob: str) -> dict[str, Decimal | None]:
+    """High-priority labeled footer lines common on German supplier invoices."""
+    out: dict[str, Decimal | None] = {
+        "net": None,
+        "vat": None,
+        "gross": None,
+        "vat_percent": None,
+        "labeled": False,
+    }
+    net_match = _DE_POSITIONEN_NETTO_PATTERN.search(blob)
+    if net_match:
+        out["net"] = parse_money_decimal(net_match.group(1))
+        out["labeled"] = True
+    gross_match = _DE_ENDSUMME_PATTERN.search(blob)
+    if gross_match:
+        out["gross"] = parse_money_decimal(gross_match.group(1))
+        out["labeled"] = True
+    for pattern in (_DE_UST_LINE_PATTERN, _DE_UST_ALT_PATTERN):
+        ust_match = pattern.search(blob)
+        if not ust_match:
+            continue
+        out["vat_percent"] = parse_money_decimal(ust_match.group("rate"))
+        out["vat"] = parse_money_decimal(ust_match.group("vat"))
+        out["labeled"] = True
+        break
+    return out
 
 
 def _parse_labeled_amount(pattern: re.Pattern[str], window: str) -> Decimal | None:
@@ -501,6 +748,10 @@ def _currency_hint_around_amount(blob: str, start: int, end: int) -> str | None:
 
 def is_amount_match_excluded(blob: str, match: re.Match[str], *, dec: Decimal) -> bool:
     start, end = match.start(), match.end()
+    if _context_is_weight_not_amount(blob, start, end):
+        return True
+    if _context_amount_is_vat_rate(blob, start, end):
+        return True
     after = blob[end : min(len(blob), end + 8)]
     if re.match(r"\.\d{2,4}\b", after):
         return True
@@ -638,12 +889,14 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
         rows.append((dec, hint, start))
 
     summary = _extract_summary_block_amounts(blob)
+    german_footer = _extract_german_invoice_footer_amounts(blob)
     pln_summary = _extract_pln_amount_summary(blob) if preferred == "pln" or text_has_pln_without_eur(blob) else {}
-    gross: Decimal | None = summary.get("gross") or pln_summary.get("gross")
-    net: Decimal | None = summary.get("net") or pln_summary.get("net")
-    vat: Decimal | None = summary.get("vat") or pln_summary.get("vat")
-    vat_percent: Decimal | None = pln_summary.get("vat_percent")
-    has_reverse_charge = bool(re.search(r"reverse\s*charge|steuerschuldnerschaft|odwrotne\s+obci", blob, flags=re.I))
+    gross: Decimal | None = german_footer.get("gross") or summary.get("gross") or pln_summary.get("gross")
+    net: Decimal | None = german_footer.get("net") or summary.get("net") or pln_summary.get("net")
+    vat: Decimal | None = german_footer.get("vat") or summary.get("vat") or pln_summary.get("vat")
+    vat_percent: Decimal | None = german_footer.get("vat_percent") or pln_summary.get("vat_percent")
+    labeled_footer = bool(german_footer.get("labeled"))
+    has_reverse_charge = detect_reverse_charge(blob)
 
     if net is None:
         net = _extract_amount_from_buzzword_regexes(blob, net_regexes)
@@ -659,17 +912,22 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
             continue
         if _label_context_is_negative_offset(blob, start):
             continue
+        if _context_is_weight_not_amount(blob, start, start + len(str(val))):
+            continue
         label_ctx = blob[max(0, start - 45) : start].lower()
         if gross is None and any(k in label_ctx for k in gross_keywords):
-            if re.search(r":\s*$", label_ctx) or "summe" in label_ctx or "zu zahlen" in label_ctx:
+            if re.search(r":\s*$", label_ctx) or "summe" in label_ctx or "zu zahlen" in label_ctx or "endsumme" in label_ctx:
                 gross = val
         if net is None and any(k in label_ctx for k in net_keywords):
-            if re.search(r":\s*$", label_ctx) or any(k in label_ctx for k in ("gebühren", "gebuehren", "charges", "fees")):
+            if _context_is_weight_not_amount(blob, start, start + 8):
+                continue
+            if re.search(r":\s*$", label_ctx) or any(k in label_ctx for k in ("gebühren", "gebuehren", "charges", "fees", "positionen netto")):
                 net = val
         if vat is None and any(k in label_ctx for k in vat_keywords) and not re.search(
             r"reverse\s*charge|steuerschuldnerschaft", label_ctx, flags=re.I
         ):
-            vat = val
+            if not _context_amount_is_vat_rate(blob, start, start + 8):
+                vat = val
         if vat_percent is None and any(k in label_ctx for k in vat_keywords):
             pct_match = re.search(r"(\d{1,2}(?:[.,]\d{1,2})?)\s*%", label_ctx)
             if pct_match:
@@ -677,15 +935,16 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
 
     positive_amounts = _collect_positive_document_amounts(blob)
     triangulation_rates = _VAT_TRIANGULATION_RATES_PLN if preferred == "pln" else _VAT_TRIANGULATION_RATES
-    triangulated = _triangulate_vat_amounts(positive_amounts, rates=triangulation_rates)
-    if gross is None and triangulated.get("gross") is not None:
-        gross = triangulated["gross"]
-    if net is None and triangulated.get("net") is not None:
-        net = triangulated["net"]
-    if vat is None and triangulated.get("vat") is not None:
-        vat = triangulated["vat"]
-    if vat_percent is None and triangulated.get("vat_percent") is not None:
-        vat_percent = triangulated["vat_percent"]
+    if not labeled_footer:
+        triangulated = _triangulate_vat_amounts(positive_amounts, rates=triangulation_rates)
+        if gross is None and triangulated.get("gross") is not None:
+            gross = triangulated["gross"]
+        if net is None and triangulated.get("net") is not None:
+            net = triangulated["net"]
+        if vat is None and triangulated.get("vat") is not None:
+            vat = triangulated["vat"]
+        if vat_percent is None and triangulated.get("vat_percent") is not None:
+            vat_percent = triangulated["vat_percent"]
 
     if gross is None:
         if preferred == "pln":
@@ -719,8 +978,8 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
         if implied in allowed_rates:
             vat_percent = implied
 
-    tax_exchange = (vat is None) or (vat == Decimal("0"))
-    normalized = normalize_invoice_amounts(
+    tax_exchange = (vat is None) or (vat == Decimal("0")) or has_reverse_charge
+    normalized = reconcile_invoice_amount_fields(
         {
             "value_gross_euro": _quantize_money(gross),
             "value_net_euro": _quantize_money(net),
@@ -731,6 +990,7 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
         },
         currency=preferred.upper() if preferred else None,
         text=blob,
+        trust_labeled=labeled_footer and gross is not None and net is not None and vat is not None,
     )
     return {
         "gross": normalized.get("value_gross_euro"),

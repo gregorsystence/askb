@@ -246,12 +246,14 @@ export const customersApi = {
   get: (id) => api.get(`/customers/${id}`).then((r) => r.data),
   create: (payload) => api.post('/customers', payload).then((r) => r.data),
   update: (id, payload) => api.put(`/customers/${id}`, payload).then((r) => r.data),
+  delete: (id) => api.delete(`/customers/${id}`).then((r) => r.data),
 }
 
 export const customerContactsApi = {
   list: (params = {}) => api.get('/customer-contacts', { params }).then((r) => r.data),
   create: (payload) => api.post('/customer-contacts', payload).then((r) => r.data),
   update: (id, payload) => api.put(`/customer-contacts/${id}`, payload).then((r) => r.data),
+  delete: (id) => api.delete(`/customer-contacts/${id}`).then((r) => r.data),
 }
 
 export const mandantsApi = {
@@ -259,12 +261,14 @@ export const mandantsApi = {
   get: (id) => api.get(`/mandants/${id}`).then((r) => r.data),
   create: (payload) => api.post('/mandants', payload).then((r) => r.data),
   update: (id, payload) => api.put(`/mandants/${id}`, payload).then((r) => r.data),
+  delete: (id) => api.delete(`/mandants/${id}`).then((r) => r.data),
 }
 
 export const mandantContactsApi = {
   list: (params = {}) => api.get('/mandant-contacts', { params }).then((r) => r.data),
   create: (payload) => api.post('/mandant-contacts', payload).then((r) => r.data),
   update: (id, payload) => api.put(`/mandant-contacts/${id}`, payload).then((r) => r.data),
+  delete: (id) => api.delete(`/mandant-contacts/${id}`).then((r) => r.data),
 }
 
 export const mandantBanksApi = {
@@ -277,12 +281,14 @@ export const suppliersApi = {
   list: (params = {}) => api.get('/suppliers', { params }).then((r) => r.data),
   create: (payload) => api.post('/suppliers', payload).then((r) => r.data),
   update: (id, payload) => api.put(`/suppliers/${id}`, payload).then((r) => r.data),
+  delete: (id) => api.delete(`/suppliers/${id}`).then((r) => r.data),
 }
 
 export const supplierContactsApi = {
   list: (params = {}) => api.get('/supplier-contacts', { params }).then((r) => r.data),
   create: (payload) => api.post('/supplier-contacts', payload).then((r) => r.data),
   update: (id, payload) => api.put(`/supplier-contacts/${id}`, payload).then((r) => r.data),
+  delete: (id) => api.delete(`/supplier-contacts/${id}`).then((r) => r.data),
 }
 
 export const emailStageApi = {

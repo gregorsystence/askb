@@ -1,4 +1,5 @@
 import { TruncatedMessageId } from './TruncatedMessageId'
+import { InvoicePreviewBlock } from './InvoicePreviewBlock'
 
 const MATCHING_HIERARCHY_STEPS = [
   { key: 'mail', label: 'Mail' },
@@ -13,7 +14,7 @@ function truncateJson(value, max = 240) {
   return `${text.slice(0, max)}…`
 }
 
-export function StageItemDetailPanel({ row, hierarchyStep, research }) {
+export function StageItemDetailPanel({ row, hierarchyStep, research, classificationBundle }) {
   const emailFirst = row?.matching_reasons?.email_first_cache || {}
   const sender = emailFirst?.sender || {}
   const docTerms = emailFirst?.doc_type_terms || {}
@@ -30,6 +31,7 @@ export function StageItemDetailPanel({ row, hierarchyStep, research }) {
   const identityCandidates = Array.isArray(row?.matching_reasons?.identity_candidates)
     ? row.matching_reasons.identity_candidates
     : []
+  const sentWithoutRecipients = mailDirection === 'sent' && recipientAddresses.length === 0
 
   return (
     <div className="space-y-3">
@@ -85,6 +87,11 @@ export function StageItemDetailPanel({ row, hierarchyStep, research }) {
             <p className="text-text-primary">
               Empfänger (To/Cc): {recipientAddresses.join(', ') || '—'}
             </p>
+            {sentWithoutRecipients && (
+              <p className="mt-1 text-warning">
+                Graph-Empfänger fehlt — Rescan empfohlen, damit Postausgang-Matching die To/Cc-Adressen erhält.
+              </p>
+            )}
             {!!counterpartyEmails.length && (
               <p className="text-text-muted">
                 Counterparty-Match:{' '}
@@ -120,6 +127,43 @@ export function StageItemDetailPanel({ row, hierarchyStep, research }) {
               Doc-Type Terms: {docTerms.code || '—'} ({(docTerms.hits || []).join(', ') || 'no-hits'})
             </p>
           </div>
+
+          {research && (
+            <>
+              <div className="rounded border border-accent-soft/40 bg-bg-base/20 p-2">
+                <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Querresearch beste Treffer</p>
+                <p className="mt-1 text-text-primary">Subunternehmer: {(research.best?.subunternehmer || []).map((h) => h.label).join(' | ') || '—'}</p>
+                <p className="text-text-primary">Kunden: {(research.best?.kunde || []).map((h) => h.label).join(' | ') || '—'}</p>
+                <p className="text-text-primary">Kontakte: {(research.best?.kundenkontakt || []).map((h) => h.label).join(' | ') || '—'}</p>
+                <p className="text-text-primary">Mandant: {(research.best?.mandant || []).map((h) => h.label).join(' | ') || '—'}</p>
+                <p className="text-text-primary">Mandantenkontakt: {(research.best?.mandantkontakt || []).map((h) => h.label).join(' | ') || '—'}</p>
+                <p className="text-text-primary">Lieferanten: {(research.best?.lieferant || []).map((h) => h.label).join(' | ') || '—'}</p>
+              </div>
+              <div className="rounded border border-accent-soft/40 bg-bg-base/20 p-2">
+                <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Datei-Hash Bestand</p>
+                {(research.best?.documents_by_hash || []).map((docHit) => (
+                  <p key={docHit.attachment_id} className="text-text-primary">
+                    {docHit.attachment_name}: {docHit.existing_document_id} ({docHit.reason})
+                  </p>
+                ))}
+                {!research.best?.documents_by_hash?.length && (
+                  <p className="text-text-muted">Keine vorhandenen Dokumente per Hash gefunden.</p>
+                )}
+                {!!research.alternatives?.documents_by_hash?.length && (
+                  <div className="mt-1">
+                    <p className="text-[10px] text-text-muted">
+                      Ohne Treffer ({research.alternatives.documents_by_hash.length})
+                    </p>
+                    {research.alternatives.documents_by_hash.slice(0, 5).map((docHit) => (
+                      <p key={`alt-${docHit.attachment_id}`} className="text-text-muted">
+                        {docHit.attachment_name}: {docHit.reason}
+                      </p>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </div>
 
         <div className="rounded border border-border-glow/40 bg-bg-base/30 p-2">
@@ -151,6 +195,10 @@ export function StageItemDetailPanel({ row, hierarchyStep, research }) {
               Committed at: <span className="text-text-primary">{row.committed_at || '—'}</span>
             </p>
           </div>
+          <InvoicePreviewBlock
+            bundle={classificationBundle}
+            classificationType={row.classification_type}
+          />
         </div>
       </div>
 
@@ -163,42 +211,6 @@ export function StageItemDetailPanel({ row, hierarchyStep, research }) {
                 {step.stage}: {step.status} ({step.detail})
               </p>
             ))}
-          </div>
-        </div>
-      )}
-
-      {research && (
-        <div className="grid gap-2 rounded border border-accent-soft/40 bg-bg-base/20 p-2 md:grid-cols-2">
-          <div>
-            <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Querresearch beste Treffer</p>
-            <p className="mt-1 text-text-primary">Subunternehmer: {(research.best?.subunternehmer || []).map((h) => h.label).join(' | ') || '—'}</p>
-            <p className="text-text-primary">Kunden: {(research.best?.kunde || []).map((h) => h.label).join(' | ') || '—'}</p>
-            <p className="text-text-primary">Kontakte: {(research.best?.kundenkontakt || []).map((h) => h.label).join(' | ') || '—'}</p>
-            <p className="text-text-primary">Lieferanten: {(research.best?.lieferant || []).map((h) => h.label).join(' | ') || '—'}</p>
-            <p className="text-text-primary">Lieferantenkontakte: {(research.best?.lieferantenkontakt || []).map((h) => h.label).join(' | ') || '—'}</p>
-          </div>
-          <div>
-            <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Datei-Hash Bestand</p>
-            {(research.best?.documents_by_hash || []).map((docHit) => (
-              <p key={docHit.attachment_id} className="text-text-primary">
-                {docHit.attachment_name}: {docHit.existing_document_id} ({docHit.reason})
-              </p>
-            ))}
-            {!research.best?.documents_by_hash?.length && (
-              <p className="text-text-muted">Keine vorhandenen Dokumente per Hash gefunden.</p>
-            )}
-            {!!research.alternatives?.documents_by_hash?.length && (
-              <div className="mt-1">
-                <p className="text-[10px] text-text-muted">
-                  Ohne Treffer ({research.alternatives.documents_by_hash.length})
-                </p>
-                {research.alternatives.documents_by_hash.slice(0, 5).map((docHit) => (
-                  <p key={`alt-${docHit.attachment_id}`} className="text-text-muted">
-                    {docHit.attachment_name}: {docHit.reason}
-                  </p>
-                ))}
-              </div>
-            )}
           </div>
         </div>
       )}

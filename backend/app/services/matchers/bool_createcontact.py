@@ -16,14 +16,20 @@ def _proper_case(value: str) -> str:
     return value[:1].upper() + value[1:].lower() if value else value
 
 
+def _clean_name_token(value: str | None) -> str | None:
+    text = str(value or "").strip().strip(",.;")
+    return text or None
+
+
 def parse_name_from_email(email: str | None) -> tuple[str | None, str | None]:
+    """Return (first_name, last_name) parsed from email local part."""
     raw = str(email or "").strip().lower()
     if "@" not in raw:
         return None, None
     local = raw.split("@", 1)[0]
     match = _EMAIL_LOCAL_PATTERN.match(local)
     if not match:
-        return None, local[:255] if local else None
+        return None, _clean_name_token(local)
     first_raw, second_raw, third_raw = match.groups()
     if third_raw:
         return _proper_case(first_raw), _proper_case(f"{second_raw} {third_raw}")
@@ -31,13 +37,37 @@ def parse_name_from_email(email: str | None) -> tuple[str | None, str | None]:
 
 
 def split_display_name(value: str | None) -> tuple[str | None, str | None]:
+    """Return (first_name, last_name) from display/signature text."""
     text = (value or "").strip()
     if not text:
         return None, None
-    parts = [p for p in re.split(r"\s+", text) if p]
+    if "," in text:
+        left, right = [part.strip(" ,.;") for part in text.split(",", 1)]
+        if left and right:
+            return _proper_case(right), _proper_case(left)
+        if left:
+            text = left
+    parts = [_clean_name_token(p) for p in re.split(r"\s+", text) if _clean_name_token(p)]
+    if not parts:
+        return None, None
     if len(parts) == 1:
-        return None, parts[0]
-    return " ".join(parts[:-1]), parts[-1]
+        return None, _proper_case(parts[0])
+    return _proper_case(" ".join(parts[:-1])), _proper_case(parts[-1])
+
+
+def resolve_contact_name_fields(
+    *,
+    sender_email: str | None = None,
+    sender_name: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Return (first_name, last_name) using display-name and email-local heuristics."""
+    first_name, last_name = split_display_name(sender_name)
+    email_first, email_last = parse_name_from_email(sender_email)
+    if not last_name:
+        last_name = email_last
+    if not first_name:
+        first_name = email_first
+    return _clean_name_token(first_name), _clean_name_token(last_name)
 
 
 def evaluate_contact_prefill(
@@ -47,11 +77,10 @@ def evaluate_contact_prefill(
     sender_name: str | None = None,
 ) -> Decision:
     decision = Decision(doc_type_code=f"contact_{contact_kind}")
-    first_name, last_name = split_display_name(sender_name)
-    if not last_name:
-        email_first, email_last = parse_name_from_email(sender_email)
-        first_name = first_name or email_first
-        last_name = email_last
+    first_name, last_name = resolve_contact_name_fields(
+        sender_email=sender_email,
+        sender_name=sender_name,
+    )
 
     decision.add_node(
         name="last_name_present",
@@ -73,4 +102,4 @@ def evaluate_contact_prefill(
     return decision
 
 
-__all__ = ["evaluate_contact_prefill", "parse_name_from_email", "split_display_name"]
+__all__ = ["evaluate_contact_prefill", "parse_name_from_email", "resolve_contact_name_fields", "split_display_name"]
