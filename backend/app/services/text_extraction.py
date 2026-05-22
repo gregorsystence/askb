@@ -198,6 +198,14 @@ def detect_document_type_with_llm(
     is_invoice = bool(ai.get("is_invoice"))
     if doc_code and "invoice" in doc_code:
         is_invoice = True
+    if is_invoice:
+        alternatives = [
+            alt
+            for alt in alternatives
+            if alt not in {"contract", "contract_attachment", "purchase_order", "bank_statement"}
+        ]
+        if doc_code in {"contract", "contract_attachment", "bank_statement"}:
+            doc_code = "subcontractor_invoice"
     return {
         "document_type_code": doc_code,
         "language_detected": lang_iso,

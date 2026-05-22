@@ -594,14 +594,18 @@ def resolve_invoice_currency(
             "confidence": 0.95,
         }
     kind = str(entity_kind or "").strip().lower()
-    if kind in {"lieferant", "lieferantenkontakt"}:
-        if _is_poland_country(sender_country) and _is_poland_country(mandant_country):
-            return {
-                "currency": "PLN",
-                "reason": "pl_supplier_pl_mandant",
-                "confidence": 0.92,
-            }
-    if _text_has_pln_total_without_eur(text):
+    sender_pl = _is_poland_country(sender_country)
+    mandant_pl = _is_poland_country(mandant_country)
+    text_pln_domestic = _text_has_pln_total_without_eur(text)
+
+    # PL corridor: only prefer PLN when the document actually totals in PLN.
+    if sender_pl and mandant_pl and text_pln_domestic:
+        return {
+            "currency": "PLN",
+            "reason": "pl_corridor_text_pln_total",
+            "confidence": 0.88,
+        }
+    if text_pln_domestic and not _text_has_both_eur_and_pln(text):
         return {
             "currency": "PLN",
             "reason": "text_pln_domestic",

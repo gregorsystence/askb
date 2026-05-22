@@ -91,6 +91,14 @@ _POSITIVE_SIGNALS: dict[str, tuple[str, ...]] = {
         "handelsregister",
         "gewerbeanmeldung",
     ),
+    "contract": (
+        "vertrag",
+        "rahmenvertrag",
+        "vertragsnummer",
+        "contract agreement",
+        "umowa",
+        "umowy",
+    ),
 }
 
 # If candidate is A1 but document strongly signals another Schein domain, override.
@@ -147,6 +155,22 @@ _A1_COUNTER_OVERRIDE: tuple[tuple[tuple[str, ...], str], ...] = (
     ),
 )
 
+_INVOICE_DOC_TYPES = frozenset({
+    "invoice",
+    "supplier_invoice",
+    "subcontractor_invoice",
+    "incoming_invoice",
+    "eingangsrechnung",
+})
+
+_NON_INVOICE_FINANCIAL_TYPES = frozenset({
+    "bank_statement",
+    "purchase_order",
+    "contract",
+    "contract_attachment",
+    "order_attachment",
+})
+
 _INFERENCE_ORDER: tuple[str, ...] = (
     "tax_certificate",
     "welder_pass",
@@ -180,11 +204,43 @@ def _has_positive_signal(code: str, blob: str) -> bool:
     return any(_signal_in_blob(signal, blob) for signal in signals)
 
 
+_INVOICE_INFERENCE_BLOCKERS = (
+    "rechnung",
+    "invoice",
+    "faktura",
+    "rechnungsnummer",
+    "rechnung nr",
+    "invoice number",
+    "numer faktury",
+    "nabywca",
+    "sprzedawca",
+)
+
+
+def _looks_like_invoice_document(blob: str) -> bool:
+    low = str(blob or "").lower()
+    if not low.strip():
+        return False
+    has_invoice_word = any(token in low for token in ("rechnung", "invoice", "faktura"))
+    has_invoice_number = bool(
+        re.search(
+            r"(?:rechnungs(?:nummer|nr\.?|[-\s]?nr)|invoice(?:\s+number|\s+no\.?)?|faktura(?:\s+nr\.?)?|numer\s+faktury)\s*[:#\-]?\s*[A-Z0-9][A-Z0-9/.\-]{2,}",
+            low,
+            flags=re.I,
+        )
+    )
+    has_amount_cluster = len(re.findall(r"\b(?:netto|brutto|mwst|ust|vat|summe|razem)\b", low, flags=re.I)) >= 2
+    return has_invoice_word and (has_invoice_number or has_amount_cluster)
+
+
 def infer_classification_from_text(text: str | None) -> str | None:
     blob = str(text or "").lower()
     if not blob.strip():
         return None
+    invoice_like = _looks_like_invoice_document(blob)
     for code in _INFERENCE_ORDER:
+        if code == "tax_certificate" and invoice_like:
+            continue
         if _has_positive_signal(code, blob):
             return code
     return None
@@ -204,6 +260,29 @@ def validate_classification_candidate(
     blob = str(text or "").lower()
     reasons: list[str] = []
     terms = [str(t).strip().lower() for t in (matched_terms or []) if str(t).strip()]
+    invoice_like = _looks_like_invoice_document(blob)
+
+    if code in {"contract", "contract_attachment"} and invoice_like:
+        inferred = infer_classification_from_text(blob)
+        if inferred and "invoice" in inferred:
+            reasons.append(f"counter_validation:{code}_invoice_document->{inferred}")
+            return inferred, reasons
+        reasons.append(f"counter_validation:{code}_invoice_document->subcontractor_invoice")
+        return "subcontractor_invoice", reasons
+
+    if code in _NON_INVOICE_FINANCIAL_TYPES and invoice_like:
+        if code == "bank_statement":
+            reasons.append(f"counter_validation:{code}_invoice_document->subcontractor_invoice")
+            return "subcontractor_invoice", reasons
+        if code == "purchase_order":
+            reasons.append(f"counter_validation:{code}_invoice_document->subcontractor_invoice")
+            return "subcontractor_invoice", reasons
+        inferred = infer_classification_from_text(blob)
+        if inferred:
+            reasons.append(f"counter_validation:{code}_invoice_document->{inferred}")
+            return inferred, reasons
+        reasons.append(f"counter_validation:{code}_invoice_document->subcontractor_invoice")
+        return "subcontractor_invoice", reasons
 
     if terms and all(t in _STANDALONE_WEAK_TERMS for t in terms):
         reasons.append("standalone_weak_term_rejected")
@@ -237,7 +316,54 @@ def validate_classification_candidate(
     return code, reasons
 
 
+def pick_validated_doc_type(
+    *,
+    text: str | None,
+    ordered_candidates: list[tuple[str | None, str, float | None]] | None = None,
+) -> tuple[str | None, list[str], dict[str, str | list[str]]]:
+    """Linear priority: validate each candidate; invoice-like docs prefer invoice types."""
+    blob = str(text or "")
+    reasons: list[str] = []
+    validated: list[tuple[str, str, list[str]]] = []
+    seen: set[str] = set()
+    for raw_code, source, _confidence in ordered_candidates or []:
+        code = normalize_doc_type_code(raw_code or "")
+        if not code or code in seen:
+            continue
+        seen.add(code)
+        validated_code, validation_reasons = validate_classification_candidate(code, text=blob)
+        if not validated_code:
+            reasons.extend(validation_reasons)
+            continue
+        validated.append((validated_code, source, validation_reasons))
+        reasons.extend(validation_reasons)
+
+    if not validated:
+        return None, reasons, {"validated": [], "winner_source": ""}
+
+    invoice_like = _looks_like_invoice_document(blob.lower())
+    if invoice_like:
+        for code, source, validation_reasons in validated:
+            if code in _INVOICE_DOC_TYPES:
+                reasons.append(f"linear_priority:invoice_like->{code}:{source}")
+                return code, reasons, {
+                    "validated": [entry[0] for entry in validated],
+                    "winner_source": source,
+                }
+        inferred = "subcontractor_invoice"
+        reasons.append(f"linear_priority:invoice_like_inferred->{inferred}")
+        return inferred, reasons, {"validated": [entry[0] for entry in validated], "winner_source": "invoice_inference"}
+
+    winner_code, winner_source, _ = validated[0]
+    reasons.append(f"linear_priority:first_valid->{winner_code}:{winner_source}")
+    return winner_code, reasons, {
+        "validated": [entry[0] for entry in validated],
+        "winner_source": winner_source,
+    }
+
+
 __all__ = [
     "infer_classification_from_text",
+    "pick_validated_doc_type",
     "validate_classification_candidate",
 ]

@@ -31,6 +31,11 @@ BANK_SAMPLES = [
 NEGATIVE = [
     ("Invoice with footer IBAN DE89370400440532013000\nRechnungsnummer INV-1\nNetto 100 Brutto 119", "supplier_invoice"),
     ("Bestellung PO-1 Rechnung Netto Brutto USt", None),
+    (
+        "Faktura FS 6/2026\nSprzedawca PAW-PLAST\nNabywca ASKB\nVATIN: DE353882328\n"
+        "Razem do zapłaty 3 990,00 EUR\nWartość netto 17 067,62 PLN",
+        "subcontractor_invoice",
+    ),
 ]
 
 
@@ -50,6 +55,9 @@ def main() -> int:
         code, _ = arbitrate_doc_type_signals(document_text=sample, heuristic_code="supplier_invoice")
         if expected and code == "bank_statement":
             print(f"FAIL negative sample {idx}: wrongly bank_statement")
+            failed += 1
+        if expected and code != expected:
+            print(f"FAIL negative sample {idx}: expected {expected}, got {code}")
             failed += 1
     if failed:
         print(f"{failed} failures")

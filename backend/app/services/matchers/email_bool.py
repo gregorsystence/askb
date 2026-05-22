@@ -22,6 +22,7 @@ from app.models.supplier import Supplier
 from app.models.supplier_contact import SupplierContact
 from app.services.matchers.classification_validate import (
     infer_classification_from_text,
+    pick_validated_doc_type,
     validate_classification_candidate,
 )
 from app.services.matchers.doc_type_buzzwords import match_doc_type_from_buzzwords
@@ -299,6 +300,7 @@ def arbitrate_attachment_classification(
     heuristic_code: str | None,
     llm_code: str | None,
     llm_confidence: float = 0.0,
+    llm_alternatives: list[str] | None = None,
 ) -> tuple[str, str, list[str]]:
     from app.services.matchers.classification_arbitrator import arbitrate_doc_type_signals
 
@@ -314,10 +316,34 @@ def arbitrate_attachment_classification(
         heuristic_code=heuristic,
     )
     flags.extend(signal_reasons)
-    base = signal_code if signal_code else heuristic
     if signal_code:
         flags.append(f"signal_arbitration:{signal_code}")
 
+    ordered_candidates: list[tuple[str | None, str, float | None]] = []
+    if signal_code:
+        ordered_candidates.append((signal_code, "signal", 1.0))
+    if heuristic:
+        ordered_candidates.append((heuristic, "heuristic", 1.0))
+    if llm:
+        ordered_candidates.append((llm, "llm", llm_confidence))
+    seen_codes = {effective_doc_type_code(code) for code, _, _ in ordered_candidates if code}
+    for alt in llm_alternatives or []:
+        alt_code = effective_doc_type_code(alt)
+        if not alt_code or alt_code in seen_codes:
+            continue
+        ordered_candidates.append((alt_code, "llm_alternative", llm_confidence * 0.9))
+        seen_codes.add(alt_code)
+
+    picked, pick_reasons, pick_meta = pick_validated_doc_type(
+        text=document_text,
+        ordered_candidates=ordered_candidates,
+    )
+    flags.extend(pick_reasons)
+    if picked:
+        winner_source = str(pick_meta.get("winner_source") or "validated")
+        return picked, f"validated_linear:{winner_source}", flags
+
+    base = signal_code if signal_code else heuristic
     if not llm or llm == "other":
         return base, "signal_or_heuristic_primary_no_llm_signal", flags
     if base in {"other", "other_proof"}:
@@ -329,6 +355,14 @@ def arbitrate_attachment_classification(
     if same_classification_family(base, llm):
         flags.append("llm_proposal_same_family")
         return base, "heuristic_primary_same_family", flags
+    if (
+        llm in INVOICE_CLASSIFICATIONS
+        and llm_confidence >= 0.88
+        and base not in INVOICE_CLASSIFICATIONS
+        and (signal_code in INVOICE_CLASSIFICATIONS or llm_confidence >= 0.92)
+    ):
+        flags.append("llm_proposal_accepted_invoice_override")
+        return llm, f"llm_proposal_invoice_override:{llm_confidence:.2f}", flags
     if llm_confidence >= 0.92:
         flags.append("llm_proposal_rejected_conflict_high_conf")
     else:
@@ -1125,8 +1159,9 @@ def _resolve_invoice_duplicate_email_conflict(
     *,
     subject: str | None,
     attachment_names: list[str],
+    invoice_entity_kind_hint: str | None = None,
 ) -> dict[str, Any] | None:
-    """Prefer Lieferant over Subunternehmer when both share the sender email on invoice-like mail."""
+    """When one sender email exists in multiple master tables, use invoice doc-type hint."""
     if len(exact) < 2:
         return None
     blob = f"{subject or ''} {' '.join(attachment_names or [])}".lower()
@@ -1136,8 +1171,14 @@ def _resolve_invoice_duplicate_email_conflict(
     su_rows = [row for row in exact if str(row.get("kind") or "") in {"subunternehmer", "subunternehmerkontakt"}]
     if not supplier_rows or not su_rows:
         return None
-    supplier_rows.sort(key=lambda row: float(row.get("score") or 0.0), reverse=True)
-    return supplier_rows[0]
+    hint = str(invoice_entity_kind_hint or "").strip().lower()
+    if hint == "lieferant" and supplier_rows:
+        supplier_rows.sort(key=lambda row: float(row.get("score") or 0.0), reverse=True)
+        return supplier_rows[0]
+    if hint == "subunternehmer" and su_rows:
+        su_rows.sort(key=lambda row: float(row.get("score") or 0.0), reverse=True)
+        return su_rows[0]
+    return None
 
 
 def choose_identity_candidate(
@@ -1145,6 +1186,7 @@ def choose_identity_candidate(
     *,
     subject: str | None = None,
     attachment_names: list[str] | None = None,
+    invoice_entity_kind_hint: str | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     if not candidates:
         return None, False
@@ -1157,6 +1199,7 @@ def choose_identity_candidate(
                 exact,
                 subject=subject,
                 attachment_names=list(attachment_names or []),
+                invoice_entity_kind_hint=invoice_entity_kind_hint,
             )
             if invoice_pick:
                 return invoice_pick, False
@@ -1187,6 +1230,7 @@ def apply_identity_first_resolution(
     mailbox: str | None = None,
     direction: str | None = None,
     has_attachments: bool | None = None,
+    invoice_entity_kind_hint: str | None = None,
 ) -> dict[str, Any]:
     resolved_direction = direction or infer_mail_direction(
         source_folder_path=getattr(item, "source_folder_path", None),
@@ -1208,10 +1252,12 @@ def apply_identity_first_resolution(
         direction=resolved_direction,
         has_attachments=attachment_present,
     )
+    invoice_entity_kind_hint = str(invoice_entity_kind_hint or "").strip() or None
     best, has_conflict = choose_identity_candidate(
         candidates,
         subject=subject,
         attachment_names=attachment_names,
+        invoice_entity_kind_hint=invoice_entity_kind_hint,
     )
     reasons = dict(item.matching_reasons or {})
     reasons["identity_candidates"] = [
@@ -1388,10 +1434,10 @@ def _match_document_type_terms(
         ("forklift_license", ("staplerschein", "forklift", "wozek widlowy", "gabelstapler")),
         ("lift_platform_license", ("hubarbeitsbühne", "hubarbeitsbuehne", "hebebühne", "hebebuehne", "arbeitsbühne", "arbeitsbuehne", "lift platform", "podest ruchomy")),
         ("welder_pass", ("schweisserpass", "schweißerpass", "schweisser", "schweißer", "spawacz", "welding certificate")),
-        ("contract", ("vertrag", "verträge", "contract", "rahmenvertrag")),
+        ("contract", ("vertrag", "verträge", "contract", "rahmenvertrag", "umowa")),
         ("customer_timesheet", ("customer timesheet", "timesheet customer", "kundenzeiten")),
         ("subcontractor_timesheet", ("stundenzettel", "timesheet", "godziny")),
-        ("subcontractor_invoice", ("rechnung", "invoice", "faktura", "fv/", "rechnungskorrektur", "korrekturrechnung", "gutschrift", "credit note")),
+        ("subcontractor_invoice", ("rechnung", "invoice", "faktura", "faktura nr", "fv/", "rechnungskorrektur", "korrekturrechnung", "gutschrift", "credit note")),
         ("purchase_order", ("bestellung", "purchase order", "po-", "auftrag", "order number")),
         ("bank_statement", ("kontoauszug", "bank statement", "kontoumsätze", "kontoumsaetze")),
         ("order_attachment", ("anhang bestellung", "attachment order", "bestellung anhang")),
@@ -1466,6 +1512,12 @@ def _classify_message_fallback(
         return "first_aid_certificate"
     if any(k in hay for k in ("gewerbeanmeldung", "dzialalnosc gospodarcza", "trade registration")):
         return "trade_registration"
+    if any(k in hay for k in ("rechnung", "invoice", "faktura", "fv/")):
+        if any(k in hay for k in ("subunternehmer", "su")):
+            return "subcontractor_invoice"
+        if is_polish_sender or any(k in hay for k in ("faktura", "sprzedawca", "nabywca", "nip", "rachunek")):
+            return "subcontractor_invoice"
+        return "supplier_invoice"
     if any(
         k in hay
         for k in (
@@ -1503,13 +1555,6 @@ def _classify_message_fallback(
         return "bank_statement"
     if any(k in hay for k in ("bestellung", "purchase order", "po-", "auftrag")):
         return "purchase_order"
-    if any(k in hay for k in ("rechnung", "invoice", "faktura", "fv/")):
-        if any(k in hay for k in ("subunternehmer", "su")):
-            return "subcontractor_invoice"
-        # Strong subcontractor hints that occur frequently in Polish invoice mails.
-        if is_polish_sender or any(k in hay for k in ("faktura", "sprzedawca", "nabywca", "nip", "rachunek")):
-            return "subcontractor_invoice"
-        return "supplier_invoice"
     inferred = infer_classification_from_text(hay)
     if inferred:
         return inferred
@@ -2011,6 +2056,10 @@ def apply_classification_entity_lock(
     reasons = dict(item.matching_reasons or {})
     if reasons.get("manual_override"):
         return
+    identity_source = str(reasons.get("identity_source") or "").strip().lower()
+    if identity_state == "resolved" and identity_source == "exact_email":
+        # Exact DB email match (Prio-3 identity) must not be overridden by OCR doc-type guess.
+        return
     locked_kind = entity_from_classification(classification)
     if locked_kind == "unknown":
         return
@@ -2258,7 +2307,14 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         reasons.append(f"p2d_learning_drift_detected:{learning_drift_hits}")
         priority_hits.append("learning_drift")
 
-    # Priority 3: deterministic identity-first matching.
+    invoice_entity_kind_hint: str | None = None
+    if feature_classes:
+        ocr_class = effective_doc_type_code(feature_classes[0])
+        if ocr_class == "supplier_invoice":
+            invoice_entity_kind_hint = "lieferant"
+        elif ocr_class == "subcontractor_invoice":
+            invoice_entity_kind_hint = "subunternehmer"
+    # Priority 3: deterministic identity-first matching (all master/contact tables).
     identity_result = apply_identity_first_resolution(
         db,
         item=item,
@@ -2272,6 +2328,7 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         mailbox=item.mailbox,
         direction=mail_direction,
         has_attachments=bool(attachments),
+        invoice_entity_kind_hint=invoice_entity_kind_hint,
     )
     if identity_result.get("state") == "resolved":
         confidence = max(confidence, float(identity_result.get("confidence") or 0.0))
@@ -2283,6 +2340,17 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         priority_hits.append("entity_conflict")
     else:
         reasons.append("identity_not_found")
+
+    # Identity wins over OCR for invoice subtype + entity before post-classification lock runs.
+    if identity_result.get("state") == "resolved" and identity_result.get("identity_kind") in {"subunternehmer", "lieferant"}:
+        current_code = effective_doc_type_code(item.classification_type)
+        if current_code in INVOICE_CLASSIFICATIONS or current_code in {"other", "other_proof", ""}:
+            item.classification_type = (
+                "subcontractor_invoice"
+                if identity_result.get("identity_kind") == "subunternehmer"
+                else "supplier_invoice"
+            )
+            reasons.append(f"p2c_invoice_identity_lock:{identity_result.get('identity_kind')}")
 
     classification_code = effective_doc_type_code(item.classification_type) or str(item.classification_type or "").strip()
     post_classification_applied = False
@@ -2300,17 +2368,6 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
             confidence = max(confidence, float(item.prematch_confidence))
             reasons.append(str(item.prematch_reason or "post_classification_prematch"))
             priority_hits.append("entity_signal")
-
-    # Hard identity-first lock for invoice subtype if entity kind is resolved.
-    if identity_result.get("state") == "resolved" and identity_result.get("identity_kind") in {"subunternehmer", "lieferant"}:
-        current_code = effective_doc_type_code(item.classification_type)
-        if current_code in INVOICE_CLASSIFICATIONS:
-            item.classification_type = (
-                "subcontractor_invoice"
-                if identity_result.get("identity_kind") == "subunternehmer"
-                else "supplier_invoice"
-            )
-            reasons.append(f"p2c_invoice_identity_lock:{identity_result.get('identity_kind')}")
 
     apply_entity_email_doc_type_lock(item, has_attachments=bool(attachments))
 

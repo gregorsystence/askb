@@ -7,6 +7,8 @@ _IBAN_PATTERN = re.compile(
     r"\b([A-Z]{2}\s?[0-9]{2}(?:\s?[A-Z0-9]){11,30})\b",
     re.IGNORECASE,
 )
+_VATIN_DE_PATTERN = re.compile(r"\b(?:vatin|vat\s*id|ust)\s*:?\s*(de\s?\d{9})\b", re.IGNORECASE)
+_FS_INVOICE_PATTERN = re.compile(r"\bfaktura\s+fs\s+\d+\s*/\s*\d{4}\b", re.IGNORECASE)
 _STATEMENT_LABELS = (
     "kontoauszug",
     "kontoauszüge",
@@ -40,7 +42,10 @@ _INVOICE_NR_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _DATE_LINE_PATTERN = re.compile(r"\b(\d{2})[./-](\d{2})[./-](\d{4})\b")
-_AMOUNT_PATTERN = re.compile(r"\b(?:netto|brutto|mwst|ust|vat|summe)\b", re.IGNORECASE)
+_AMOUNT_PATTERN = re.compile(
+    r"\b(?:netto|brutto|mwst|ust|vat|summe|razem|wartość|wartosc|do zapłaty|do zaplaty)\b",
+    re.IGNORECASE,
+)
 _TRANSACTION_KEYWORDS = ("soll", "haben", "saldo", "umsatz", "buchung")
 _BANK_KEYWORDS = ("sparkasse", "volksbank", "deutsche bank", "commerzbank", "santander", "ing-diba", "postbank")
 _POSITION_KEYWORDS = ("positionsliste", "artikel", "menge", "stück", "pos.", "line item", "quantity")
@@ -54,11 +59,55 @@ def _has_any(text: str, labels: tuple[str, ...]) -> bool:
     return any(label in text for label in labels)
 
 
+def _normalize_iban_token(raw: str) -> str:
+    return re.sub(r"\s+", "", str(raw or "")).upper()
+
+
+def _looks_like_vatin_not_iban(raw: str) -> bool:
+    token = _normalize_iban_token(raw)
+    return bool(re.fullmatch(r"DE\d{9}", token))
+
+
+def _iban_detected(text: str) -> bool:
+    for match in _IBAN_PATTERN.finditer(text):
+        token = _normalize_iban_token(match.group(1))
+        if _looks_like_vatin_not_iban(token):
+            continue
+        # German IBAN is 22 chars; short DE+9 matches are VATIN on invoices.
+        if token.startswith("DE") and len(token) < 20:
+            continue
+        return True
+    return False
+
+
 def _transaction_table_detected(text: str) -> bool:
     if not _has_any(text, _TRANSACTION_KEYWORDS):
         return False
+    # VAT/accounting columns on invoices also use Soll/Haben — not a bank statement.
+    if _has_any(text, _INVOICE_LABELS) and _INVOICE_NR_PATTERN.search(text):
+        return False
     dates = _DATE_LINE_PATTERN.findall(text)
     return len(dates) >= 3
+
+
+def _invoice_signal_winner(
+    text: str,
+    *,
+    sender: str | None = None,
+) -> tuple[str | None, list[str]]:
+    """Strong invoice signals win before bank/order heuristics (linear priority)."""
+    reasons: list[str] = []
+    invoice_label = _has_any(text, _INVOICE_LABELS) or bool(_FS_INVOICE_PATTERN.search(text))
+    invoice_number = bool(_INVOICE_NR_PATTERN.search(text) or _FS_INVOICE_PATTERN.search(text))
+    invoice_cluster = _invoice_amount_cluster(text)
+    polish_invoice_party = _has_any(text, ("sprzedawca", "nabywca", "nip"))
+    if not invoice_label or not (invoice_number or invoice_cluster or polish_invoice_party):
+        return None, reasons
+    if "subunternehmer" in text or "faktura" in text or ".pl" in (sender or "").lower():
+        reasons.append("invoice_signal_subcontractor")
+        return "subcontractor_invoice", reasons
+    reasons.append("invoice_signal_supplier")
+    return "supplier_invoice", reasons
 
 
 def _invoice_amount_cluster(text: str) -> bool:
@@ -78,7 +127,12 @@ def arbitrate_doc_type_signals(
     text = _blob(subject, sender, document_text, " ".join(attachment_names or []))
     reasons: list[str] = []
 
-    iban = bool(_IBAN_PATTERN.search(text))
+    invoice_code, invoice_reasons = _invoice_signal_winner(text, sender=sender)
+    if invoice_code:
+        reasons.extend(invoice_reasons)
+        return invoice_code, reasons
+
+    iban = _iban_detected(text)
     statement_label = _has_any(text, _STATEMENT_LABELS)
     transaction_table = _transaction_table_detected(text)
     bank_name = _has_any(text, _BANK_KEYWORDS)
@@ -87,7 +141,6 @@ def arbitrate_doc_type_signals(
     order_label = _has_any(text, _ORDER_LABELS)
     order_number = bool(_ORDER_NR_PATTERN.search(text))
     position_list = _has_any(text, _POSITION_KEYWORDS)
-    invoice_label = _has_any(text, _INVOICE_LABELS)
     invoice_number = bool(_INVOICE_NR_PATTERN.search(text))
     invoice_cluster = _invoice_amount_cluster(text)
 
@@ -100,17 +153,10 @@ def arbitrate_doc_type_signals(
         reasons.append("account_signal_iban_and_statement_or_transactions")
         return "bank_statement", reasons
 
-    if order_label and order_number and not account_winner and not invoice_cluster:
+    if order_label and order_number and not invoice_cluster:
         if position_list or order_label:
             reasons.append("order_signal_label_and_number")
             return "purchase_order", reasons
-
-    if invoice_label and (invoice_number or invoice_cluster) and not account_winner:
-        if "subunternehmer" in text or "faktura" in text or ".pl" in (sender or "").lower():
-            reasons.append("invoice_signal_subcontractor")
-            return "subcontractor_invoice", reasons
-        reasons.append("invoice_signal_supplier")
-        return "supplier_invoice", reasons
 
     return None, reasons
 

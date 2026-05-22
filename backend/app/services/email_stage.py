@@ -911,6 +911,32 @@ def _prefer_mandant_recipient_fields(item: MailStageItem, prefill: dict[str, Any
     return out
 
 
+def _recipient_person_in_invoice_text(text: str | None, *, last_name: str | None, first_name: str | None = None) -> bool:
+    blob_norm = _normalize(_clean_invoice_text(text))
+    if not blob_norm:
+        return False
+    last_norm = _normalize(str(last_name or ""))
+    if not last_norm:
+        return False
+    first_norm = _normalize(str(first_name or ""))
+    full_norm = f"{first_norm}{last_norm}" if first_norm and last_norm else last_norm
+    if full_norm and full_norm in blob_norm:
+        return True
+    return last_norm in blob_norm
+
+
+def _strip_recipient_person_unless_in_invoice_text(prefill: dict[str, Any], text: str | None) -> dict[str, Any]:
+    out = dict(prefill or {})
+    last = str(out.get("recipient_name") or "").strip()
+    first = str(out.get("recipient_firstname") or "").strip()
+    if last and not _recipient_person_in_invoice_text(text, last_name=last, first_name=first):
+        out["recipient_name"] = None
+        out["recipient_firstname"] = None
+    elif first and not _recipient_person_in_invoice_text(text, last_name=first):
+        out["recipient_firstname"] = None
+    return out
+
+
 def _find_best_mandant_recipient_match(
     *,
     item: MailStageItem,
@@ -1301,7 +1327,7 @@ def build_attachment_invoice_preview(
     currency_low = invoice_currency.lower()
     amount_breakdown = _extract_invoice_amount_breakdown(
         text_for_parsing,
-        preferred_currency=currency_low if currency_low == "pln" else None,
+        preferred_currency=currency_low,
         db=db_session,
     )
     if amount_breakdown.get("gross"):
@@ -1381,6 +1407,10 @@ def build_attachment_invoice_preview(
     merged_prefill: dict[str, Any] = {}
     for key in INVOICE_PREFILL_FIELDS:
         if key in {"recipient_name", "recipient_firstname"} and _has_prefill_value(db_master.get(key)):
+            db_last = str(db_master.get("recipient_name") or "").strip()
+            db_first = str(db_master.get("recipient_firstname") or "").strip()
+            if not _recipient_person_in_invoice_text(text_for_parsing, last_name=db_last, first_name=db_first):
+                continue
             value = db_master.get(key)
             merged_prefill[key] = value
             field_meta[key] = {
@@ -1590,6 +1620,7 @@ def build_attachment_invoice_preview(
             field_meta[field]["source"] = "policy_reject"
     required_missing = sorted(set(required_missing + list(policy_contract.required_missing or [])))
     validation_flags = sorted(set(validation_flags + list(policy_contract.validation_flags or [])))
+    prefill = _strip_recipient_person_unless_in_invoice_text(prefill, text_for_parsing)
     fillable_fields = [key for key in INVOICE_PREFILL_FIELDS if _has_prefill_value(prefill.get(key))]
     return {
         "prefill": prefill,
@@ -2558,6 +2589,11 @@ def _sync_item_attachments_after_item_patch(
             if not hint or hint == "other" or _effective_doc_type_code(hint) != item_code:
                 features["classification_hint"] = item.classification_type
                 att.extracted_classification = item.classification_type
+                candidates = dict(features.get("classification_candidates") or {})
+                candidates["final"] = item.classification_type
+                candidates["reason"] = "manual_classification_sync"
+                candidates["manual_override"] = item.classification_type
+                features["classification_candidates"] = candidates
                 if "manual_classification_sync" not in flags:
                     flags.append("manual_classification_sync")
         if invoice_like or entity_touched:
@@ -5884,6 +5920,7 @@ def _extract_attachment_features(
         heuristic_code=cls,
         llm_code=llm_doc_type,
         llm_confidence=llm_confidence,
+        llm_alternatives=list(type_detect.get("alternatives") or []),
     )
     if subscheine_code and subscheine_code not in {"other", "other_proof"}:
         final_cls = str(subscheine_code)

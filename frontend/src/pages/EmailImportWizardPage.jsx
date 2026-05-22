@@ -102,6 +102,10 @@ function attachmentClassificationType(attachment, row) {
 }
 
 function isInvoiceAttachmentContext(row, attachment) {
+  const rowCls = String(row?.classification_type || '').trim()
+  if (rowCls && isInvoiceClassification(rowCls, row?.classification_target_table)) {
+    return true
+  }
   return isInvoiceClassification(
     attachmentClassificationType(attachment, row),
     row?.classification_target_table,
@@ -960,6 +964,9 @@ export function EmailImportWizardPage() {
       }
       if (expandedId) {
         qc.invalidateQueries({ queryKey: ['email-stage-item-hydration', expandedId] })
+        if (patchedKeys.includes('classification_type')) {
+          qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
+        }
       }
     },
     onError: (err) =>
@@ -1455,13 +1462,23 @@ export function EmailImportWizardPage() {
     })
   }
 
+  function filterClassificationOptionsByEntityKind(options, entityKind) {
+    const kind = String(entityKind || '').trim()
+    if (!kind || kind === 'unknown') return options
+    return options.filter((opt) => {
+      const allowed = opt.allowed_entity_kinds
+      if (!Array.isArray(allowed) || allowed.length === 0) return true
+      return allowed.includes(kind)
+    })
+  }
+
   function listClassificationSelectOptionsForRow(row) {
     const byValue = new Map(classificationOptions.map((opt) => [String(opt.value), opt]))
     const rowValue = String(row.classification_type || '').trim()
     const displayValue = listClassificationSelectValue(row)
     ensureClassificationOption(byValue, rowValue, row)
     ensureClassificationOption(byValue, displayValue, row)
-    let options = [...byValue.values()]
+    let options = filterClassificationOptionsByEntityKind([...byValue.values()], row?.entity_kind)
     const hasSuClassification = SU_SCHEINE_DOC_CODES.has(rowValue) || rowValue === 'su_scheine'
     if (hasSuClassification || row.entity_kind === 'subunternehmer') {
       ensureClassificationOption(byValue, 'su_scheine', row)
@@ -1478,7 +1495,7 @@ export function EmailImportWizardPage() {
   function documentClassificationSelectOptionsForRow(row) {
     const byValue = new Map(classificationOptions.map((opt) => [String(opt.value), opt]))
     ensureClassificationOption(byValue, row.classification_type, row)
-    return [...byValue.values()]
+    return filterClassificationOptionsByEntityKind([...byValue.values()], row?.entity_kind)
   }
 
   function listClassificationSelectValue(row) {
@@ -1599,6 +1616,100 @@ export function EmailImportWizardPage() {
     const match = (attachmentsQuery.data || []).find((a) => a.id === selectedAttachment.id)
     return match || selectedAttachment
   }, [selectedAttachment, attachmentsQuery.data])
+
+  const expandedRow = useMemo(
+    () => items.find((row) => String(row.id) === String(expandedId)) || null,
+    [items, expandedId],
+  )
+
+  useEffect(() => {
+    if (!expandedId || !selectedAttachment || !expandedRow) return
+    const att = currentAttachment || selectedAttachment
+    if (!att?.id) return
+    if (isInvoiceAttachmentContext(expandedRow, att)) {
+      setDocumentForm(null)
+      setInvoiceForm((prev) => {
+        if (prev?.attachmentId === att.id) return prev
+        const invoiceCurrency = String(att?.invoice_prefill?.currency || 'EUR').toUpperCase()
+        return {
+          attachmentId: att.id,
+          currency: invoiceCurrency,
+          values: {
+            sender_type:
+              expandedRow?.entity_kind === 'lieferant'
+                ? 'lieferant'
+                : expandedRow?.entity_kind === 'mandant'
+                  ? 'mandant'
+                  : expandedRow?.entity_kind === 'kunde'
+                    ? 'kunde'
+                    : 'subunternehmer',
+            sender_reference_id: expandedRow?.prematch_entity_id || '',
+            invoice_type: 'incoming',
+            paid_status: 'open',
+            classification_status: 'not_finalized',
+            currency: invoiceCurrency,
+            invoice_nr: att?.invoice_prefill?.invoice_nr || '',
+            invoice_date: att?.invoice_prefill?.invoice_date || '',
+            tax_id: att?.invoice_prefill?.tax_id || '',
+            value_net_euro: formatMoneyField(att?.invoice_prefill?.value_net_euro || '', invoiceCurrency),
+            value_vat_percent: formatPercentField(att?.invoice_prefill?.value_vat_percent || ''),
+            value_vat_euro: formatMoneyField(att?.invoice_prefill?.value_vat_euro || '', invoiceCurrency),
+            value_gross_euro: formatMoneyField(
+              att?.invoice_prefill?.value_gross_euro || att?.invoice_prefill?.value_euro || '',
+              invoiceCurrency,
+            ),
+            tax_exchange: att?.invoice_prefill?.tax_exchange ?? false,
+            sender_name: att?.invoice_prefill?.sender_name || '',
+            sender_firstname: att?.invoice_prefill?.sender_firstname || '',
+            sender_company: att?.invoice_prefill?.sender_company || '',
+            sender_street: att?.invoice_prefill?.sender_street || '',
+            sender_hausnr: att?.invoice_prefill?.sender_hausnr || '',
+            sender_plz: att?.invoice_prefill?.sender_plz || '',
+            sender_city: att?.invoice_prefill?.sender_city || '',
+            sender_country: inferSenderCountry(att?.invoice_prefill || {}, expandedRow),
+            sender_email: att?.invoice_prefill?.sender_email || '',
+            recipient_name: att?.invoice_prefill?.recipient_name || '',
+            recipient_firstname: att?.invoice_prefill?.recipient_firstname || '',
+            recipient_company: att?.invoice_prefill?.recipient_company || '',
+            recipient_street: att?.invoice_prefill?.recipient_street || '',
+            recipient_hausnr: att?.invoice_prefill?.recipient_hausnr || '',
+            recipient_city: att?.invoice_prefill?.recipient_city || '',
+            recipient_plz: att?.invoice_prefill?.recipient_plz || '',
+            recipient_country: att?.invoice_prefill?.recipient_country || 'Deutschland',
+          },
+        }
+      })
+      return
+    }
+    setInvoiceForm(null)
+    setDocumentForm((prev) => {
+      if (prev?.attachmentId === att.id) return prev
+      const prefill = att?.document_prefill || {}
+      return {
+        rowId: expandedRow.id,
+        attachmentId: att.id,
+        values: {
+          document_number: prefill.document_number || '',
+          issuer_name: prefill.issuer_name || '',
+          issue_date: prefill.issue_date || '',
+          valid_from: prefill.valid_from || '',
+          valid_until: prefill.valid_until || '',
+          notes: prefill.notes || '',
+        },
+      }
+    })
+  }, [
+    expandedId,
+    expandedRow?.id,
+    expandedRow?.classification_type,
+    expandedRow?.entity_kind,
+    expandedRow?.prematch_entity_id,
+    selectedAttachment?.id,
+    currentAttachment?.id,
+    currentAttachment?.invoice_prefill,
+    currentAttachment?.document_prefill,
+    currentAttachment?.extracted_classification,
+  ])
   useEffect(() => {
     setBatchStatusSummary({
       runStatus: run?.status || 'idle',
