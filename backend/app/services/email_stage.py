@@ -125,7 +125,6 @@ from app.services.matchers.email_bool import (
     retry_identity_after_classification as _retry_identity_after_classification,
     apply_entity_email_doc_type_lock as _apply_entity_email_doc_type_lock,
     same_classification_family as _same_classification_family,
-    score_entity_records as _score_entity_records,
     collect_entity_domains as _collect_entity_domains,
 )
 from app.services.matchers.invoice_bool import (
@@ -159,7 +158,7 @@ _MAIL_STAGE_ATTACHMENTS_SCHEMA_READY = False
 ENTITY_KINDS = {"subunternehmer", "subunternehmerkontakt", "kunde", "kundenkontakt", "mandant", "lieferant", "lieferantenkontakt", "unknown"}
 CUSTOMER_ENTITY_KINDS = frozenset({"kunde", "kundenkontakt", "mandant"})
 _MANDANT_UNIVERSE_CACHE: dict[int, tuple[list[Any], list[Any]]] = {}
-MATCHING_STATUSES = {"matched", "unmatched", "needs_review"}
+MATCHING_STATUSES = {"matched", "unmatched", "needs_review", "not_relevant"}
 RUN_STATUSES = {"queued", "running", "paused", "done", "failed", "cancelled"}
 RUN_STALE_AFTER_SECONDS_DEFAULT = 90
 ACTION_TYPES = {
@@ -480,6 +479,49 @@ def _set_manual_override(item: MailStageItem) -> None:
     reasons["manual_override"] = True
     reasons["manual_override_at"] = datetime.now(UTC).isoformat()
     item.matching_reasons = reasons
+    _reconcile_matching_blockers(item)
+
+
+def _reconcile_matching_blockers(item: MailStageItem) -> None:
+    """Clear stale identity flags once row fields satisfy a resolved match."""
+    reasons = dict(item.matching_reasons or {})
+    entity_kind = str(item.entity_kind or "").strip()
+    entity_ok = entity_kind not in {"", "unknown"}
+    prematch_ok = bool(str(item.prematch_entity_id or "").strip())
+    contact_id = str(
+        reasons.get("prematch_contact_id") or reasons.get("mandant_contact_id") or ""
+    ).strip()
+    contact_ok = bool(contact_id)
+    matching_status = str(item.matching_status or "").strip()
+    identity_source = str(reasons.get("identity_source") or "").strip().lower()
+
+    if entity_ok and prematch_ok:
+        reasons["identity_conflict"] = False
+    if contact_ok:
+        reasons["contact_create_suggested"] = False
+    if entity_ok and prematch_ok and (
+        contact_ok
+        or matching_status == "matched"
+        or identity_source == "exact_email"
+        or reasons.get("manual_override")
+    ):
+        reasons["commit_eligible"] = True
+    mail_class = str(
+        reasons.get("mail_classification") or getattr(item, "classification_type", "") or ""
+    ).strip()
+    if entity_ok and prematch_ok and contact_ok and mail_class:
+        item.matching_score = 1.0
+        item.matching_quality = "green"
+        if matching_status not in {"not_relevant"}:
+            item.matching_status = "matched"
+    item.matching_reasons = reasons
+
+
+def _reconcile_matching_blockers_with_contact(db: Session, item: MailStageItem) -> None:
+    _reconcile_matching_blockers(item)
+    from app.services.matchers.email_bool import ensure_entity_derived_contact
+
+    ensure_entity_derived_contact(db, item)
 
 
 def _parse_dt(value: str | None) -> datetime | None:
@@ -784,6 +826,14 @@ DOCUMENT_PREFILL_FIELDS = [
     "notes",
 ]
 
+TIMESHEET_PREFILL_FIELDS = [
+    "period_start",
+    "period_end",
+    "total_hours",
+    "worker_name",
+    "notes",
+]
+
 DOC_TYPE_EXTRACTION_PROMPTS: dict[str, str] = {
     "invoice": (
         "Extrahiere Rechnungsfelder als JSON. Keys: "
@@ -962,6 +1012,65 @@ def _llm_extract_by_doc_type(
 
 
 def build_attachment_document_preview(item: MailStageItem, attachment: MailStageAttachment) -> dict[str, Any]:
+    features = dict(attachment.extracted_features or {})
+    manual = dict(features.get("document_meta_manual") or {})
+    typed_extract = features.get("typed_extraction") if isinstance(features.get("typed_extraction"), dict) else {}
+    typed_fields = typed_extract.get("fields") if isinstance(typed_extract, dict) else {}
+    doc_type = _effective_doc_type_code(
+        str(
+            attachment.extracted_classification
+            or features.get("classification_hint")
+            or item.classification_type
+            or ""
+        ).strip()
+    )
+    if doc_type in {"subcontractor_timesheet", "customer_timesheet"}:
+        accepted: dict[str, Any] = {}
+        try:
+            accepted = _attachment_matcher_accepted_fields(
+                item=item,
+                att=attachment,
+                doc_type_code=doc_type,
+                db=None,
+            )
+        except Exception:
+            accepted = {}
+        lines = accepted.get("lines") if isinstance(accepted.get("lines"), list) else []
+        hours_total = accepted.get("hours_total")
+        if hours_total is None and lines:
+            try:
+                hours_total = sum(float(line.get("stunden_arbeitszeit") or 0) for line in lines if isinstance(line, dict))
+            except (TypeError, ValueError):
+                hours_total = None
+        worker_name = accepted.get("worker_name")
+        if not worker_name and lines:
+            for line in lines:
+                if isinstance(line, dict) and str(line.get("subunternehmer_name") or "").strip():
+                    worker_name = str(line.get("subunternehmer_name")).strip()
+                    break
+        prefill = {
+            "period_start": manual.get("period_start") or accepted.get("period_start"),
+            "period_end": manual.get("period_end") or accepted.get("period_end"),
+            "total_hours": manual.get("total_hours") or hours_total,
+            "worker_name": manual.get("worker_name") or worker_name,
+            "notes": manual.get("notes"),
+        }
+        normalized = {
+            key: (str(prefill.get(key)).strip() or None) if prefill.get(key) is not None else None
+            for key in TIMESHEET_PREFILL_FIELDS
+        }
+        fillable_fields = [key for key in TIMESHEET_PREFILL_FIELDS if str(normalized.get(key) or "").strip()]
+        return {
+            "prefill": normalized,
+            "fillable_fields": fillable_fields,
+            "fillable_count": len(fillable_fields),
+            "fillable_total": len(TIMESHEET_PREFILL_FIELDS),
+            "language_detected": features.get("language_detected"),
+            "doc_type_confidence": features.get("doc_type_confidence"),
+            "required_missing": list(typed_extract.get("missing_required") or features.get("required_missing") or []),
+            "validation_flags": list(typed_extract.get("validation_flags") or features.get("validation_flags") or []),
+        }
+
     del item
     features = dict(attachment.extracted_features or {})
     manual = dict(features.get("document_meta_manual") or {})
@@ -5578,6 +5687,7 @@ def _ingest_single_mail_into_stage(
                 detail=f"classification:{classification} ({cls_source})",
             )
             if _retry_identity_after_classification(
+                db,
                 item,
                 classification=classification,
                 attachment_names=attachment_names,
@@ -6613,6 +6723,7 @@ def update_stage_item(db: Session, *, item_id: UUID, patch: dict[str, Any]) -> M
         merged = dict(item.matching_reasons or {})
         merged.update(dict(patch["matching_reasons"]))
         item.matching_reasons = merged
+        _reconcile_matching_blockers_with_contact(db, item)
 
     if "prematch_entity_id" in patch and "matching_status" not in patch:
         # Manual select in the entity dropdown must immediately become commit-ready.
@@ -6638,6 +6749,12 @@ def update_stage_item(db: Session, *, item_id: UUID, patch: dict[str, Any]) -> M
         for key in ("classification_type", "entity_kind", "prematch_entity_id", "prematch_label", "matching_status")
     ):
         _set_manual_override(item)
+
+    if any(
+        key in patch
+        for key in ("classification_type", "entity_kind", "prematch_entity_id", "prematch_label", "matching_status", "matching_reasons")
+    ):
+        _reconcile_matching_blockers_with_contact(db, item)
 
     _sync_item_attachments_after_item_patch(db, item=item, patch=patch)
 
@@ -10766,21 +10883,10 @@ def _research_hits_from_records(
     sender_email: str | None = None,
     counterparty_emails: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    scored = _score_entity_records(
-        token_blob=token_blob,
-        sender_email=sender_email,
-        records=records,
-        counterparty_emails=counterparty_emails,
-    )
-    return [
-        {
-            "entity_id": str(row.get("entity_id") or ""),
-            "label": str(row.get("label") or ""),
-            "confidence": float(row.get("score") or 0.0),
-            "reason": str(row.get("reason") or "research_match"),
-        }
-        for row in scored
-    ]
+    _ = (sender_email, counterparty_emails)
+    from app.services.matchers.identity_fallback import score_research_token_hits
+
+    return score_research_token_hits(token_blob=token_blob, records=records)
 
 
 def _merge_research_hits(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -10842,35 +10948,18 @@ def _score_hits(
     sender_email: str | None = None,
     counterparty_emails: list[str] | None = None,
 ) -> list[dict[str, Any]]:
+    from app.services.matchers.identity_fallback import score_research_token_hits
+
     records = [
         {
             "kind": "unknown",
             "entity_id": entity_id,
             "label": label,
             "keys": [k for k in str(key_blob or "").split(" ") if k],
-            "exact_emails": [],
-            "reason_exact": "research_exact_email",
-            "reason_token": "research_token_match",
-            "token_base_score": 0.56,
-            "sort_rank": 50,
         }
         for entity_id, label, key_blob in candidates
     ]
-    scored = _score_entity_records(
-        token_blob=token_blob,
-        sender_email=sender_email,
-        records=records,
-        counterparty_emails=counterparty_emails,
-    )
-    return [
-        {
-            "entity_id": str(row.get("entity_id") or ""),
-            "label": str(row.get("label") or ""),
-            "confidence": float(row.get("score") or 0.0),
-            "reason": str(row.get("reason") or "research_token_match"),
-        }
-        for row in scored[:8]
-    ]
+    return score_research_token_hits(token_blob=token_blob, records=records)[:8]
 
 
 def build_stage_item_research(db: Session, *, item_id: UUID) -> dict[str, Any]:
@@ -11393,7 +11482,7 @@ def _resolve_commit_entity_if_needed(
         )
         return
     attachment_names = [str(att.attachment_name or "") for att in attachments if str(att.attachment_name or "").strip()]
-    if _resolve_staged_item_identity_for_commit(item, attachment_names=attachment_names):
+    if _resolve_staged_item_identity_for_commit(db, item, attachment_names=attachment_names):
         db.flush()
         kind = str(item.entity_kind or "unknown").strip() or "unknown"
         if kind != "unknown":

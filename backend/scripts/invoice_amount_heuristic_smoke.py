@@ -14,6 +14,7 @@ from app.services.invoice_amount_extract import (
     normalize_invoice_amounts,
     reconcile_invoice_amount_fields,
     text_has_both_eur_and_pln,
+    text_has_dual_currency_layout,
 )
 from app.services.matchers.invoice_bool import resolve_invoice_currency
 
@@ -172,8 +173,38 @@ def test_microsoft_summary_amounts_user_regression() -> None:
     assert out["tax_exchange"] is False
 
 
+def test_dual_currency_umowa_pair_prefers_left_eur() -> None:
+    text = """
+    Cena jedn. netto EURO Wartość EURO Wartość PLN
+    1 Für die von mir erbrachten Leistungen szt. 1 2 862,00 2 862,00 12 041,01
+    Chemiekabinetten gemäß Vertag Nr 34-2025
+    Prace budowalo-instalacyjne przy szafkach chemicznych. Umowa nr 34-2025
+    2 862,00 12 041,01
+    Razem 2 862,00 2 862,00 12 041,01
+    """
+    assert text_has_dual_currency_layout(text)
+    breakdown = extract_invoice_amount_breakdown(text, preferred_currency="eur")
+    assert breakdown.get("gross") == "2862.00", breakdown
+
+
+def test_euro_only_polish_invoice_02_2026_regression() -> None:
+    text = """
+    RACHNUNH NR DE/02/2026
+    (FAKTURA NR)
+    Währung: EURO
+    von 3.040,00 EUR netto aus.
+    Gesamtbetrag (Razem) 3.040,00
+    Offener Betrag 3.040,00 euro (Do zapłaty)
+    """
+    breakdown = extract_invoice_amount_breakdown(text)
+    assert breakdown.get("gross") == "3040.00", breakdown
+    assert breakdown.get("net") == "3040.00", breakdown
+
+
 def main() -> None:
     test_dual_currency_prefers_eur_amounts()
+    test_dual_currency_umowa_pair_prefers_left_eur()
+    test_euro_only_polish_invoice_02_2026_regression()
     test_pln_only_invoice()
     test_normalize_vat_equals_net()
     test_normalize_vat_equals_gross_reverse_charge()

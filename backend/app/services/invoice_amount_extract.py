@@ -124,6 +124,24 @@ _ZERO_VAT_NET_INVOICE_PATTERN = re.compile(
 )
 
 _PLN_AMOUNT = r"(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})"
+
+_PLN_EUR_RATIO_MIN = Decimal("2.8")
+_PLN_EUR_RATIO_MAX = Decimal("6.5")
+_EUR_CURRENCY_RE = re.compile(r"(€|\beur\b|\beuro\b)", re.I)
+_PLN_CURRENCY_RE = re.compile(r"(\bpln\b|zł|\bzl\b|zloty|złoty)", re.I)
+_CONTRACT_LINE_KEYWORDS = ("umowa nr", "vertag nr", "vertrag nr", "contract nr", "rahmenvertrag")
+_TOTAL_LINE_KEYWORDS = (
+    "razem",
+    "suma",
+    "insgesamt",
+    "gesamt",
+    "gesamtsumme",
+    "endsumme",
+    "total",
+    "do zaplaty",
+    "do zapłaty",
+    "zu zahlen",
+)
 _PLN_MWST_SUMMARY_PATTERN = re.compile(
     rf"mwst\.?\s*(?P<rate>\d{{1,2}})\s*%?\s*{_PLN_AMOUNT}\s*{_PLN_AMOUNT}\s*{_PLN_AMOUNT}",
     re.I | re.S,
@@ -312,22 +330,134 @@ def _load_vat_amount_regexes(db: Session | None = None) -> list[re.Pattern[str]]
     return list(_AMOUNT_BUZZWORD_CACHE.get("vat_regexes") or _DEFAULT_VAT_REGEXES)
 
 
+def _has_eur_currency_marker(text: str | None) -> bool:
+    return bool(_EUR_CURRENCY_RE.search(str(text or "")))
+
+
+def _has_pln_currency_marker(text: str | None) -> bool:
+    return bool(_PLN_CURRENCY_RE.search(str(text or "")))
+
+
+def _dual_currency_table_headers(blob: str) -> bool:
+    low = str(blob or "").lower()
+    if not low:
+        return False
+    euro_col = bool(
+        re.search(r"(warto[śs][ćc]|cena|cena jedn\.?\s*netto|nettobetrag|bruttobetrag).{0,40}\beuro\b", low)
+        or re.search(r"\beuro\b.{0,20}\bpln\b", low)
+    )
+    pln_col = bool(re.search(r"(warto[śs][ćc]|cena|cena jedn\.?\s*netto|nettobetrag|bruttobetrag).{0,40}\bpln\b", low))
+    if euro_col and pln_col:
+        return True
+    return _has_eur_currency_marker(low) and _has_pln_currency_marker(low)
+
+
 def text_has_both_eur_and_pln(text: str | None) -> bool:
-    blob = str(text or "").strip().lower()
+    blob = str(text or "").strip()
     if not blob:
         return False
-    has_pln = bool(re.search(r"(\bpln\b|zł|\bzl\b|zloty|złoty)", blob))
-    has_eur = bool(re.search(r"(€|\beur\b)", blob))
-    return has_pln and has_eur
+    return _has_pln_currency_marker(blob) and _has_eur_currency_marker(blob)
+
+
+def text_has_dual_currency_layout(text: str | None) -> bool:
+    blob = str(text or "").strip()
+    if not blob:
+        return False
+    return text_has_both_eur_and_pln(blob) or _dual_currency_table_headers(blob)
 
 
 def text_has_pln_without_eur(text: str | None) -> bool:
-    blob = str(text or "").strip().lower()
+    blob = str(text or "").strip()
     if not blob:
         return False
-    has_pln = bool(re.search(r"(\bpln\b|zł|\bzl\b|zloty|złoty)", blob))
-    has_eur = bool(re.search(r"(€|\beur\b)", blob))
-    return has_pln and not has_eur
+    return _has_pln_currency_marker(blob) and not _has_eur_currency_marker(blob)
+
+
+def _is_plausible_pln_eur_pair(eur: Decimal, pln: Decimal) -> bool:
+    if eur <= Decimal("0") or pln <= eur:
+        return False
+    ratio = pln / eur
+    return _PLN_EUR_RATIO_MIN <= ratio <= _PLN_EUR_RATIO_MAX
+
+
+def _amounts_close(a: Decimal, b: Decimal, *, tolerance: Decimal = Decimal("0.05")) -> bool:
+    return abs(a - b) <= tolerance
+
+
+def _dual_currency_line_score(line: str, prev_line: str = "") -> int:
+    low = str(line or "").lower()
+    prev = str(prev_line or "").lower()
+    score = 0
+    if any(token in low for token in _TOTAL_LINE_KEYWORDS):
+        score += 120
+    if any(token in prev for token in _CONTRACT_LINE_KEYWORDS):
+        score += 90
+    if any(token in low for token in _CONTRACT_LINE_KEYWORDS):
+        score += 70
+    return score
+
+
+def _line_decimal_amounts(line: str) -> list[Decimal]:
+    out: list[Decimal] = []
+    for match in _DECIMAL_AMOUNT_PATTERN.finditer(str(line or "")):
+        dec = parse_money_decimal(match.group(1))
+        if dec is not None and dec > Decimal("0"):
+            out.append(dec.quantize(Decimal("0.01")))
+    return out
+
+
+def _extract_dual_currency_table_amounts(blob: str) -> dict[str, Decimal | None]:
+    """When invoice table shows EUR + PLN columns, prefer the EUR (left) amount."""
+    if not text_has_dual_currency_layout(blob):
+        return {"net": None, "gross": None, "pln_gross": None}
+
+    best_score = -1
+    best_eur: Decimal | None = None
+    best_pln: Decimal | None = None
+    lines = str(blob or "").splitlines()
+    for idx, line in enumerate(lines):
+        prev = lines[idx - 1] if idx > 0 else ""
+        score = _dual_currency_line_score(line, prev)
+        amounts = _line_decimal_amounts(line)
+        if len(amounts) >= 2:
+            eur_candidate, pln_candidate = amounts[-2], amounts[-1]
+            if _is_plausible_pln_eur_pair(eur_candidate, pln_candidate):
+                pair_score = score + 40
+                if pair_score > best_score:
+                    best_score = pair_score
+                    best_eur = eur_candidate
+                    best_pln = pln_candidate
+        if len(amounts) >= 3:
+            left, middle, right = amounts[-3], amounts[-2], amounts[-1]
+            if _amounts_close(left, middle) and _is_plausible_pln_eur_pair(middle, right):
+                triple_score = score + 60
+                if triple_score > best_score:
+                    best_score = triple_score
+                    best_eur = middle
+                    best_pln = right
+
+    if best_eur is None:
+        return {"net": None, "gross": None, "pln_gross": None}
+    return {
+        "net": best_eur,
+        "gross": best_eur,
+        "pln_gross": best_pln,
+    }
+
+
+def _collect_dual_currency_pln_amounts(blob: str) -> set[Decimal]:
+    amounts: set[Decimal] = set()
+    for line in str(blob or "").splitlines():
+        row = _line_decimal_amounts(line)
+        if len(row) >= 2 and _is_plausible_pln_eur_pair(row[-2], row[-1]):
+            amounts.add(row[-1])
+        if len(row) >= 3 and _amounts_close(row[-3], row[-2]) and _is_plausible_pln_eur_pair(row[-2], row[-1]):
+            amounts.add(row[-1])
+    dual = _extract_dual_currency_table_amounts(blob)
+    pln_gross = dual.get("pln_gross")
+    if pln_gross is not None:
+        amounts.add(pln_gross.quantize(Decimal("0.01")))
+    return amounts
 
 
 def _quantize_money(value: Decimal | None) -> str | None:
@@ -881,9 +1011,9 @@ def _extract_pln_amount_summary(blob: str) -> dict[str, Decimal | None]:
 
 def _currency_hint_from_context(ctx: str) -> str | None:
     low = str(ctx or "").lower()
-    if re.search(r"(€|\beur\b)", low):
+    if _EUR_CURRENCY_RE.search(low):
         return "eur"
-    if re.search(r"(\bpln\b|zł|\bzl\b)", low):
+    if _PLN_CURRENCY_RE.search(low):
         return "pln"
     return None
 
@@ -1036,13 +1166,19 @@ def extract_total_for_currency(text: str | None, currency: str, *, db: Session |
     if not blob:
         return None
     cur = str(currency or "").strip().lower()
-    if cur == "eur" and text_has_both_eur_and_pln(blob):
+    if cur == "eur" and text_has_dual_currency_layout(blob):
+        dual = _extract_dual_currency_table_amounts(blob)
+        if dual.get("gross") is not None:
+            return _quantize_money(dual["gross"])
         explicit = _extract_explicit_eur_total(blob)
         if explicit is not None:
             return f"{explicit.quantize(Decimal('0.01'))}"
     net_keywords, _regexes = _load_net_amount_buzzwords(db)
+    pln_side_amounts = _collect_dual_currency_pln_amounts(blob) if text_has_dual_currency_layout(blob) else set()
     best: tuple[int, Decimal] | None = None
     for dec, _raw, start, end, hint in iter_invoice_amount_candidates(blob):
+        if cur == "eur" and dec.quantize(Decimal("0.01")) in pln_side_amounts:
+            continue
         score = score_invoice_amount_candidate(
             dec=dec,
             blob=blob,
@@ -1066,12 +1202,16 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
     if not blob:
         return {"gross": None, "net": None, "vat": None, "tax_exchange": True}
 
-    if text_has_both_eur_and_pln(blob):
+    if text_has_dual_currency_layout(blob):
+        preferred_currency = "eur"
+    elif text_has_both_eur_and_pln(blob):
         preferred_currency = "eur"
     elif preferred_currency is None and text_has_pln_without_eur(blob):
         preferred_currency = "pln"
     preferred = str(preferred_currency or "").strip().lower() or None
-    explicit_eur_total = _extract_explicit_eur_total(blob) if text_has_both_eur_and_pln(blob) else None
+    dual_table = _extract_dual_currency_table_amounts(blob) if text_has_dual_currency_layout(blob) else {}
+    pln_side_amounts = _collect_dual_currency_pln_amounts(blob) if text_has_dual_currency_layout(blob) else set()
+    explicit_eur_total = _extract_explicit_eur_total(blob) if text_has_dual_currency_layout(blob) else None
     net_keywords, net_regexes = _load_net_amount_buzzwords(db)
     gross_keywords = _load_gross_amount_buzzwords(db)
     vat_keywords = _load_vat_amount_buzzwords(db)
@@ -1100,6 +1240,12 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
         vat = Decimal("0.00")
         vat_percent = Decimal("0.00")
         labeled_footer = True
+    elif dual_table.get("gross") is not None and preferred == "eur":
+        gross = dual_table["gross"]
+        net = dual_table.get("net") or gross
+        vat = Decimal("0.00")
+        vat_percent = Decimal("0.00")
+        labeled_footer = True
 
     if prose_net is not None and (zero_vat_net_invoice or has_reverse_charge):
         gross = prose_net.quantize(Decimal("0.01"))
@@ -1119,6 +1265,8 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
         if preferred == "pln" and currency_hint == "eur":
             continue
         if preferred != "pln" and currency_hint == "pln":
+            continue
+        if preferred == "eur" and val.quantize(Decimal("0.01")) in pln_side_amounts:
             continue
         if _label_context_is_negative_offset(blob, start):
             continue

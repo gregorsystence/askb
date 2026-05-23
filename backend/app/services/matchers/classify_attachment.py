@@ -8,8 +8,11 @@ from sqlalchemy.orm import Session
 
 from app.services.doc_type_registry import is_subscheine_code, normalize_doc_type_code, resolve_matcher_code
 from app.services.matchers.classification_validate import validate_classification_candidate
-from app.services.matchers.doc_type_buzzwords import match_doc_type_from_buzzwords
-from app.services.matchers.email_bool import classify_mail_heuristic
+from app.services.matchers.doc_type_buzzwords import (
+    build_classification_text_blob,
+    match_doc_type_from_buzzwords,
+)
+from app.services.matchers.email_bool import classify_mail_heuristic_with_shadow
 from app.services.matchers.route import evaluate_for_doctype
 from app.services.matchers.types import Decision, InputContext
 
@@ -39,6 +42,12 @@ def classify_attachment_after_text(
     name = (attachment_name or "").strip()
     document_blob = " ".join(x for x in [text_original or "", text] if x).strip()[:8000]
     classification_body = " ".join(x for x in [body_hint, document_blob] if x).strip() or None
+    classification_blob = build_classification_text_blob(
+        subject=subject,
+        body_preview=body_hint,
+        document_text=document_blob or None,
+        attachment_names=[name] if name else [],
+    )
 
     invoice_attachment_name = bool(re.search(r"anhang.*rg[-_]?nr|anhang_rg", name, re.IGNORECASE))
     invoice_attachment_text = bool(re.search(r"anhang\s+zur\s+rechnung", document_blob, re.IGNORECASE))
@@ -51,29 +60,58 @@ def classify_attachment_after_text(
             "validation_reasons": [],
         }
 
-    mail_heuristic = classify_mail_heuristic(
-        subject,
-        sender,
-        classification_body,
-        [name] if name else [],
-        document_text=document_blob or None,
-        db=db,
-    )
+    if db is not None:
+        mail_heuristic = classify_mail_heuristic_with_shadow(
+            db,
+            subject=subject,
+            sender=sender,
+            body_preview=classification_body,
+            attachment_names=[name] if name else [],
+            document_text=document_blob or None,
+        )
+    else:
+        from app.services.matchers.email_bool import classify_mail_heuristic
+
+        mail_heuristic = classify_mail_heuristic(
+            subject,
+            sender,
+            classification_body,
+            [name] if name else [],
+            document_text=document_blob or None,
+            db=db,
+        )
+
+    buzzword_code, buzzword_hits = match_doc_type_from_buzzwords(db, classification_blob)
 
     if not text:
+        if buzzword_code:
+            validated, validation_reasons = validate_classification_candidate(
+                buzzword_code,
+                text=classification_blob,
+                matched_terms=buzzword_hits or None,
+            )
+            if validated:
+                return {
+                    "classification_hint": validated,
+                    "classification_source": "buzzword_db+mail_context",
+                    "matcher_decision": None,
+                    "buzzword_hits": buzzword_hits,
+                    "validation_reasons": validation_reasons,
+                    "classification_hint_heuristic": mail_heuristic,
+                }
         return {
-            "classification_hint": mail_heuristic,
-            "classification_source": "mail_heuristic_no_text",
+            "classification_hint": buzzword_code or mail_heuristic,
+            "classification_source": "buzzword_db+mail_heuristic_no_text" if buzzword_code else "mail_heuristic_no_text",
             "matcher_decision": None,
-            "buzzword_hits": [],
+            "buzzword_hits": buzzword_hits,
             "validation_reasons": [],
+            "classification_hint_heuristic": mail_heuristic,
         }
 
-    buzzword_code, buzzword_hits = match_doc_type_from_buzzwords(db, document_blob)
     initial_code = buzzword_code or mail_heuristic
     initial_code, validation_reasons = validate_classification_candidate(
         initial_code,
-        text=document_blob,
+        text=classification_blob,
         matched_terms=buzzword_hits or None,
     )
     if not initial_code:
@@ -104,7 +142,7 @@ def classify_attachment_after_text(
     final_code = _decision_to_doc_type(decision, initial_code) or initial_code or mail_heuristic
     final_code, counter_reasons = validate_classification_candidate(
         final_code,
-        text=document_blob,
+        text=classification_blob,
         matched_terms=buzzword_hits or None,
     )
     validation_reasons.extend(counter_reasons)

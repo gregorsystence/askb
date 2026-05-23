@@ -2,11 +2,12 @@ import type { DocumentFormModule } from './types'
 
 export const timesheetFormModule: DocumentFormModule = {
   docTypeCodes: ['subcontractor_timesheet', 'customer_timesheet'],
-  fieldOrder: ['period_start', 'period_end', 'total_hours', 'notes'],
+  fieldOrder: ['period_start', 'period_end', 'total_hours', 'worker_name', 'notes'],
   fieldDefs: {
     period_start: { key: 'period_start', label: 'Zeitraum von', type: 'date' },
     period_end: { key: 'period_end', label: 'Zeitraum bis', type: 'date' },
     total_hours: { key: 'total_hours', label: 'Stunden gesamt', type: 'text' },
+    worker_name: { key: 'worker_name', label: 'Mitarbeiter / Name', type: 'text' },
     notes: { key: 'notes', label: 'Notizen', type: 'text' },
   },
 }

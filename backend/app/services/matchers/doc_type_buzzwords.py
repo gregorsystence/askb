@@ -61,6 +61,41 @@ def load_doc_type_buzzword_rows(db: Session) -> tuple[tuple[str, str, str, int, 
     )
 
 
+def build_classification_text_blob(
+    *,
+    subject: str | None = None,
+    body_preview: str | None = None,
+    document_text: str | None = None,
+    attachment_names: list[str] | None = None,
+) -> str:
+    """Single searchable blob: mail subject, body, attachment OCR/text, filenames."""
+    parts = [
+        str(subject or "").strip(),
+        str(body_preview or "").strip(),
+        str(document_text or "").strip(),
+        " ".join(str(name or "").strip() for name in (attachment_names or []) if str(name or "").strip()),
+    ]
+    return " ".join(part for part in parts if part).strip()[:12000]
+
+
+def match_doc_type_from_context(
+    db: Session | None,
+    *,
+    subject: str | None = None,
+    body_preview: str | None = None,
+    document_text: str | None = None,
+    attachment_names: list[str] | None = None,
+) -> tuple[str | None, list[str], str]:
+    blob = build_classification_text_blob(
+        subject=subject,
+        body_preview=body_preview,
+        document_text=document_text,
+        attachment_names=attachment_names,
+    )
+    code, hits = match_doc_type_from_buzzwords(db, blob)
+    return code, hits, blob
+
+
 def match_doc_type_from_buzzwords(db: Session | None, text: str) -> tuple[str | None, list[str]]:
     blob = str(text or "").strip()
     if not blob or db is None:
@@ -86,4 +121,10 @@ def clear_buzzword_cache() -> None:
     _compiled_patterns.cache_clear()
 
 
-__all__ = ["clear_buzzword_cache", "load_doc_type_buzzword_rows", "match_doc_type_from_buzzwords"]
+__all__ = [
+    "build_classification_text_blob",
+    "clear_buzzword_cache",
+    "load_doc_type_buzzword_rows",
+    "match_doc_type_from_buzzwords",
+    "match_doc_type_from_context",
+]

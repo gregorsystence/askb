@@ -1,4 +1,5 @@
 import { MatchTrafficLight } from './MatchTrafficLight'
+import { MailIdentityEnrichmentPanel } from './MailIdentityEnrichmentPanel'
 import {
   mailClassificationLabel,
   resolveMailClassificationCodeForRow,
@@ -25,33 +26,91 @@ function isMailClassificationValid(code, mailClassificationOptions = []) {
   return mailClassificationOptions.some((opt) => String(opt.value) === normalized)
 }
 
-/** Client fallback when API preview is missing (e.g. live-log row before hydration). */
-export function deriveMailMatchingFieldStatus(row, mailClassificationOptions = [], documentTypes = []) {
+/** Resolve contact id shown in the Prematch-Kontakt select. */
+export function resolveMailMatchingContactId(row, contactOptions = []) {
   const preview = row?.mail_matching_preview || {}
-  if (preview.field_status && Object.keys(preview.field_status).length > 0) {
-    return preview.field_status
-  }
-
+  const reasons = row?.matching_reasons || {}
   const entityKind = String(row?.entity_kind || '').trim()
   const prematchEntityId = String(row?.prematch_entity_id || '').trim()
-  const reasons = row?.matching_reasons || {}
   let contactId = String(
     preview.prematch_contact_id
     || reasons.prematch_contact_id
     || reasons.mandant_contact_id
     || '',
   ).trim()
+  const inheritedFromEntity = Boolean(
+    preview.prematch_contact_inherited_from_entity
+    || reasons.prematch_contact_inherited_from_entity,
+  )
+  if (!contactId && prematchEntityId) {
+    const entityDerived = contactOptions.find((opt) => String(opt.id) === prematchEntityId)
+    if (entityDerived || inheritedFromEntity || entityKind === 'subunternehmer') {
+      contactId = prematchEntityId
+    }
+  }
   if (!contactId && entityKind === 'subunternehmer' && prematchEntityId) {
     contactId = prematchEntityId
   }
+  return contactId
+}
+
+/** Derive traffic-light status from current row values (not stale live-log preview). */
+export function deriveMailMatchingFieldStatus(
+  row,
+  mailClassificationOptions = [],
+  documentTypes = [],
+  { contactOptions = [] } = {},
+) {
+  const preview = row?.mail_matching_preview || {}
+  const reasons = row?.matching_reasons || {}
+  const entityKind = String(row?.entity_kind || '').trim()
+  const prematchEntityId = String(row?.prematch_entity_id || '').trim()
+  const matchingStatus = String(row?.matching_status || '').trim()
+
+  const contactId = resolveMailMatchingContactId(row, contactOptions)
+  const contactInherited = Boolean(
+    reasons.prematch_contact_inherited_from_entity
+    || preview.prematch_contact_inherited_from_entity,
+  )
 
   const mailClass = resolveMailClassificationCode(row, documentTypes)
   const mailClassOk = isMailClassificationValid(mailClass, mailClassificationOptions)
 
+  const entityOk = Boolean(entityKind && entityKind !== 'unknown')
+  const prematchOk = Boolean(prematchEntityId)
+  const contactOk = Boolean(contactId)
+  const allSelectsFilled = entityOk && prematchOk && contactOk && Boolean(mailClass) && mailClassOk
+
+  if (allSelectsFilled) {
+    return {
+      entity_kind: 'match',
+      prematch_entity_id: 'match',
+      prematch_contact_id: 'match',
+      mail_classification: 'match',
+    }
+  }
+
+  const firmExactEmail = (
+    String(reasons.identity_source || preview.identity_source || '') === 'exact_email'
+    && ['kunde', 'lieferant', 'mandant', 'subunternehmer'].includes(entityKind)
+  )
+  const entityResolved = entityOk && prematchOk && (matchingStatus === 'matched' || firmExactEmail)
+
+  let contactStatus = 'pending'
+  if (contactOk || contactInherited || (firmExactEmail && !reasons.contact_create_suggested)) {
+    contactStatus = 'match'
+  } else if (reasons.contact_create_suggested && !contactOk) {
+    contactStatus = 'no_match'
+  }
+
+  const staleConflict = Boolean(reasons.identity_conflict || preview.identity_conflict)
+  const entityStatus = entityOk && prematchOk && (!staleConflict || entityResolved) ? 'match' : (entityOk ? 'pending' : 'no_match')
+  const prematchStatus = prematchOk && (!staleConflict || entityResolved) ? 'match' : (prematchOk ? 'pending' : 'no_match')
+
   return {
-    entity_kind: entityKind && entityKind !== 'unknown' ? 'match' : 'no_match',
-    prematch_entity_id: prematchEntityId ? 'match' : 'no_match',
-    prematch_contact_id: contactId ? 'match' : 'pending',
+    entity_kind: entityStatus,
+    prematch_entity_id: prematchStatus,
+    prematch_contact_id: contactStatus,
     mail_classification: mailClass
       ? (mailClassOk ? 'match' : 'no_match')
       : 'pending',
@@ -86,16 +145,8 @@ export function StageMatchingColumn({
 
   const entityKind = String(row?.entity_kind || 'unknown')
   const prematchEntityId = String(row?.prematch_entity_id || '')
-  const explicitContactId = String(
-    preview.prematch_contact_id
-    || row?.matching_reasons?.prematch_contact_id
-    || row?.matching_reasons?.mandant_contact_id
-    || '',
-  )
-  const inheritedContact = entityKind === 'subunternehmer'
-    && prematchEntityId
-    && !explicitContactId
-  const contactId = explicitContactId || (inheritedContact ? prematchEntityId : '')
+  const explicitContactId = resolveMailMatchingContactId(row, contactOptions)
+  let contactId = explicitContactId
   const mailClass = resolveMailClassificationCode(row, documentTypes)
   const docClassLabel = String(row?.classification_label_de || '').trim()
   const hasAttachments = Boolean(
@@ -190,6 +241,10 @@ export function StageMatchingColumn({
             Dokument: <span className="text-text-primary">{docClassLabel}</span>
           </p>
         ) : null}
+        <MailIdentityEnrichmentPanel
+          row={row}
+          onPatchRow={(rowId, patch) => onPatch(rowId, patch)}
+        />
       </div>
     </div>
   )

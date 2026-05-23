@@ -1,4 +1,5 @@
 import { MatchTrafficLight } from './MatchTrafficLight'
+import { deriveAttachmentMatchingFieldStatus as deriveAttachmentMatchingFieldStatusImpl } from './documentMatching'
 
 const ATTACHMENT_MATCH_KEYS = ['entity_kind', 'prematch_entity_id', 'prematch_contact_id', 'document_classification']
 
@@ -21,36 +22,8 @@ function MatchingFieldRow({ label, children, status }) {
   )
 }
 
-export function deriveAttachmentMatchingFieldStatus(preview, row, docClassificationOptions = []) {
-  if (preview?.field_status && Object.keys(preview.field_status).length > 0) {
-    return preview.field_status
-  }
-  const entityKind = String(preview?.entity_kind || row?.entity_kind || '').trim()
-  const prematchEntityId = String(preview?.prematch_entity_id || row?.prematch_entity_id || '').trim()
-  const reasons = row?.matching_reasons || {}
-  let contactId = String(
-    preview?.prematch_contact_id
-    || reasons.prematch_contact_id
-    || reasons.mandant_contact_id
-    || '',
-  ).trim()
-  if (!contactId && entityKind === 'subunternehmer' && prematchEntityId) {
-    contactId = prematchEntityId
-  }
-  const docClass = String(
-    preview?.document_classification
-    || preview?.extracted_classification
-    || '',
-  ).trim()
-  const docOk = docClass && docClass !== 'other'
-    && docClassificationOptions.some((opt) => String(opt.value) === docClass)
-
-  return {
-    entity_kind: entityKind && entityKind !== 'unknown' ? 'match' : 'no_match',
-    prematch_entity_id: prematchEntityId ? 'match' : 'no_match',
-    prematch_contact_id: contactId ? 'match' : 'pending',
-    document_classification: docClass ? (docOk ? 'match' : 'no_match') : 'pending',
-  }
+export function deriveAttachmentMatchingFieldStatus(preview, row, docClassificationOptions = [], attachment = null) {
+  return deriveAttachmentMatchingFieldStatusImpl(preview, row, docClassificationOptions, attachment)
 }
 
 /** Per-attachment matching: 4 select rows + ampel (Anhang-Block Spalte 2). */
@@ -67,7 +40,7 @@ export function StageAttachmentMatchingColumn({
   onPatchMail,
   onPatchAttachment,
 }) {
-  const fieldStatus = deriveAttachmentMatchingFieldStatus(preview, row, docClassificationOptions)
+  const fieldStatus = deriveAttachmentMatchingFieldStatus(preview, row, docClassificationOptions, attachment)
   const entityKind = String(row?.entity_kind || 'unknown')
   const prematchEntityId = String(row?.prematch_entity_id || '')
   const explicitContactId = String(

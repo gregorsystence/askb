@@ -284,6 +284,34 @@ export const mandantBanksApi = {
   update: (id, payload) => api.put(`/mandant-banks/${id}`, payload).then((r) => r.data),
 }
 
+export const bankingAccountsApi = {
+  list: (params = {}) => api.get('/banking-accounts', { params }).then((r) => r.data),
+  create: (payload) => api.post('/banking-accounts', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/banking-accounts/${id}`, payload).then((r) => r.data),
+  delete: (id) => api.delete(`/banking-accounts/${id}`).then((r) => r.data),
+}
+
+export const entityEmailsApi = {
+  list: (params = {}) => api.get('/entity-emails', { params }).then((r) => r.data),
+  create: (payload) => api.post('/entity-emails', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/entity-emails/${id}`, payload).then((r) => r.data),
+  delete: (id) => api.delete(`/entity-emails/${id}`).then((r) => r.data),
+}
+
+export const buzzwordsApi = {
+  list: (params = {}) => api.get('/buzzwords', { params }).then((r) => r.data),
+  create: (payload) => api.post('/buzzwords', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/buzzwords/${id}`, payload).then((r) => r.data),
+  delete: (id) => api.delete(`/buzzwords/${id}`).then((r) => r.data),
+}
+
+export const matchingRulesApi = {
+  list: () => api.get('/matching-rules').then((r) => r.data),
+  create: (payload) => api.post('/matching-rules', payload).then((r) => r.data),
+  update: (id, payload) => api.put(`/matching-rules/${id}`, payload).then((r) => r.data),
+  learn: (payload) => api.post('/matching-rules/learn-from-correction', payload).then((r) => r.data),
+}
+
 export const suppliersApi = {
   list: (params = {}) => api.get('/suppliers', { params }).then((r) => r.data),
   create: (payload) => api.post('/suppliers', payload).then((r) => r.data),
@@ -296,6 +324,15 @@ export const supplierContactsApi = {
   create: (payload) => api.post('/supplier-contacts', payload).then((r) => r.data),
   update: (id, payload) => api.put(`/supplier-contacts/${id}`, payload).then((r) => r.data),
   delete: (id) => api.delete(`/supplier-contacts/${id}`).then((r) => r.data),
+}
+
+export const formsApi = {
+  submit: (formCode, payload) =>
+    api.post(`/forms/${encodeURIComponent(formCode)}/submit`, payload).then((r) => r.data),
+  validate: (formCode, payload) =>
+    api.post(`/forms/${encodeURIComponent(formCode)}/validate`, payload).then((r) => r.data),
+  prefill: (formCode, payload) =>
+    api.post(`/forms/${encodeURIComponent(formCode)}/prefill`, payload).then((r) => r.data),
 }
 
 export const emailStageApi = {

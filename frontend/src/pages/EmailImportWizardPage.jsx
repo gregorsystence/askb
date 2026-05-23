@@ -10,12 +10,17 @@ import { StageMatchBars, percentFromFieldStatus } from '../components/mailstage/
 import { StageMatchingColumn, MAIL_MATCH_KEYS, deriveMailMatchingFieldStatus } from '../components/mailstage/StageMatchingColumn'
 import {
   StageAttachmentMatchingColumn,
-  ATTACHMENT_MATCH_KEYS,
   deriveAttachmentMatchingFieldStatus,
 } from '../components/mailstage/StageAttachmentMatchingColumn'
+import {
+  documentMatchPercentFromFieldStatus,
+  mergeDocumentMatchingSummary,
+  resolveRowDocumentMatchPercent,
+} from '../components/mailstage/documentMatching'
 import { formatEuroDE, formatMoneyDE, parseMoneyDE } from '../lib/currencyFormat'
 import { useBatchStatus } from '../app/BatchStatusContext'
 import { ClassificationWorkspace } from './email_import/ClassificationWorkspace'
+import { DocTypeBuzzwordInlinePanel } from './email_import/DocTypeBuzzwordInlinePanel'
 import { DocumentViewTabs } from './email_import/DocumentViewTabs'
 import { StageItemDetailPanel } from './email_import/StageItemDetailPanel'
 import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
@@ -57,6 +62,7 @@ const MATCHING_STATUS_OPTIONS = [
   { value: 'needs_review', label: 'Pruefen' },
   { value: 'matched', label: 'Gematcht' },
   { value: 'unmatched', label: 'Offen' },
+  { value: 'not_relevant', label: 'Nicht relevant' },
 ]
 const UI_REVISION = 'email-stage-recovery-r2'
 const BATCH_MAX = 50
@@ -87,9 +93,37 @@ const FULL_INVOICE_DOC_CODES = new Set([
   'eingangsrechnung_lieferant',
 ])
 
+const TIMESHEET_DOC_CODES = new Set(['subcontractor_timesheet', 'customer_timesheet'])
+
+const SCHEIN_DOC_CODES = new Set([
+  'a1',
+  'first_aid_certificate',
+  'trade_registration',
+  'forklift_license',
+  'lift_platform_license',
+  'welder_pass',
+  'insurance',
+  'tax_certificate',
+  'other_proof',
+  'su_scheine',
+])
+
+const NON_INVOICE_DOC_CODES = new Set([
+  ...TIMESHEET_DOC_CODES,
+  ...SCHEIN_DOC_CODES,
+  'purchase_order',
+  'order_attachment',
+  'contract',
+  'contract_attachment',
+  'bank_statement',
+  'construction_plan',
+  'other',
+])
+
 function isInvoiceClassification(classification, targetTable) {
   const key = String(classification || '').trim().toLowerCase()
   if (key === 'invoice_attachment') return false
+  if (NON_INVOICE_DOC_CODES.has(key)) return false
   if (FULL_INVOICE_DOC_CODES.has(key)) return true
   const target = String(targetTable || '').trim().toLowerCase()
   if (target === 'documents_invoices') return true
@@ -115,13 +149,20 @@ function isRechnungsanhangContext(row, attachment, attachments) {
   return effectiveAttachmentDocType(attachment, row, attachments) === 'invoice_attachment'
 }
 
+function isTimesheetContext(row, attachment, attachments) {
+  const code = String(effectiveAttachmentDocType(attachment, row, attachments) || '').trim().toLowerCase()
+  return TIMESHEET_DOC_CODES.has(code)
+}
+
 function isFullInvoiceContext(row, attachment, attachments) {
   const code = String(effectiveAttachmentDocType(attachment, row, attachments) || '').trim().toLowerCase()
-  if (!code) {
-    return isInvoiceClassification(row?.classification_type, row?.classification_target_table)
+  if (code) {
+    if (code === 'invoice_attachment') return false
+    if (NON_INVOICE_DOC_CODES.has(code)) return false
+    if (FULL_INVOICE_DOC_CODES.has(code)) return true
+    return code.includes('invoice') || code.includes('eingangsrechnung')
   }
-  return FULL_INVOICE_DOC_CODES.has(code)
-    || isInvoiceClassification(code, row?.classification_target_table)
+  return isInvoiceClassification(row?.classification_type, row?.classification_target_table)
 }
 
 function isOutgoingInvoiceContext(row, attachment, attachments) {
@@ -134,6 +175,30 @@ function isOutgoingInvoiceContext(row, attachment, attachments) {
 function rowHasMultipleAttachments(row, attachments) {
   if (Array.isArray(attachments) && attachments.length > 1) return true
   return Number(row?.attachment_count || 0) > 1
+}
+
+function buildDocumentFormValues(module, attachment) {
+  const prefill = attachment?.document_prefill || {}
+  const features = attachment?.extracted_features || {}
+  const typed = features?.typed_extraction?.fields || {}
+  const values = {}
+  for (const key of module.fieldOrder) {
+    values[key] = prefill[key] ?? typed[key] ?? ''
+  }
+  if ('total_hours' in values && !values.total_hours) {
+    values.total_hours = prefill.hours_total ?? typed.hours_total ?? ''
+  }
+  if ('worker_name' in values && !values.worker_name) {
+    values.worker_name = prefill.worker_name ?? typed.worker_name ?? ''
+  }
+  return values
+}
+
+function documentFormLabelForType(docTypeCode) {
+  const code = String(docTypeCode || '').trim().toLowerCase()
+  if (TIMESHEET_DOC_CODES.has(code)) return 'Stundenzettel-Felder'
+  if (SCHEIN_DOC_CODES.has(code)) return 'Schein-Felder'
+  return 'Dokument-Felder'
 }
 
 function subcontractorCompleteness(contractor) {
@@ -397,12 +462,22 @@ function rowDetectedDocumentLabel(row) {
   return row?.classification_label_de || code
 }
 
+function mergeMatchingReasons(...layers) {
+  const merged = {}
+  for (const layer of layers) {
+    if (!layer || typeof layer !== 'object') continue
+    Object.assign(merged, layer)
+  }
+  return merged
+}
+
 function mergeStageDbAndLive(dbRow, liveRow) {
   if (!dbRow) return liveRow
   if (!liveRow) return dbRow
   return {
     ...dbRow,
     ...liveRow,
+    matching_reasons: mergeMatchingReasons(dbRow.matching_reasons, liveRow.matching_reasons),
     matching_score: liveRow.matching_score ?? dbRow.matching_score,
     prematch_confidence: liveRow.prematch_confidence ?? dbRow.prematch_confidence,
     matching_quality: liveRow.matching_quality ?? dbRow.matching_quality,
@@ -424,12 +499,15 @@ function mergeStageDbAndLive(dbRow, liveRow) {
       ? liveRow.stage_ready_reason_codes
       : (dbRow.stage_ready_reason_codes || []),
     mail_matching_preview: liveRow.mail_matching_preview ?? dbRow.mail_matching_preview,
-    document_matching_summary: liveRow.document_matching_summary ?? dbRow.document_matching_summary,
+    document_matching_summary: mergeDocumentMatchingSummary(
+      liveRow.document_matching_summary,
+      dbRow.document_matching_summary,
+    ),
     is_ready_for_stage_list: liveRow.is_ready_for_stage_list ?? dbRow.is_ready_for_stage_list,
   }
 }
 
-function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
+function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null, matchingSnapshot = null) {
   const stageItemId = String(liveItem?.stage_item_id || hydrated?.id || '').trim()
   if (!stageItemId) return null
   const sender = String(liveItem?.sender || '').trim()
@@ -477,9 +555,16 @@ function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
     source_folder_name: liveItem.source_folder_name || hydrated.source_folder_name,
     source_folder_path: liveItem.source_folder_path || hydrated.source_folder_path,
     direction: liveItem.direction || hydrated.direction,
-    matching_reasons: liveItem.matching_reasons || hydrated.matching_reasons || {},
-    mail_matching_preview: liveItem.mail_matching_preview || hydrated.mail_matching_preview || null,
-    document_matching_summary: liveItem.document_matching_summary || hydrated.document_matching_summary || null,
+    matching_reasons: mergeMatchingReasons(
+      hydrated.matching_reasons,
+      liveItem.matching_reasons,
+      matchingSnapshot?.matching_reasons,
+    ),
+    mail_matching_preview: matchingSnapshot?.mail_matching_preview || liveItem.mail_matching_preview || hydrated.mail_matching_preview || null,
+    document_matching_summary: mergeDocumentMatchingSummary(
+      liveItem.document_matching_summary,
+      hydrated.document_matching_summary,
+    ),
     invoice_fillable_count: Math.max(
       Number(liveItem.invoice_fillable_count || 0),
       Number(hydrated.invoice_fillable_count || 0),
@@ -749,6 +834,19 @@ function enrichmentsBlockCommit(row, approvedMap) {
   return pending.some((_, idx) => !approvedMap[enrichmentKey(row.id, idx)])
 }
 
+function rowCommitEligible(row, forceCommitOverrides = {}) {
+  if (forceCommitOverrides[row?.id]) return true
+  const preview = row?.mail_matching_preview || {}
+  const reasons = row?.matching_reasons || {}
+  const eligible = preview.commit_eligible ?? reasons.commit_eligible
+  if (eligible === false) return false
+  return true
+}
+
+function identityBlocksCommit(row, forceCommitOverrides = {}) {
+  return !rowCommitEligible(row, forceCommitOverrides)
+}
+
 export function EmailImportWizardPage() {
   const qc = useQueryClient()
   const [q, setQ] = useState('')
@@ -774,6 +872,8 @@ export function EmailImportWizardPage() {
   const [commitProgress, setCommitProgress] = useState(null)
   const [commitInFlight, setCommitInFlight] = useState(false)
   const [approvedEnrichments, setApprovedEnrichments] = useState({})
+  const [forceCommitOverrides, setForceCommitOverrides] = useState({})
+  const [matchingSnapshotById, setMatchingSnapshotById] = useState({})
   const commitInFlightRef = useRef(false)
   const [expandedId, setExpandedId] = useState(null)
   const [selectedIds, setSelectedIds] = useState(() => new Set())
@@ -1104,6 +1204,15 @@ export function EmailImportWizardPage() {
           return { ...prev, [idKey]: { fields: merged } }
         })
       }
+      if (idKey && data && (data.mail_matching_preview || data.matching_reasons)) {
+        setMatchingSnapshotById((prev) => ({
+          ...prev,
+          [idKey]: {
+            mail_matching_preview: data.mail_matching_preview ?? prev[idKey]?.mail_matching_preview,
+            matching_reasons: data.matching_reasons ?? prev[idKey]?.matching_reasons,
+          },
+        }))
+      }
       if (expandedId) {
         qc.invalidateQueries({ queryKey: ['email-stage-item-hydration', expandedId] })
         if (patchedKeys.includes('classification_type')) {
@@ -1366,6 +1475,7 @@ export function EmailImportWizardPage() {
           live,
           hydrated,
           idKey ? userEditsById[idKey] : null,
+          idKey ? matchingSnapshotById[idKey] : null,
         )
       })
       .filter(Boolean)
@@ -1397,6 +1507,7 @@ export function EmailImportWizardPage() {
     reconnectListQuery.data?.items,
     hydratedById,
     userEditsById,
+    matchingSnapshotById,
     dismissedStageIds,
     runStatus,
   ])
@@ -1802,6 +1913,22 @@ export function EmailImportWizardPage() {
           id: sc.id,
           label: formatContactLabel(sc, formatSupplierLabel(supplierById.get(String(sc.supplier_id)))),
         }))
+      if (prematchId) {
+        const supplier = supplierById.get(prematchId)
+        if (supplier) {
+          const first = String(supplier.first_name || '').trim()
+          const last = String(supplier.name || '').trim()
+          if (first || last) {
+            const entityPersonLabel = formatContactLabel(
+              { first_name: first, last_name: last, email: supplier.email },
+              formatSupplierLabel(supplier),
+            )
+            if (!choices.some((choice) => String(choice.id) === prematchId)) {
+              choices = [{ id: prematchId, label: entityPersonLabel }, ...choices]
+            }
+          }
+        }
+      }
     } else if (parentKind === 'mandant') {
       choices = (mandantContactsQuery.data || [])
         .filter((mc) => !prematchId || String(mc.mandant_id) === prematchId)
@@ -2020,19 +2147,13 @@ export function EmailImportWizardPage() {
     setInvoiceAttachmentForm(null)
     setDocumentForm((prev) => {
       if (prev?.formKey === formKey) return prev
-      const prefill = att?.document_prefill || {}
+      const module = resolveDocumentFormModule(attType)
       return {
         rowId: expandedRow.id,
         attachmentId: att.id,
         formKey,
-        values: {
-          document_number: prefill.document_number || '',
-          issuer_name: prefill.issuer_name || '',
-          issue_date: prefill.issue_date || '',
-          valid_from: prefill.valid_from || '',
-          valid_until: prefill.valid_until || '',
-          notes: prefill.notes || '',
-        },
+        docTypeCode: attType,
+        values: buildDocumentFormValues(module, att),
       }
     })
   }, [
@@ -2357,18 +2478,13 @@ export function EmailImportWizardPage() {
   }
 
   function startDocumentForm(row, attachment) {
-    const prefill = attachment?.document_prefill || {}
+    const docTypeCode = attachmentClassificationSelectValue(attachment, row)
+    const module = resolveDocumentFormModule(docTypeCode)
     setDocumentForm({
       rowId: row.id,
       attachmentId: attachment.id,
-      values: {
-        document_number: prefill.document_number || '',
-        issuer_name: prefill.issuer_name || '',
-        issue_date: prefill.issue_date || '',
-        valid_from: prefill.valid_from || '',
-        valid_until: prefill.valid_until || '',
-        notes: prefill.notes || '',
-      },
+      docTypeCode,
+      values: buildDocumentFormValues(module, attachment),
     })
   }
 
@@ -2844,11 +2960,16 @@ export function EmailImportWizardPage() {
                 const hierarchyStep = matchingHierarchyStep(row)
                 const expanded = expandedId === row.id
                 const liveMail = liveMailByMessageId.get(String(row.message_id))
-                const mailFieldStatus = deriveMailMatchingFieldStatus(row, mailClassificationOptions, documentTypes)
-                const mailMatchPercent = percentFromFieldStatus(mailFieldStatus, MAIL_MATCH_KEYS, {
-                  optionalKeys: ['prematch_contact_id'],
-                })
-                const documentMatchPercent = Number(row?.document_matching_summary?.percent ?? 0)
+                const mailFieldStatus = deriveMailMatchingFieldStatus(
+                  row,
+                  mailClassificationOptions,
+                  documentTypes,
+                  { contactOptions },
+                )
+                const mailMatchPercent = percentFromFieldStatus(mailFieldStatus, MAIL_MATCH_KEYS)
+                const displayMatchPercent = mailMatchPercent
+                const displayMatchQuality = mailMatchPercent >= 90 ? 'green' : mailMatchPercent >= 55 ? 'yellow' : 'red'
+                const documentMatchPercent = resolveRowDocumentMatchPercent(row)
                 const detectedDocLabel = rowDetectedDocumentLabel(row)
                 const hasAttachments = Boolean(
                   row.has_attachments
@@ -2958,13 +3079,9 @@ export function EmailImportWizardPage() {
                           ))}
                         </select>
                         <div className="mt-1 flex items-center gap-1">
-                          <span className={qualityBadgeClass(row.matching_quality)}>{row.matching_quality || 'n/a'}</span>
+                          <span className={qualityBadgeClass(displayMatchQuality)}>{displayMatchQuality}</span>
                           <span className="text-[10px] text-text-muted">
-                            {row.matching_score != null
-                              ? `${Math.round(Number(row.matching_score) * 100)}%`
-                              : row.prematch_confidence != null
-                                ? `${Math.round(Number(row.prematch_confidence) * 100)}%`
-                                : '—'}
+                            {`${displayMatchPercent}%`}
                           </span>
                         </div>
                         {rowBatchConflictBadge(row) ? (
@@ -2994,10 +3111,29 @@ export function EmailImportWizardPage() {
                           type="button"
                           className="rounded border border-success/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-success hover:bg-success/10"
                           onClick={() => runSequentialCommit([row.id])}
-                          disabled={commitLocked || enrichmentsBlockCommit(row, approvedEnrichments)}
+                          disabled={
+                            commitLocked
+                            || enrichmentsBlockCommit(row, approvedEnrichments)
+                            || identityBlocksCommit(row, forceCommitOverrides)
+                          }
                         >
                           Commit (1)
                         </button>
+                        {identityBlocksCommit(row, forceCommitOverrides) ? (
+                          <label className="mt-1 flex items-center gap-1 text-[10px] text-warning">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(forceCommitOverrides[row.id])}
+                              onChange={(event) =>
+                                setForceCommitOverrides((prev) => ({
+                                  ...prev,
+                                  [row.id]: event.target.checked,
+                                }))
+                              }
+                            />
+                            Trotzdem committen
+                          </label>
+                        ) : null}
                       </td>
                     </tr>
                     {expanded && (
@@ -3111,16 +3247,15 @@ export function EmailImportWizardPage() {
                                   )
                                   const docClassOptions = attachmentClassificationSelectOptionsForRow(row, a)
                                   const docClassValue = attachmentClassificationSelectValue(a, row)
+                                  const entityChoices = entityChoicesForRow(row)
                                   const attachmentFieldStatus = deriveAttachmentMatchingFieldStatus(
                                     attachmentPreview,
                                     row,
                                     docClassOptions,
+                                    a,
                                   )
-                                  const attachmentMatchPercent = percentFromFieldStatus(
-                                    attachmentFieldStatus,
-                                    ATTACHMENT_MATCH_KEYS,
-                                    { optionalKeys: ['prematch_contact_id'] },
-                                  )
+                                  const attachmentMatchPercent = documentMatchPercentFromFieldStatus(attachmentFieldStatus)
+                                    ?? resolveRowDocumentMatchPercent(row)
                                   return (
                                   <div key={a.id} className="rounded border border-border-glow/40 bg-bg-base/30 px-3 py-2">
                                     <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(260px,1fr)_minmax(140px,180px)]">
@@ -3165,7 +3300,7 @@ export function EmailImportWizardPage() {
                                     {a.analysis_error && (
                                       <p className="text-warning break-all">Analysefehler: {a.analysis_error}</p>
                                     )}
-                                    {(isFullInvoiceContext(row, a, attachmentsQuery.data) || isRechnungsanhangContext(row, a, attachmentsQuery.data)) && (
+                                    {(isFullInvoiceContext(row, a, attachmentsQuery.data) || isRechnungsanhangContext(row, a, attachmentsQuery.data)) ? (
                                       <>
                                         <p className="text-text-muted">
                                           Rechnungsfelder befüllbar: {a.invoice_fillable_count || 0}/{a.invoice_fillable_total || 0}
@@ -3176,6 +3311,10 @@ export function EmailImportWizardPage() {
                                           </p>
                                         )}
                                       </>
+                                    ) : (
+                                      <p className="text-text-muted">
+                                        {documentFormLabelForType(docClassValue)} befüllbar: {a.document_fillable_count || 0}/{a.document_fillable_total || 0}
+                                      </p>
                                     )}
                                     {a.is_broken && (
                                       <p className="text-danger">Anhang ist als broken markiert (Datei fehlt/defekt).</p>
@@ -3184,6 +3323,12 @@ export function EmailImportWizardPage() {
                                       <p className="text-success">Duplikat-Datei ist ueber vorhandenes Dokument aufloesbar.</p>
                                     )}
                                     <p className="text-text-muted break-all">Klassifizierung-Hinweis: {a.extracted_classification || '—'}</p>
+                                    <DocTypeBuzzwordInlinePanel
+                                      row={row}
+                                      attachment={a}
+                                      docClassificationOptions={docClassOptions}
+                                      docClassificationValue={docClassValue}
+                                    />
                                     {a.translation_text_de && (
                                       <p className="text-text-muted break-all">Übersetzung (DE): {clip(a.translation_text_de, 220)}</p>
                                     )}
@@ -3303,7 +3448,9 @@ export function EmailImportWizardPage() {
                                         ? 'Inline-Rechnungsanhang'
                                         : isFullInvoiceContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data)
                                           ? 'Inline-Rechnungsklassifizierung'
-                                          : 'Inline-Dokumentklassifizierung'}
+                                          : isTimesheetContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data)
+                                            ? 'Inline-Stundenzettel'
+                                            : 'Inline-Dokumentklassifizierung'}
                                     </p>
                                     <div className="mt-2 grid gap-3 lg:grid-cols-2">
                                       <div className="rounded border border-border-glow/40 bg-bg-base/20 p-2">
@@ -3569,7 +3716,13 @@ export function EmailImportWizardPage() {
                                         ) : (
                                           <>
                                             <p className="mb-2 text-xs text-text-muted">
-                                              Dokument-Klassifizierung (Documents-Logik) für {attachmentClassificationSelectValue((attachmentsQuery.data || []).find((x) => x.id === a.id) || a, row) || 'nicht gesetzt'}
+                                              {documentFormLabelForType(
+                                                attachmentClassificationSelectValue((attachmentsQuery.data || []).find((x) => x.id === a.id) || a, row),
+                                              )}{' '}
+                                              für{' '}
+                                              {attachmentClassificationSelectValue((attachmentsQuery.data || []).find((x) => x.id === a.id) || a, row) || 'nicht gesetzt'}
+                                              {' — '}
+                                              {currentAttachment?.document_fillable_count || 0}/{currentAttachment?.document_fillable_total || 0} befüllbar
                                             </p>
                                             <div className="grid gap-2 md:grid-cols-2">
                                               <label className="flex flex-col gap-1">
@@ -3695,7 +3848,8 @@ export function EmailImportWizardPage() {
                                                 <>
                                                   <DocumentFormRenderer
                                                     module={resolveDocumentFormModule(
-                                                      attachmentClassificationSelectValue((attachmentsQuery.data || []).find((x) => x.id === a.id) || a, row),
+                                                      documentForm.docTypeCode
+                                                      || attachmentClassificationSelectValue((attachmentsQuery.data || []).find((x) => x.id === a.id) || a, row),
                                                     )}
                                                     values={documentForm.values}
                                                     fieldMeta={currentAttachment?.document_field_meta || {}}

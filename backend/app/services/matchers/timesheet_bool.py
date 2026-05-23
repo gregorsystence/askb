@@ -14,6 +14,8 @@ _TIMESHEET_TYPE_LABELS = (
     "stundenzettel",
     "stundenliste",
     "stundennachweis",
+    "stundennachweise",
+    "stundenabrechnung",
     "timesheet",
     "karta pracy",
     "wykaz godzin",
