@@ -224,7 +224,7 @@ def _looks_like_invoice_document(blob: str) -> bool:
     has_invoice_word = any(token in low for token in ("rechnung", "invoice", "faktura"))
     has_invoice_number = bool(
         re.search(
-            r"(?:rechnungs(?:nummer|nr\.?|[-\s]?nr)|invoice(?:\s+number|\s+no\.?)?|faktura(?:\s+nr\.?)?|numer\s+faktury)\s*[:#\-]?\s*[A-Z0-9][A-Z0-9/.\-]{2,}",
+            r"(?:rechnungs(?:nummer|nr\.?|[-\s]?nr)|invoice(?:\s+number|\s+no\.?)?|faktura(?:\s+nr\.?)?|rechnung(?:\s+nummer)?|numer\s+faktury)\s*[:#\-]?\s*(?:fv\s*)?[0-9]{1,4}[./-][0-9]",
             low,
             flags=re.I,
         )
@@ -283,6 +283,14 @@ def validate_classification_candidate(
             return inferred, reasons
         reasons.append(f"counter_validation:{code}_invoice_document->subcontractor_invoice")
         return "subcontractor_invoice", reasons
+
+    if code == "tax_certificate" and invoice_like:
+        inferred = infer_classification_from_text(blob)
+        if inferred and "invoice" in inferred:
+            reasons.append(f"counter_validation:tax_certificate_invoice_document->{inferred}")
+            return inferred, reasons
+        reasons.append("counter_validation:tax_certificate_invoice_document->supplier_invoice")
+        return "supplier_invoice", reasons
 
     if terms and all(t in _STANDALONE_WEAK_TERMS for t in terms):
         reasons.append("standalone_weak_term_rejected")

@@ -8,6 +8,7 @@ from typing import Any
 import requests
 
 from app.core.config import get_settings
+from app.services.mail_body import html_to_plain_text
 
 
 settings = get_settings()
@@ -18,9 +19,18 @@ class GraphMailError(RuntimeError):
 
 
 @dataclass
+class GraphMessageBody:
+    content_type: str
+    plain_text: str
+    html: str | None = None
+    preview: str | None = None
+
+
+@dataclass
 class GraphMessage:
     id: str
     internet_message_id: str | None
+    conversation_id: str | None
     subject: str | None
     sender_name: str | None
     sender_email: str | None
@@ -117,7 +127,7 @@ class GraphMailClient:
             return {}
 
     _GRAPH_MESSAGE_SELECT = (
-        "id,internetMessageId,subject,from,toRecipients,ccRecipients,"
+        "id,internetMessageId,conversationId,subject,from,toRecipients,ccRecipients,"
         "receivedDateTime,sentDateTime,bodyPreview,hasAttachments,parentFolderId"
     )
 
@@ -145,6 +155,7 @@ class GraphMailClient:
         return GraphMessage(
             id=str(raw.get("id") or ""),
             internet_message_id=raw.get("internetMessageId"),
+            conversation_id=raw.get("conversationId"),
             subject=raw.get("subject"),
             sender_name=email_address.get("name"),
             sender_email=email_address.get("address"),
@@ -195,17 +206,20 @@ class GraphMailClient:
         comment_html: str | None = None,
         attachments: list[dict[str, Any]] | None = None,
     ) -> None:
-        body: dict[str, Any] = {"comment": comment or ""}
-        if comment_html:
-            body["message"] = {
-                "body": {
-                    "contentType": "HTML",
-                    "content": comment_html,
+        # Graph rejects payloads that set both `comment` and `message.body`.
+        if comment_html or attachments:
+            body: dict[str, Any] = {
+                "message": {
+                    "body": {
+                        "contentType": "HTML" if comment_html else "Text",
+                        "content": comment_html if comment_html else (comment or ""),
+                    }
                 }
             }
-        if attachments:
-            body.setdefault("message", {})
-            body["message"]["attachments"] = attachments
+            if attachments:
+                body["message"]["attachments"] = attachments
+        else:
+            body = {"comment": comment or ""}
         self._request("POST", f"/users/{mailbox}/messages/{message_id}/reply", json=body)
 
     @staticmethod
@@ -321,6 +335,34 @@ class GraphMailClient:
         if not isinstance(payload, dict) or not payload.get("id"):
             raise GraphMailError(f"Graph message not found: {message_id}")
         return self._to_message(payload)
+
+    def fetch_message_body(self, mailbox: str, message_id: str) -> GraphMessageBody:
+        payload = self._request(
+            "GET",
+            f"/users/{mailbox}/messages/{message_id}",
+            params={"$select": "body,bodyPreview"},
+        )
+        if not isinstance(payload, dict) or not payload.get("id"):
+            raise GraphMailError(f"Graph message not found: {message_id}")
+        body_obj = payload.get("body") if isinstance(payload.get("body"), dict) else {}
+        content_type = str(body_obj.get("contentType") or "text").strip().lower()
+        raw_content = str(body_obj.get("content") or "")
+        preview = str(payload.get("bodyPreview") or "").strip() or None
+        if content_type == "html":
+            plain = html_to_plain_text(raw_content)
+            return GraphMessageBody(
+                content_type="html",
+                plain_text=plain,
+                html=raw_content,
+                preview=preview,
+            )
+        plain = raw_content.strip()
+        return GraphMessageBody(
+            content_type="text",
+            plain_text=plain,
+            html=None,
+            preview=preview,
+        )
 
     def list_messages_with_attachments(
         self,

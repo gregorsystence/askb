@@ -143,6 +143,35 @@ def test_microsoft_summary_amounts() -> None:
     assert breakdown.get("tax_exchange") is False
 
 
+def test_microsoft_summary_amounts_user_regression() -> None:
+    text = """
+    Abrechnungszusammenfassung
+    Gebühren: 31,75
+    Rabatte: 0,00
+    Guthaben: 0,00
+    MwSt.: 6,03
+    Summe: 37,78
+    """
+    breakdown = extract_invoice_amount_breakdown(text)
+    assert breakdown.get("net") == "31.75"
+    assert breakdown.get("vat") == "6.03"
+    assert breakdown.get("gross") == "37.78"
+    out = reconcile_invoice_amount_fields(
+        {
+            "value_gross_euro": "37.78",
+            "value_net_euro": "37.78",
+            "value_vat_euro": None,
+            "tax_exchange": True,
+        },
+        currency="EUR",
+        text=text,
+    )
+    assert out["value_net_euro"] == "31.75"
+    assert out["value_vat_euro"] == "6.03"
+    assert out["value_gross_euro"] == "37.78"
+    assert out["tax_exchange"] is False
+
+
 def main() -> None:
     test_dual_currency_prefers_eur_amounts()
     test_pln_only_invoice()
@@ -154,6 +183,7 @@ def main() -> None:
     test_pln_summary_table_amounts()
     test_reverse_charge_forces_net_equals_gross_even_with_wrong_net()
     test_microsoft_summary_amounts()
+    test_microsoft_summary_amounts_user_regression()
     print("invoice_amount_heuristic_smoke_ok")
 
 

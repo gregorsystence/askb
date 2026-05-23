@@ -27,6 +27,8 @@ def reclassify_preview(
         return run_reclassification(db, request=payload, mode="preview", user_id=user.id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.post("/apply", response_model=ReclassificationResponse)
@@ -39,6 +41,8 @@ def reclassify_apply(
         return run_reclassification(db, request=payload, mode="apply", user_id=user.id)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.post("/batch/preview", response_model=ReclassificationBatchResponse)

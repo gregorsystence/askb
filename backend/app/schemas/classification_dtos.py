@@ -101,6 +101,13 @@ class InvoiceClassificationDTO(_Base):
     recipient_country: Optional[str] = None
     storage_data_table: str = "documents_invoices"
     finalize_contract_complete: bool = False
+    is_correction: Optional[bool] = None
+    duplicate_group_id: Optional[str] = None
+    resolution_role: Optional[str] = None
+    resolution_score: Optional[float] = None
+    resolution_reasons: list[str] = Field(default_factory=list)
+    invoice_correct: Optional[bool] = None
+    invoice_correct_reasons: list[str] = Field(default_factory=list)
 
 
 class CertificateClassificationDTO(_Base):

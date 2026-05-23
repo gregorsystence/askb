@@ -7,6 +7,14 @@ import { ClassificationWorkspace } from './email_import/ClassificationWorkspace'
 import { DocumentViewTabs } from './email_import/DocumentViewTabs'
 import { StageItemDetailPanel } from './email_import/StageItemDetailPanel'
 import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
+import { DocumentFormRenderer } from '../features/document-forms/DocumentFormRenderer'
+import { invoiceIncomingFormModule } from '../features/document-forms/invoiceIncomingForm'
+import { invoiceAttachmentFormModule } from '../features/document-forms/invoiceAttachmentForm'
+import { resolveDocumentFormModule } from '../features/document-forms/registry'
+import {
+  createEntityModalTitle,
+  orderedCreateEntityFields,
+} from './email_import/adding_while_classification'
 
 const ENTITY_OPTIONS = [
   { value: 'unknown', label: 'Unbekannt' },
@@ -56,60 +64,61 @@ function clip(value, max = 140) {
   return `${text.slice(0, max)}…`
 }
 
-function actionButtonsForClassification(classification, row) {
-  let actions
-  if (classification === 'subcontractor_timesheet' || classification === 'stundenzettel_subunternehmer') {
-    actions = ['link_entity', 'create_subunternehmer']
-  } else if (classification === 'other_proof' || classification === 'scheine_subunternehmer') {
-    actions = ['mark_schein_processed', 'link_entity', 'create_subunternehmer']
-  } else if (classification === 'subcontractor_invoice' || classification === 'eingangsrechnung_subunternehmer') {
-    actions = ['create_eingangsrechnung', 'link_entity', 'create_subunternehmer', 'create_lieferant', 'create_lieferantenkontakt']
-  } else if (classification === 'supplier_invoice' || classification === 'eingangsrechnung_lieferant') {
-    actions = ['link_entity', 'create_lieferant', 'create_lieferantenkontakt']
-  } else if (classification === 'mahnungseingang') {
-    actions = ['mark_mahnung', 'link_entity']
-  } else if (classification === 'customer_timesheet' || classification === 'stundenabrechnung_kunde') {
-    actions = ['link_entity', 'create_kunde', 'create_mandant', 'create_kundenkontakt']
-  } else if (classification === 'purchase_order' || classification === 'bestellung_kunde') {
-    actions = ['link_entity', 'create_kunde', 'create_mandant', 'create_kundenkontakt', 'create_subunternehmer']
-  } else if (classification === 'bank_statement') {
-    actions = ['link_entity', 'create_mandant']
-  } else if (classification === 'contract') {
-    actions = ['link_entity', 'create_kunde', 'create_mandant', 'create_lieferant', 'create_kundenkontakt', 'create_lieferantenkontakt']
-  } else {
-    actions = ['link_entity', 'create_subunternehmer', 'create_kunde', 'create_mandant', 'create_lieferant', 'create_kundenkontakt', 'create_lieferantenkontakt']
-  }
-  if (row?.entity_kind === 'subunternehmer' && row?.prematch_entity_id && !actions.includes('create_subunternehmerkontakt')) {
-    actions = [...actions, 'create_subunternehmerkontakt']
-  }
-  return actions
-}
+const FULL_INVOICE_DOC_CODES = new Set([
+  'subcontractor_invoice',
+  'supplier_invoice',
+  'ausgangsrechnung',
+  'eingangsrechnung_subunternehmer',
+  'eingangsrechnung_lieferant',
+])
 
 function isInvoiceClassification(classification, targetTable) {
+  const key = String(classification || '').trim().toLowerCase()
+  if (key === 'invoice_attachment') return false
+  if (FULL_INVOICE_DOC_CODES.has(key)) return true
   const target = String(targetTable || '').trim().toLowerCase()
   if (target === 'documents_invoices') return true
-  const key = String(classification || '').trim().toLowerCase()
-  return key.includes('invoice') || key.includes('eingangsrechnung')
+  return (key.includes('invoice') || key.includes('eingangsrechnung')) && key !== 'invoice_attachment'
 }
 
-function attachmentClassificationType(attachment, row) {
-  return (
+function effectiveAttachmentDocType(attachment, row, attachments) {
+  const attCls = String(
     attachment?.extracted_classification
     || attachment?.classification_hint
-    || row?.classification_type
-    || ''
-  )
+    || '',
+  ).trim()
+  if (attCls) return attCls
+  if (rowHasMultipleAttachments(row, attachments)) return ''
+  return String(row?.classification_type || '').trim()
 }
 
-function isInvoiceAttachmentContext(row, attachment) {
-  const rowCls = String(row?.classification_type || '').trim()
-  if (rowCls && isInvoiceClassification(rowCls, row?.classification_target_table)) {
-    return true
+function attachmentClassificationType(attachment, row, attachments) {
+  return effectiveAttachmentDocType(attachment, row, attachments)
+}
+
+function isRechnungsanhangContext(row, attachment, attachments) {
+  return effectiveAttachmentDocType(attachment, row, attachments) === 'invoice_attachment'
+}
+
+function isFullInvoiceContext(row, attachment, attachments) {
+  const code = String(effectiveAttachmentDocType(attachment, row, attachments) || '').trim().toLowerCase()
+  if (!code) {
+    return isInvoiceClassification(row?.classification_type, row?.classification_target_table)
   }
-  return isInvoiceClassification(
-    attachmentClassificationType(attachment, row),
-    row?.classification_target_table,
-  )
+  return FULL_INVOICE_DOC_CODES.has(code)
+    || isInvoiceClassification(code, row?.classification_target_table)
+}
+
+function isOutgoingInvoiceContext(row, attachment, attachments) {
+  const code = String(effectiveAttachmentDocType(attachment, row, attachments) || '').trim().toLowerCase()
+  if (code === 'ausgangsrechnung') return true
+  const direction = String(row?.direction || row?.matching_reasons?.mail_direction || '').toLowerCase()
+  return direction === 'sent'
+}
+
+function rowHasMultipleAttachments(row, attachments) {
+  if (Array.isArray(attachments) && attachments.length > 1) return true
+  return Number(row?.attachment_count || 0) > 1
 }
 
 function subcontractorCompleteness(contractor) {
@@ -190,12 +199,6 @@ function isPdfNoTextLayerAttachment(attachment) {
   const analysis = String(attachment?.analysis_status || '').toLowerCase()
   return ['queued', 'failed', 'pending', 'processing'].includes(ocr)
     || ['pending', 'processing'].includes(analysis)
-}
-
-function commitWarningForRow(row) {
-  if (!row || !isInvoiceClassification(row.classification_type, row.storage_target_table)) return null
-  if (Number(row.invoice_fillable_count || 0) > 0) return null
-  return 'Rechnung erkannt, aber noch keine Felder extrahiert (Text leer / OCR ausstehend). Commit möglich, Daten können unvollständig sein.'
 }
 
 function qualityBadgeClass(quality) {
@@ -305,6 +308,9 @@ function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null) {
     sender_email: senderEmail || sender,
     sender_name: senderName,
     body_preview: liveItem.body_preview || hydrated.body_preview || '',
+    body_text: liveItem.body_text || hydrated.body_text || '',
+    body_html: liveItem.body_html || hydrated.body_html || '',
+    body_content_type: liveItem.body_content_type || hydrated.body_content_type || '',
     received_at: liveItem.received_at || hydrated.received_at,
     classification_type: liveItem.classification_type || hydrated.classification_type || 'other',
     classification_label_de: liveItem.classification_label_de || hydrated.classification_label_de,
@@ -344,6 +350,32 @@ function invoiceFieldStatusClass(state) {
   return 'rounded px-1.5 py-0.5 text-[10px] bg-bg-base/40 text-text-muted'
 }
 
+function rowBatchConflictBadge(row) {
+  const reasons = row?.matching_reasons || {}
+  if (reasons.batch_invoice_forward) {
+    return { label: 'Mehrere Rechnungen / Konflikt', tone: 'warning' }
+  }
+  if (reasons.attachment_class_conflict) {
+    return { label: 'Anhang-Konflikt', tone: 'warning' }
+  }
+  return null
+}
+
+function partySourceLabel(source) {
+  const map = {
+    db_contractor: 'SU-DB',
+    db_mandant_validated: 'Mandant-DB',
+    db_mandant: 'Mandant-DB',
+    db_mandant_contact_default: 'Kontakt-DB',
+    db_mandant_contact_validated: 'Kontakt-DB',
+    filename_hint: 'Dateiname',
+    ocr: 'OCR',
+    auto: 'Text',
+    llm: 'LLM',
+  }
+  return map[String(source || '').trim()] || source || 'manual'
+}
+
 const STRICT_FINALIZE_FIELDS = [
   'sender_company',
   'sender_street',
@@ -368,41 +400,10 @@ const STRICT_FINALIZE_FIELDS = [
   'tax_exchange',
 ]
 
-const MONEY_FIELDS = new Set(['value_net_euro', 'value_vat_euro', 'value_gross_euro'])
-const PERCENT_FIELDS = new Set(['value_vat_percent'])
-
-const INVOICE_FORM_FIELD_ORDER = [
-  'invoice_nr',
-  'invoice_date',
-  'tax_id',
-  'value_net_euro',
-  'value_gross_euro',
-  'value_vat_percent',
-  'value_vat_euro',
-  'tax_exchange',
-  'sender_name',
-  'sender_firstname',
-  'sender_company',
-  'sender_street',
-  'sender_hausnr',
-  'sender_plz',
-  'sender_city',
-  'sender_country',
-  'sender_email',
-  'recipient_name',
-  'recipient_firstname',
-  'recipient_company',
-  'recipient_street',
-  'recipient_hausnr',
-  'recipient_plz',
-  'recipient_city',
-  'recipient_country',
-  'sender_type',
-  'sender_reference_id',
-  'invoice_type',
-  'paid_status',
-  'classification_status',
-]
+const MONEY_FIELDS = invoiceIncomingFormModule.moneyFields || new Set(['value_net_euro', 'value_vat_euro', 'value_gross_euro'])
+const PERCENT_FIELDS = invoiceIncomingFormModule.percentFields || new Set(['value_vat_percent'])
+const INVOICE_FORM_FIELD_ORDER = invoiceIncomingFormModule.fieldOrder
+const INVOICE_ATTACHMENT_FORM_FIELD_ORDER = invoiceAttachmentFormModule.fieldOrder
 
 const SU_SCHEINE_DOC_CODES = new Set([
   'a1',
@@ -602,43 +603,6 @@ function prematchDisplayLabel(row, entityOptionsByKindMap) {
   return hit?.label || row?.prematch_label || '—'
 }
 
-function orderedCreateEntityFields(action) {
-  if (action === 'create_kundenkontakt') {
-    return ['customer_id', 'first_name', 'last_name', 'senderemail', 'phone', 'position']
-  }
-  if (action === 'create_lieferantenkontakt') {
-    return ['supplier_id', 'first_name', 'last_name', 'senderemail', 'phone', 'position']
-  }
-  if (action === 'create_subunternehmerkontakt') {
-    return ['contractor_id', 'first_name', 'last_name', 'senderemail', 'phone', 'position']
-  }
-  return [
-    'contractor_first_name',
-    'contractor_name',
-    'sendercompany',
-    'senderstreet',
-    'senderhausnr',
-    'senderplz',
-    'sendercity',
-    'sendercountry',
-    'senderemail',
-    'contractor_email_alt_1',
-    'contractor_email_alt_2',
-  ]
-}
-
-
-function createEntityModalTitle(action) {
-  if (action === 'create_subunternehmer') return 'Dienstleister anlegen'
-  if (action === 'create_lieferant') return 'Lieferant anlegen'
-  if (action === 'create_kundenkontakt') return 'Kundenkontakt anlegen'
-  if (action === 'create_lieferantenkontakt') return 'Lieferantenkontakt anlegen'
-  if (action === 'create_subunternehmerkontakt') return 'Subunternehmer-Kontakt anlegen'
-  if (action === 'create_kunde') return 'Kunde anlegen'
-  if (action === 'create_mandant') return 'Mandant anlegen'
-  return action || 'Übernahmeformular'
-}
-
 export function EmailImportWizardPage() {
   const qc = useQueryClient()
   const [q, setQ] = useState('')
@@ -670,9 +634,9 @@ export function EmailImportWizardPage() {
   const [activeAnalyzeAttachmentId, setActiveAnalyzeAttachmentId] = useState(null)
   const [createEntityForm, setCreateEntityForm] = useState(null)
   const [invoiceForm, setInvoiceForm] = useState(null)
+  const [invoiceAttachmentForm, setInvoiceAttachmentForm] = useState(null)
   const [documentForm, setDocumentForm] = useState(null)
   const [reclassifyDialog, setReclassifyDialog] = useState(null)
-  const [confirmErrorById, setConfirmErrorById] = useState({})
   const [hydratedById, setHydratedById] = useState({})
   // Local user edits per stage item — these always win over Live-Log polls so
   // the table never snaps a manual select back to a stale poll snapshot.
@@ -760,7 +724,6 @@ export function EmailImportWizardPage() {
       setSelectedIds(new Set())
       setExpandedId(null)
       setSelectedAttachment(null)
-      setConfirmErrorById({})
       setDismissedStageIds(new Set())
       setHydratedById({})
       setUserEditsById({})
@@ -911,9 +874,19 @@ export function EmailImportWizardPage() {
     queryKey: ['email-stage-attachments', expandedId],
     queryFn: () => emailStageApi.listAttachments(expandedId),
     enabled: Boolean(expandedId),
+    staleTime: 10_000,
     retry: 3,
     retryDelay: (attempt) => Math.min(4000, 800 * (attempt + 1)),
-    refetchInterval: runQuery.data?.status === 'running' ? 3500 : false,
+    refetchInterval: (query) => {
+      if (runQuery.data?.status !== 'running') return false
+      const rows = query.state.data || []
+      const ocrPending = rows.some((row) => {
+        const ocr = String(row?.ocr_status || '').toLowerCase()
+        const analysis = String(row?.analysis_status || '').toLowerCase()
+        return ocr !== 'done' || analysis === 'processing' || analysis === 'pending'
+      })
+      return ocrPending ? 15_000 : false
+    },
     onSuccess: (rows) => {
       if (!expandedId || !rows?.length) return
       setSelectedAttachment((prev) => {
@@ -922,6 +895,19 @@ export function EmailImportWizardPage() {
       })
     },
   })
+
+  function formatAttachmentsLoadError(err) {
+    const detail = err?.response?.data?.detail
+    if (detail) return formatApiDetail(detail)
+    const message = String(err?.message || '').trim()
+    if (/network error/i.test(message)) {
+      return 'Verbindung zum Backend unterbrochen — bitte erneut laden (Backend evtl. neu gestartet).'
+    }
+    if (/timeout/i.test(message)) {
+      return `${message} — Anhänge-Liste dauert zu lange; bitte erneut versuchen.`
+    }
+    return message || 'unbekannt'
+  }
 
   const patchMutation = useMutation({
     mutationFn: ({ id, payload }) => emailStageApi.patchItem(id, payload),
@@ -1126,10 +1112,24 @@ export function EmailImportWizardPage() {
       setNotice(`Rechnungsformular Fehler: ${detail || err?.message || 'unbekannt'}`)
     },
   })
+  const upsertAttachmentInvoiceAttachmentMutation = useMutation({
+    mutationFn: ({ attachmentId, payload }) => emailStageApi.upsertAttachmentInvoiceAttachment(attachmentId, payload),
+    onSuccess: () => {
+      setNotice('Rechnungsanhang-Daten übernommen.')
+      qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
+    },
+    onError: (err) => {
+      setNotice(`Rechnungsanhang Fehler: ${formatApiDetail(err?.response?.data?.detail || err?.message || 'unbekannt')}`)
+    },
+  })
   const patchAttachmentMutation = useMutation({
     mutationFn: ({ attachmentId, payload }) => emailStageApi.patchAttachment(attachmentId, payload),
     onSuccess: () => {
+      setInvoiceForm(null)
+      setInvoiceAttachmentForm(null)
+      setDocumentForm(null)
       qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
+      qc.invalidateQueries({ queryKey: ['email-stage-classification-bundle', expandedId] })
       invalidateRunLiveQueries()
       if (expandedId) {
         qc.invalidateQueries({ queryKey: ['email-stage-item-hydration', expandedId] })
@@ -1223,7 +1223,7 @@ export function EmailImportWizardPage() {
     if (q.trim()) {
       const needle = q.trim().toLowerCase()
       rows = rows.filter((row) =>
-        [row.subject, row.sender_name, row.sender_email, row.body_preview, row.prematch_label, row.source_folder_name]
+        [row.subject, row.sender_name, row.sender_email, row.body_text, row.body_preview, row.prematch_label, row.source_folder_name]
           .some((val) => String(val || '').toLowerCase().includes(needle)),
       )
     }
@@ -1313,10 +1313,6 @@ export function EmailImportWizardPage() {
       for (let index = 0; index < ids.length; index += 1) {
         const id = ids[index]
         const row = stageAllRows.find((r) => String(r.stage_item_id || r.id || '') === id)
-        const commitWarn = commitWarningForRow(row)
-        if (commitWarn) {
-          setConfirmErrorById((prev) => ({ ...prev, [id]: commitWarn }))
-        }
         setCommitProgress((prev) => {
           if (!prev) return prev
           return {
@@ -1328,6 +1324,16 @@ export function EmailImportWizardPage() {
         })
 
         try {
+          if (row) {
+            const payload = {
+              classification_type: row.classification_type,
+              entity_kind: row.entity_kind,
+              prematch_entity_id: row.prematch_entity_id || null,
+              prematch_label: row.prematch_label || null,
+              matching_status: row.matching_status,
+            }
+            await emailStageApi.patchItem(id, payload)
+          }
           const data = await emailStageApi.commitBatch({ item_ids: [id], batch_size: 1 })
           const result =
             (data?.item_results || []).find((row) => String(row.stage_item_id) === id) ||
@@ -1506,6 +1512,24 @@ export function EmailImportWizardPage() {
     return code
   }
 
+  function attachmentClassificationSelectValue(attachment, row) {
+    const code = String(attachmentClassificationType(attachment, row, attachmentsQuery.data) || '').trim()
+    if (SU_SCHEINE_DOC_CODES.has(code)) return code
+    if (code === 'su_scheine') return 'other_proof'
+    return code || 'other'
+  }
+
+  function attachmentClassificationSelectOptionsForRow(row, attachment) {
+    const byValue = new Map(classificationOptions.map((opt) => [String(opt.value), opt]))
+    const attValue = attachmentClassificationSelectValue(attachment, row)
+    ensureClassificationOption(byValue, attValue, row)
+    let options = filterClassificationOptionsByEntityKind([...byValue.values()], row?.entity_kind)
+    if (row.entity_kind === 'subunternehmer' || SU_SCHEINE_DOC_CODES.has(attValue)) {
+      options = options.filter((opt) => opt.value !== 'su_scheine')
+    }
+    return options
+  }
+
   function entityChoicesForRow(row) {
     const entityKind = String(row?.entity_kind || 'unknown').trim()
     const choices = entityOptionsByKind[entityKind] || []
@@ -1626,13 +1650,45 @@ export function EmailImportWizardPage() {
     if (!expandedId || !selectedAttachment || !expandedRow) return
     const att = currentAttachment || selectedAttachment
     if (!att?.id) return
-    if (isInvoiceAttachmentContext(expandedRow, att)) {
+    const attType = effectiveAttachmentDocType(att, expandedRow, attachmentsQuery.data)
+    const formKey = `${att.id}:${attType}`
+    if (isRechnungsanhangContext(expandedRow, att, attachmentsQuery.data)) {
+      setInvoiceForm(null)
       setDocumentForm(null)
-      setInvoiceForm((prev) => {
-        if (prev?.attachmentId === att.id) return prev
-        const invoiceCurrency = String(att?.invoice_prefill?.currency || 'EUR').toUpperCase()
+      setInvoiceAttachmentForm((prev) => {
+        if (prev?.formKey === formKey) return prev
+        const prefill = att?.invoice_prefill || {}
+        const currency = String(prefill.currency || 'EUR').toUpperCase()
+        const lineItems = prefill.line_items
         return {
           attachmentId: att.id,
+          formKey,
+          currency,
+          values: {
+            invoice_nr: prefill.invoice_nr || '',
+            bestellnummer: prefill.bestellnummer || '',
+            projektnummer: prefill.projektnummer || '',
+            kostenart: prefill.kostenart || '',
+            value_net_euro: formatMoneyField(prefill.value_net_euro || '', currency),
+            currency,
+            line_items: lineItems ? JSON.stringify(lineItems, null, 2) : '',
+            notes: prefill.notes || '',
+            classification_status: 'not_finalized',
+          },
+        }
+      })
+      return
+    }
+    if (isFullInvoiceContext(expandedRow, att, attachmentsQuery.data)) {
+      setInvoiceAttachmentForm(null)
+      setDocumentForm(null)
+      setInvoiceForm((prev) => {
+        if (prev?.formKey === formKey) return prev
+        const invoiceCurrency = String(att?.invoice_prefill?.currency || 'EUR').toUpperCase()
+        const outgoing = isOutgoingInvoiceContext(expandedRow, att, attachmentsQuery.data)
+        return {
+          attachmentId: att.id,
+          formKey,
           currency: invoiceCurrency,
           values: {
             sender_type:
@@ -1644,7 +1700,7 @@ export function EmailImportWizardPage() {
                     ? 'kunde'
                     : 'subunternehmer',
             sender_reference_id: expandedRow?.prematch_entity_id || '',
-            invoice_type: 'incoming',
+            invoice_type: outgoing ? 'outgoing' : 'incoming',
             paid_status: 'open',
             classification_status: 'not_finalized',
             currency: invoiceCurrency,
@@ -1682,12 +1738,14 @@ export function EmailImportWizardPage() {
       return
     }
     setInvoiceForm(null)
+    setInvoiceAttachmentForm(null)
     setDocumentForm((prev) => {
-      if (prev?.attachmentId === att.id) return prev
+      if (prev?.formKey === formKey) return prev
       const prefill = att?.document_prefill || {}
       return {
         rowId: expandedRow.id,
         attachmentId: att.id,
+        formKey,
         values: {
           document_number: prefill.document_number || '',
           issuer_name: prefill.issuer_name || '',
@@ -1704,11 +1762,14 @@ export function EmailImportWizardPage() {
     expandedRow?.classification_type,
     expandedRow?.entity_kind,
     expandedRow?.prematch_entity_id,
+    expandedRow?.direction,
+    expandedRow?.matching_reasons?.mail_direction,
     selectedAttachment?.id,
     currentAttachment?.id,
     currentAttachment?.invoice_prefill,
     currentAttachment?.document_prefill,
     currentAttachment?.extracted_classification,
+    attachmentsQuery.data,
   ])
   useEffect(() => {
     setBatchStatusSummary({
@@ -1896,13 +1957,17 @@ export function EmailImportWizardPage() {
           ? 'kunde'
           : 'subunternehmer'
     const invoiceCurrency = String(suggestion.currency || 'EUR').toUpperCase()
+    const outgoing = isOutgoingInvoiceContext(row, attachment, attachmentsQuery.data)
+    const attType = effectiveAttachmentDocType(attachment, row, attachmentsQuery.data)
+    setInvoiceAttachmentForm(null)
     setInvoiceForm({
       attachmentId: attachment.id,
+      formKey: `${attachment.id}:${attType}`,
       currency: invoiceCurrency,
       values: {
         sender_type: senderType,
         sender_reference_id: row?.prematch_entity_id || '',
-        invoice_type: 'incoming',
+        invoice_type: suggestion.invoice_type || (outgoing ? 'outgoing' : 'incoming'),
         paid_status: 'open',
         classification_status: 'not_finalized',
         currency: invoiceCurrency,
@@ -1935,6 +2000,54 @@ export function EmailImportWizardPage() {
         recipient_plz: suggestion.recipient_plz || '',
         recipient_country: suggestion.recipient_country || 'Deutschland',
       },
+    })
+  }
+
+  function startInvoiceAttachmentForm(row, attachment, suggestion = {}) {
+    const currency = String(suggestion.currency || 'EUR').toUpperCase()
+    const lineItems = suggestion.line_items
+    setInvoiceForm(null)
+    setInvoiceAttachmentForm({
+      attachmentId: attachment.id,
+      formKey: `${attachment.id}:invoice_attachment`,
+      currency,
+      values: {
+        invoice_nr: suggestion.invoice_nr || '',
+        bestellnummer: suggestion.bestellnummer || '',
+        projektnummer: suggestion.projektnummer || '',
+        kostenart: suggestion.kostenart || '',
+        value_net_euro: formatMoneyField(suggestion.value_net_euro || '', currency),
+        currency,
+        line_items: lineItems ? JSON.stringify(lineItems, null, 2) : '',
+        notes: suggestion.notes || '',
+        classification_status: 'not_finalized',
+      },
+    })
+  }
+
+  function submitInvoiceAttachmentForm(options = {}) {
+    if (!invoiceAttachmentForm) return
+    const mode = options.mode || 'save'
+    const payload = {
+      ...invoiceAttachmentForm.values,
+      classification_status: mode === 'finalize' ? 'finalized' : invoiceAttachmentForm.values.classification_status || 'not_finalized',
+    }
+    if ('value_net_euro' in payload) {
+      payload.value_net_euro = canonicalMoneyField(payload.value_net_euro)
+    }
+    if (payload.line_items) {
+      try {
+        payload.line_items = JSON.parse(String(payload.line_items))
+      } catch {
+        setNotice('Positionen: ungültiges JSON')
+        return
+      }
+    } else {
+      payload.line_items = null
+    }
+    upsertAttachmentInvoiceAttachmentMutation.mutate({
+      attachmentId: invoiceAttachmentForm.attachmentId,
+      payload,
     })
   }
 
@@ -1998,7 +2111,7 @@ export function EmailImportWizardPage() {
   async function openClassificationEditor(row, attachment) {
     let freshAttachment = attachment
     try {
-      const needsForcedAnalyze = isInvoiceAttachmentContext(row, attachment) && (
+      const needsForcedAnalyze = isFullInvoiceContext(row, attachment, attachmentsQuery.data) && (
         attachment?.ocr_status !== 'done'
         || Number(attachment?.invoice_fillable_count || 0) < 8
       )
@@ -2013,11 +2126,15 @@ export function EmailImportWizardPage() {
     }
 
     setSelectedAttachment(freshAttachment)
-    if (isInvoiceAttachmentContext(row, freshAttachment)) {
+    if (isRechnungsanhangContext(row, freshAttachment, attachmentsQuery.data)) {
+      setDocumentForm(null)
+      startInvoiceAttachmentForm(row, freshAttachment, { ...(freshAttachment?.invoice_prefill || {}) })
+    } else if (isFullInvoiceContext(row, freshAttachment, attachmentsQuery.data)) {
       setDocumentForm(null)
       startInvoiceForm(row, freshAttachment, { ...(freshAttachment?.invoice_prefill || {}) })
     } else {
       setInvoiceForm(null)
+      setInvoiceAttachmentForm(null)
       startDocumentForm(row, freshAttachment)
     }
   }
@@ -2478,9 +2595,7 @@ export function EmailImportWizardPage() {
                       : run?.status === 'running'
                         ? 'pending'
                         : 'offen'
-                const processLabelWithGate = processLabel === 'ready_for_review' && !ocrReady
-                  ? 'ready_for_review (OCR offen)'
-                  : processLabel
+                const processLabelWithGate = processLabel
                 const processDetail = liveChecksTotal > 0
                   ? `${liveChecksDone}/${liveChecksTotal} Checks`
                   : liveMail?.stage_match_reason || row.processing_state || '—'
@@ -2586,7 +2701,7 @@ export function EmailImportWizardPage() {
                         </div>
                       </td>
                       <td className="px-2 py-2 text-text-primary">{clip(row.subject, 88)}</td>
-                      <td className="px-2 py-2 text-text-muted">{clip(row.body_preview, 96)}</td>
+                      <td className="px-2 py-2 text-text-muted">{clip(row.body_text || row.body_preview, 96)}</td>
                       <td className="px-2 py-2 text-text-muted">{clip(folderDisplayLabel(row), 18)}</td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
                         <select
@@ -2631,26 +2746,37 @@ export function EmailImportWizardPage() {
                         <p className="mt-1 text-[10px] text-text-muted">{prematchDisplayLabel(row, entityOptionsByKind)}</p>
                       </td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
-                        <select
-                          className={TABLE_SELECT_CLASS}
-                          value={listClassificationSelectValue(row)}
-                          onChange={(e) =>
-                            patchMutation.mutate({
-                              id: row.id,
-                              payload: { classification_type: e.target.value },
-                            })
-                          }
-                        >
-                          {classificationSelectOptions.map((opt) => (
-                            <option key={opt.value} value={opt.value}>{opt.label}</option>
-                          ))}
-                        </select>
-                        <div className="mt-1 flex items-center gap-1">
-                          <span className={storageConceptBadgeClass(row.storage_concept_status)}>
-                            {row.storage_concept_status || 'n/a'}
-                          </span>
-                          <span className="text-[10px] text-text-muted">{row.storage_concept_label || '—'}</span>
-                        </div>
+                        {rowHasMultipleAttachments(row, expandedId === row.id ? attachmentsQuery.data : null) ? (
+                          <div>
+                            <p className="text-[10px] text-text-muted">
+                              {Number(row.attachment_count || attachmentsQuery.data?.length || 0)} Anhänge
+                            </p>
+                            <p className="mt-1 text-[10px] text-text-primary">Klassifizierung je Dokument</p>
+                          </div>
+                        ) : (
+                          <>
+                            <select
+                              className={TABLE_SELECT_CLASS}
+                              value={listClassificationSelectValue(row)}
+                              onChange={(e) =>
+                                patchMutation.mutate({
+                                  id: row.id,
+                                  payload: { classification_type: e.target.value },
+                                })
+                              }
+                            >
+                              {classificationSelectOptions.map((opt) => (
+                                <option key={opt.value} value={opt.value}>{opt.label}</option>
+                              ))}
+                            </select>
+                            <div className="mt-1 flex items-center gap-1">
+                              <span className={storageConceptBadgeClass(row.storage_concept_status)}>
+                                {row.storage_concept_status || 'n/a'}
+                              </span>
+                              <span className="text-[10px] text-text-muted">{row.storage_concept_label || '—'}</span>
+                            </div>
+                          </>
+                        )}
                       </td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
                         <select
@@ -2671,10 +2797,14 @@ export function EmailImportWizardPage() {
                           <span className={qualityBadgeClass(row.matching_quality)}>{row.matching_quality || 'n/a'}</span>
                           <span className="text-[10px] text-text-muted">{row.matching_score != null ? `${Math.round(row.matching_score * 100)}%` : '—'}</span>
                         </div>
+                        {rowBatchConflictBadge(row) ? (
+                          <p className="mt-1">
+                            <span className="rounded px-1.5 py-0.5 text-[10px] bg-warning/20 text-warning">
+                              {rowBatchConflictBadge(row).label}
+                            </span>
+                          </p>
+                        ) : null}
                         <p className="mt-1 text-[10px] text-text-muted">{row.stage_processing_status || row.processing_state}</p>
-                        {!!row.stage_ready_reason_codes?.length && (
-                          <p className="mt-1 text-[10px] text-warning">{row.stage_ready_reason_codes.join(', ')}</p>
-                        )}
                       </td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
                         <span className="text-text-primary">{stageRowAttachmentLabel(row)}</span>
@@ -2688,9 +2818,6 @@ export function EmailImportWizardPage() {
                         >
                           Commit (1)
                         </button>
-                        {!!confirmErrorById[row.id] && (
-                          <p className="mt-1 max-w-[220px] text-[10px] text-warning">{confirmErrorById[row.id]}</p>
-                        )}
                       </td>
                     </tr>
                     {expanded && (
@@ -2706,12 +2833,11 @@ export function EmailImportWizardPage() {
                                 : null
                             }
                           />
-                          {expandedId === row.id && (
+                          {expandedId === row.id && !rowHasMultipleAttachments(row, attachmentsQuery.data) && (
                             <ClassificationWorkspace
                               itemId={row.id}
                               classificationType={row.classification_type}
                               row={row}
-                              takeoverActions={actionButtonsForClassification(row.classification_type, row)}
                               onApplyAction={({ action_type, payload }) => {
                                 applyActionMutation.mutate({
                                   id: row.id,
@@ -2752,9 +2878,6 @@ export function EmailImportWizardPage() {
                                         >
                                           Alle Anhänge committen (1)
                                         </button>
-                                        {!!confirmErrorById[row.id] && (
-                                          <p className="mt-1 text-[10px] text-warning">{confirmErrorById[row.id]}</p>
-                                        )}
                                       </div>
                                     )}
                                   </div>
@@ -2763,9 +2886,19 @@ export function EmailImportWizardPage() {
                                   <p className="text-text-muted">Anhänge werden geladen…</p>
                                 )}
                                 {attachmentsQuery.isError && (
-                                  <p className="text-warning">
-                                    Anhänge konnten nicht geladen werden: {attachmentsQuery.error?.response?.data?.detail || attachmentsQuery.error?.message || 'unbekannt'}
-                                  </p>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <p className="text-warning">
+                                      Anhänge konnten nicht geladen werden: {formatAttachmentsLoadError(attachmentsQuery.error)}
+                                    </p>
+                                    <button
+                                      type="button"
+                                      className="rounded border border-warning/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-warning"
+                                      onClick={() => attachmentsQuery.refetch()}
+                                      disabled={attachmentsQuery.isFetching}
+                                    >
+                                      {attachmentsQuery.isFetching ? 'Lädt…' : 'Erneut laden'}
+                                    </button>
+                                  </div>
                                 )}
                                 {(attachmentsQuery.data || []).map((a) => (
                                   <div key={a.id} className="rounded border border-border-glow/40 bg-bg-base/30 px-3 py-2">
@@ -2809,13 +2942,17 @@ export function EmailImportWizardPage() {
                                     {a.analysis_error && (
                                       <p className="text-warning break-all">Analysefehler: {a.analysis_error}</p>
                                     )}
-                                    <p className="text-text-muted">
-                                      Rechnungsfelder befüllbar: {a.invoice_fillable_count || 0}/{a.invoice_fillable_total || 0}
-                                    </p>
-                                    {!!a.invoice_fillable_fields?.length && (
-                                      <p className="text-text-muted break-words">
-                                        Felder: {a.invoice_fillable_fields.join(', ')}
-                                      </p>
+                                    {(isFullInvoiceContext(row, a, attachmentsQuery.data) || isRechnungsanhangContext(row, a, attachmentsQuery.data)) && (
+                                      <>
+                                        <p className="text-text-muted">
+                                          Rechnungsfelder befüllbar: {a.invoice_fillable_count || 0}/{a.invoice_fillable_total || 0}
+                                        </p>
+                                        {!!a.invoice_fillable_fields?.length && (
+                                          <p className="text-text-muted break-words">
+                                            Felder: {a.invoice_fillable_fields.join(', ')}
+                                          </p>
+                                        )}
+                                      </>
                                     )}
                                     {a.is_broken && (
                                       <p className="text-danger">Anhang ist als broken markiert (Datei fehlt/defekt).</p>
@@ -2832,10 +2969,26 @@ export function EmailImportWizardPage() {
                                         Excel: Tabellenvorschau im Dokument-Viewer verfügbar.
                                       </p>
                                     )}
-                                    <div className="mt-1 flex items-center gap-2">
+                                    <div className="mt-1 flex flex-wrap items-center gap-2">
                                       <p className={a.is_duplicate ? 'text-warning' : 'text-success'}>
                                         {a.is_duplicate ? 'Duplikat / bereits vorhanden' : 'Neu'}
                                       </p>
+                                      <select
+                                        className={TABLE_SELECT_CLASS}
+                                        value={attachmentClassificationSelectValue(a, row)}
+                                        onChange={(e) =>
+                                          patchAttachmentMutation.mutate({
+                                            attachmentId: a.id,
+                                            payload: { extracted_classification: e.target.value },
+                                          })
+                                        }
+                                        disabled={patchAttachmentMutation.isPending}
+                                        title="Dokumenttyp"
+                                      >
+                                        {attachmentClassificationSelectOptionsForRow(row, a).map((opt) => (
+                                          <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                        ))}
+                                      </select>
                                       <button
                                         type="button"
                                         className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary"
@@ -2850,7 +3003,7 @@ export function EmailImportWizardPage() {
                                           setReclassifyDialog({
                                             scope: 'stage-attachment',
                                             targetId: a.id,
-                                            documentTypeCode: row.classification_type || '',
+                                            documentTypeCode: attachmentClassificationSelectValue(a, row) || a.extracted_classification || a.classification_hint || '',
                                             entityKind: row.entity_kind || 'unknown',
                                             prematchEntityId: row.prematch_entity_id || '',
                                             prematchLabel: row.prematch_label || '',
@@ -2894,17 +3047,33 @@ export function EmailImportWizardPage() {
                                         Download
                                       </button>
                                     </div>
-                                  </div>
-                                ))}
-                                {attachmentsQuery.isSuccess && !attachmentsQuery.data?.length && (
-                                  <p className="text-text-muted">Keine Anhänge gefunden.</p>
-                                )}
-                                {selectedAttachment && (currentAttachment?.mail_stage_item_id === row.id || selectedAttachment.mail_stage_item_id === row.id) && (
+                                    {rowHasMultipleAttachments(row, attachmentsQuery.data) && (
+                                      <ClassificationWorkspace
+                                        itemId={row.id}
+                                        attachmentId={a.id}
+                                        classificationType={attachmentClassificationSelectValue(a, row)}
+                                        row={row}
+                                        onApplyAction={({ action_type, payload }) => {
+                                          applyActionMutation.mutate({
+                                            id: row.id,
+                                            action_type,
+                                            payload,
+                                          })
+                                        }}
+                                        onOpenCreateForm={(action, suggestion, researchData) => {
+                                          openCreateForm(row, action, suggestion, researchData)
+                                        }}
+                                        research={researchQuery.data}
+                                      />
+                                    )}
+                                    {selectedAttachment?.id === a.id && (currentAttachment?.mail_stage_item_id === row.id || selectedAttachment.mail_stage_item_id === row.id) && (
                                   <div className="mt-3 rounded border border-accent-soft/40 bg-bg-base/10 p-3">
                                     <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">
-                                      {isInvoiceAttachmentContext(row, currentAttachment || selectedAttachment)
-                                        ? 'Inline-Rechnungsklassifizierung'
-                                        : 'Inline-Dokumentklassifizierung'}
+                                      {isRechnungsanhangContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data)
+                                        ? 'Inline-Rechnungsanhang'
+                                        : isFullInvoiceContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data)
+                                          ? 'Inline-Rechnungsklassifizierung'
+                                          : 'Inline-Dokumentklassifizierung'}
                                     </p>
                                     <div className="mt-2 grid gap-3 lg:grid-cols-2">
                                       <div className="rounded border border-border-glow/40 bg-bg-base/20 p-2">
@@ -3010,100 +3179,119 @@ export function EmailImportWizardPage() {
                                         )}
                                       </div>
                                       <div className="rounded border border-border-glow/40 bg-bg-base/20 p-2">
-                                        {isInvoiceAttachmentContext(row, currentAttachment || selectedAttachment) ? (
+                                        {isRechnungsanhangContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data) ? (
+                                          <>
+                                            <p className="mb-2 text-xs text-text-muted">
+                                              Rechnungsanhang: {currentAttachment?.invoice_fillable_count || 0}/{currentAttachment?.invoice_fillable_total || 0} befüllbar
+                                              {currentAttachment?.preview_cache_stale ? ' (Prefill veraltet — OCR/Analyse starten)' : ''}
+                                            </p>
+                                            {invoiceAttachmentForm?.attachmentId === (currentAttachment?.id || selectedAttachment.id) ? (
+                                              <>
+                                                <DocumentFormRenderer
+                                                  module={invoiceAttachmentFormModule}
+                                                  values={invoiceAttachmentForm.values}
+                                                  fieldMeta={currentAttachment?.invoice_field_meta || {}}
+                                                  currency={String(invoiceAttachmentForm.currency || 'EUR')}
+                                                  visibleKeys={INVOICE_ATTACHMENT_FORM_FIELD_ORDER.filter((key) => key in invoiceAttachmentForm.values)}
+                                                  onChange={(key, value) =>
+                                                    setInvoiceAttachmentForm((prev) => ({
+                                                      ...prev,
+                                                      values: { ...prev.values, [key]: value },
+                                                    }))
+                                                  }
+                                                  onBlurField={(key) => {
+                                                    if (key === 'value_net_euro') {
+                                                      setInvoiceAttachmentForm((prev) => ({
+                                                        ...prev,
+                                                        values: {
+                                                          ...prev.values,
+                                                          [key]: formatMoneyField(prev.values[key], prev.currency || 'EUR'),
+                                                        },
+                                                      }))
+                                                    }
+                                                  }}
+                                                />
+                                                <div className="mt-3 flex flex-wrap gap-2">
+                                                  <button
+                                                    type="button"
+                                                    className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.16em]"
+                                                    onClick={() => submitInvoiceAttachmentForm({ mode: 'save' })}
+                                                    disabled={upsertAttachmentInvoiceAttachmentMutation.isPending}
+                                                  >
+                                                    Speichern
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    className="rounded border border-success/60 px-4 py-2 text-xs uppercase tracking-[0.16em] text-success"
+                                                    onClick={() => submitInvoiceAttachmentForm({ mode: 'finalize' })}
+                                                    disabled={upsertAttachmentInvoiceAttachmentMutation.isPending}
+                                                  >
+                                                    Klassifizierung abschließen
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    className="rounded border border-border-glow/60 px-4 py-2 text-xs uppercase tracking-[0.16em] text-text-muted"
+                                                    onClick={() => setInvoiceAttachmentForm(null)}
+                                                  >
+                                                    Editor schließen
+                                                  </button>
+                                                </div>
+                                              </>
+                                            ) : (
+                                              <button
+                                                type="button"
+                                                className="rounded border border-success/60 px-3 py-2 text-xs uppercase tracking-[0.16em] text-success"
+                                                onClick={() => startInvoiceAttachmentForm(
+                                                  row,
+                                                  currentAttachment || selectedAttachment,
+                                                  { ...((currentAttachment || selectedAttachment).invoice_prefill || {}) },
+                                                )}
+                                              >
+                                                Rechnungsanhang bearbeiten
+                                              </button>
+                                            )}
+                                          </>
+                                        ) : isFullInvoiceContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data) ? (
                                           <>
                                             <p className="mb-2 text-xs text-text-muted">
                                               Rechnungsfelder: {currentAttachment?.invoice_fillable_count || 0}/{currentAttachment?.invoice_fillable_total || 0} befüllbar
                                             </p>
                                             {invoiceForm?.attachmentId === (currentAttachment?.id || selectedAttachment.id) ? (
                                               <>
-                                                <div className="grid gap-2 md:grid-cols-2">
-                                                  {INVOICE_FORM_FIELD_ORDER.filter((key) => key in invoiceForm.values).map((key) => {
-                                                    const value = invoiceForm.values[key]
-                                                    if (key === 'currency') return null
-                                                    const meta = currentAttachment?.invoice_field_meta?.[key] || {}
-                                                    const state = meta.validation_state || (String(value || '').trim() ? 'filled' : 'empty')
-                                                    const isMoneyField = MONEY_FIELDS.has(key)
-                                                    const isPercentField = PERCENT_FIELDS.has(key)
-                                                    const isBooleanField = key === 'tax_exchange'
-                                                    const invoiceCurrency = String(invoiceForm.currency || invoiceForm.values.currency || 'EUR').toUpperCase()
-                                                    return (
-                                                      <label key={key} className="flex flex-col gap-1">
-                                                        <div className="flex items-center justify-between gap-2">
-                                                          <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{invoiceMoneyLabel(key, invoiceCurrency)}</span>
-                                                          <span className={invoiceFieldStatusClass(state)}>
-                                                            {state} / {meta.source || 'manual'} / {meta.confidence ?? 0}
-                                                          </span>
-                                                        </div>
-                                                        {isBooleanField ? (
-                                                          <select
-                                                            className="askb-input"
-                                                            value={value === true ? 'true' : value === false ? 'false' : ''}
-                                                            onChange={(e) =>
-                                                              setInvoiceForm((prev) => ({
-                                                                ...prev,
-                                                                values: {
-                                                                  ...prev.values,
-                                                                  [key]:
-                                                                    e.target.value === 'true'
-                                                                      ? true
-                                                                      : e.target.value === 'false'
-                                                                        ? false
-                                                                        : '',
-                                                                },
-                                                              }))
-                                                            }
-                                                          >
-                                                            <option value="">—</option>
-                                                            <option value="true">true</option>
-                                                            <option value="false">false</option>
-                                                          </select>
-                                                        ) : (
-                                                          <input
-                                                            className="askb-input"
-                                                            value={value || ''}
-                                                            type="text"
-                                                            inputMode={isMoneyField || isPercentField ? 'decimal' : undefined}
-                                                            placeholder={
-                                                              isMoneyField
-                                                                ? (invoiceCurrency === 'PLN' ? '34.560,00 zł' : '34.560,00 €')
-                                                                : isPercentField
-                                                                  ? '19'
-                                                                  : undefined
-                                                            }
-                                                            onChange={(e) =>
-                                                              setInvoiceForm((prev) => ({
-                                                                ...prev,
-                                                                values: { ...prev.values, [key]: e.target.value },
-                                                              }))
-                                                            }
-                                                            onBlur={() => {
-                                                              if (isMoneyField) {
-                                                                setInvoiceForm((prev) => ({
-                                                                  ...prev,
-                                                                  values: {
-                                                                    ...prev.values,
-                                                                    [key]: formatMoneyField(prev.values[key], prev.currency || prev.values.currency || 'EUR'),
-                                                                  },
-                                                                }))
-                                                                return
-                                                              }
-                                                              if (isPercentField) {
-                                                                setInvoiceForm((prev) => ({
-                                                                  ...prev,
-                                                                  values: {
-                                                                    ...prev.values,
-                                                                    [key]: formatPercentField(prev.values[key]),
-                                                                  },
-                                                                }))
-                                                              }
-                                                            }}
-                                                          />
-                                                        )}
-                                                      </label>
-                                                    )
-                                                  })}
-                                                </div>
+                                                <DocumentFormRenderer
+                                                  module={invoiceIncomingFormModule}
+                                                  values={invoiceForm.values}
+                                                  fieldMeta={currentAttachment?.invoice_field_meta || {}}
+                                                  currency={String(invoiceForm.currency || invoiceForm.values.currency || 'EUR')}
+                                                  visibleKeys={INVOICE_FORM_FIELD_ORDER.filter((key) => key in invoiceForm.values)}
+                                                  onChange={(key, value) =>
+                                                    setInvoiceForm((prev) => ({
+                                                      ...prev,
+                                                      values: { ...prev.values, [key]: value },
+                                                    }))
+                                                  }
+                                                  onBlurField={(key) => {
+                                                    if (MONEY_FIELDS.has(key)) {
+                                                      setInvoiceForm((prev) => ({
+                                                        ...prev,
+                                                        values: {
+                                                          ...prev.values,
+                                                          [key]: formatMoneyField(prev.values[key], prev.currency || prev.values.currency || 'EUR'),
+                                                        },
+                                                      }))
+                                                      return
+                                                    }
+                                                    if (PERCENT_FIELDS.has(key)) {
+                                                      setInvoiceForm((prev) => ({
+                                                        ...prev,
+                                                        values: {
+                                                          ...prev.values,
+                                                          [key]: formatPercentField(prev.values[key]),
+                                                        },
+                                                      }))
+                                                    }
+                                                  }}
+                                                />
                                                 <div className="mt-3 flex flex-wrap gap-2">
                                                   <button
                                                     type="button"
@@ -3147,22 +3335,22 @@ export function EmailImportWizardPage() {
                                         ) : (
                                           <>
                                             <p className="mb-2 text-xs text-text-muted">
-                                              Dokument-Klassifizierung (Documents-Logik) für {row.classification_type || 'nicht gesetzt'}
+                                              Dokument-Klassifizierung (Documents-Logik) für {attachmentClassificationSelectValue((attachmentsQuery.data || []).find((x) => x.id === a.id) || a, row) || 'nicht gesetzt'}
                                             </p>
                                             <div className="grid gap-2 md:grid-cols-2">
                                               <label className="flex flex-col gap-1">
                                                 <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Dokumenttyp</span>
                                                 <select
                                                   className={TABLE_SELECT_CLASS}
-                                                  value={row.classification_type}
+                                                  value={attachmentClassificationSelectValue((attachmentsQuery.data || []).find((x) => x.id === a.id) || a, row)}
                                                   onChange={(e) =>
-                                                    patchMutation.mutate({
-                                                      id: row.id,
-                                                      payload: { classification_type: e.target.value },
+                                                    patchAttachmentMutation.mutate({
+                                                      attachmentId: a.id,
+                                                      payload: { extracted_classification: e.target.value },
                                                     })
                                                   }
                                                 >
-                                                  {documentClassificationSelectOptions.map((opt) => (
+                                                  {attachmentClassificationSelectOptionsForRow(row, (attachmentsQuery.data || []).find((x) => x.id === a.id) || a).map((opt) => (
                                                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                                                   ))}
                                                 </select>
@@ -3271,23 +3459,20 @@ export function EmailImportWizardPage() {
                                               )}
                                               {documentForm?.attachmentId === (currentAttachment?.id || selectedAttachment.id) ? (
                                                 <>
-                                                  <div className="mt-2 grid gap-2 md:grid-cols-2">
-                                                    {Object.entries(documentForm.values).map(([key, value]) => (
-                                                      <label key={key} className="flex flex-col gap-1">
-                                                        <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{key}</span>
-                                                        <input
-                                                          className="askb-input"
-                                                          value={value || ''}
-                                                          onChange={(e) =>
-                                                            setDocumentForm((prev) => ({
-                                                              ...prev,
-                                                              values: { ...prev.values, [key]: e.target.value },
-                                                            }))
-                                                          }
-                                                        />
-                                                      </label>
-                                                    ))}
-                                                  </div>
+                                                  <DocumentFormRenderer
+                                                    module={resolveDocumentFormModule(
+                                                      attachmentClassificationSelectValue((attachmentsQuery.data || []).find((x) => x.id === a.id) || a, row),
+                                                    )}
+                                                    values={documentForm.values}
+                                                    fieldMeta={currentAttachment?.document_field_meta || {}}
+                                                    visibleKeys={Object.keys(documentForm.values)}
+                                                    onChange={(key, value) =>
+                                                      setDocumentForm((prev) => ({
+                                                        ...prev,
+                                                        values: { ...prev.values, [key]: value },
+                                                      }))
+                                                    }
+                                                  />
                                                   <div className="mt-3 flex flex-wrap gap-2">
                                                     <button
                                                       type="button"
@@ -3321,6 +3506,11 @@ export function EmailImportWizardPage() {
                                       </div>
                                     </div>
                                   </div>
+                                    )}
+                                  </div>
+                                ))}
+                                {attachmentsQuery.isSuccess && !attachmentsQuery.data?.length && (
+                                  <p className="text-text-muted">Keine Anhänge gefunden.</p>
                                 )}
                               </div>
                             </div>

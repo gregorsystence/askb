@@ -41,22 +41,27 @@ def persist_stage(
     prematch_entity_id: str | None,
     prematch_label: str | None,
 ) -> dict[str, Any]:
-    from app.services.email_stage import update_stage_item, upsert_invoice_for_stage_attachment
+    from app.services.email_stage import update_stage_attachment, update_stage_item, upsert_invoice_for_stage_attachment
 
     item = target.stage_item
     att = target.stage_attachment
     if item is None or att is None:
         raise ValueError("stage_target_required")
 
-    update_stage_item(
+    entity_patch: dict[str, Any] = {}
+    if entity_kind:
+        entity_patch["entity_kind"] = entity_kind
+    if prematch_entity_id is not None:
+        entity_patch["prematch_entity_id"] = prematch_entity_id
+    if prematch_label is not None:
+        entity_patch["prematch_label"] = prematch_label
+    if entity_patch:
+        update_stage_item(db, item_id=item.id, patch=entity_patch)
+
+    update_stage_attachment(
         db,
-        item_id=item.id,
-        patch={
-            "classification_type": document_type_code,
-            "entity_kind": entity_kind or item.entity_kind,
-            "prematch_entity_id": prematch_entity_id,
-            "prematch_label": prematch_label,
-        },
+        attachment_id=att.id,
+        patch={"extracted_classification": document_type_code},
     )
     payload = {**dict(decision.accepted_fields or {}), **dict(user_fields or {})}
     out = upsert_invoice_for_stage_attachment(db, attachment_id=att.id, payload=payload)

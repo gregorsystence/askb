@@ -1,6 +1,7 @@
 """Unified attachment classification after text gate (Phase B)."""
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -38,6 +39,17 @@ def classify_attachment_after_text(
     name = (attachment_name or "").strip()
     document_blob = " ".join(x for x in [text_original or "", text] if x).strip()[:8000]
     classification_body = " ".join(x for x in [body_hint, document_blob] if x).strip() or None
+
+    invoice_attachment_name = bool(re.search(r"anhang.*rg[-_]?nr|anhang_rg", name, re.IGNORECASE))
+    invoice_attachment_text = bool(re.search(r"anhang\s+zur\s+rechnung", document_blob, re.IGNORECASE))
+    if invoice_attachment_name or invoice_attachment_text:
+        return {
+            "classification_hint": "invoice_attachment",
+            "classification_source": "filename_or_text_invoice_attachment",
+            "matcher_decision": None,
+            "buzzword_hits": ["invoice_attachment"],
+            "validation_reasons": [],
+        }
 
     mail_heuristic = classify_mail_heuristic(
         subject,

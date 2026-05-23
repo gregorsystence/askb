@@ -1,0 +1,40 @@
+---
+description: Frozen Mail-Stage pipeline Steps 1–6 + modular submit engine until repair complete
+alwaysApply: true
+---
+
+# Mail-Stage Classification Engine — Frozen (Repair Baseline)
+
+Baseline commit: `a5d7bd7` ("BEFORE HEURISTK REFACTORING").
+
+## Pipeline Steps 1–6 (User-Kanon — SHALL NOT change semantics)
+
+1. **Mailread** — Graph ingest, stage item, addresses
+2. **Textread** — text-first; OCR only when no usable text; collect subject, body, addresses, document text before matching
+3. **Classification** — mail + document per attachment (multi-document isolated); entity → prematch → doc-type; 100% doc-type validation goal
+4. **Document bools** — heuristic is law; LLM only with bool re-validation; DB-first, buzzword, math checks per field
+5. **Edge cases** — known handlers resolve to 100% clean data; do not commit garbage and mark fehlerhaft
+6. **UX/Prefill** — frontend form fill; no commit in this step
+
+Commit runs through **modular submit engine** (`commit_route.commit_for_doctype` → `commit_*.py`), separate from Steps 1–6.
+
+## SHALL NOT
+
+- Rework `build_attachment_invoice_preview`, `_build_takeover_suggestion` without `git diff a5d7bd7` review + user approval
+- Remove `_prefer_mandant_recipient_fields`, `evaluate_policy`, `validate_decision`, `invoice_correct_bool`, `resolve_invoice_parties`, `load_entity_master_prefill`
+- Commit party fields from OCR/LLM as final source (DB master after match)
+- Commit incomplete data and rely on `invoice_correct=false` instead of edge resolution
+- Add outgoing invoice as a separate merge pipeline (input party swap only)
+- Run FieldEngine/HeuristicEngine refactor as side work during repair
+- Add parallel deciders in `email_stage.py` (heuristics stay in `*_bool.py`)
+- Add historical DB repair scripts to the repo
+
+## SHALL
+
+- Baseline-first: diff against `a5d7bd7` + golden-PDF smoke before matching/commit changes
+- Commit gate: only write when `finalize_contract_complete` and no `blocking_reasons`
+- Prefill/preview expose `commit_eligible`, `blocking_reasons`, `edge_case_report`
+- Route all doc-type commits through `commit_for_doctype` (symmetry with `evaluate_for_doctype`)
+- `_sync_invoice_documents_from_stage_item` may delegate to `commit_invoice.py` only
+
+Golden PDFs: Kieronski, Drozdowski, Systence, Kowalski, Walczak.

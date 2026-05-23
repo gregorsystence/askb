@@ -1,6 +1,10 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { emailStageApi } from '../../lib/api'
+import {
+  actionLabelWhileClassifying,
+  classificationActionsForRow,
+} from './adding_while_classification'
 
 /**
  * Inline classification workspace for one Stage-1 item.
@@ -13,7 +17,7 @@ export function ClassificationWorkspace({
   itemId,
   classificationType,
   row,
-  takeoverActions = [],
+  attachmentId = null,
   onApplyAction,
   onOpenCreateForm,
   research,
@@ -27,31 +31,27 @@ export function ClassificationWorkspace({
 
   const bundle = bundleQuery.data
   const email = bundle?.email
-  const documents = bundle?.documents || []
-  const certificates = bundle?.certificates || []
-  const blockingReasons = useMemo(() => {
-    const seen = new Set()
-    for (const doc of documents) {
-      for (const r of (doc.blocking_reasons || [])) seen.add(r)
+  const documents = useMemo(() => {
+    const all = bundle?.documents || []
+    if (!attachmentId) return all
+    return all.filter((doc) => String(doc.attachment_id) === String(attachmentId))
+  }, [attachmentId, bundle?.documents])
+  const certificates = useMemo(() => {
+    const all = bundle?.certificates || []
+    if (!attachmentId) return all
+    return all.filter((cert) => String(cert.attachment_id) === String(attachmentId))
+  }, [attachmentId, bundle?.certificates])
+  const effectiveClassificationType = useMemo(() => {
+    if (documents.length === 1 && documents[0]?.doc_type_code) {
+      return documents[0].doc_type_code
     }
-    return Array.from(seen)
-  }, [documents])
-  const requiredMissing = useMemo(() => {
-    const seen = new Set()
-    for (const doc of documents) {
-      for (const r of (doc.required_missing || [])) seen.add(r)
-    }
-    return Array.from(seen)
-  }, [documents])
+    return classificationType
+  }, [classificationType, documents])
 
-  const canCreateSubContact = row?.entity_kind === 'subunternehmer' && row?.prematch_entity_id
-  const extraActions = useMemo(() => {
-    const base = Array.isArray(takeoverActions) ? [...takeoverActions] : []
-    if (canCreateSubContact && !base.includes('create_subunternehmerkontakt')) {
-      base.push('create_subunternehmerkontakt')
-    }
-    return base
-  }, [takeoverActions, canCreateSubContact])
+  const actions = useMemo(
+    () => classificationActionsForRow(effectiveClassificationType, row),
+    [effectiveClassificationType, row],
+  )
 
   function handleActionClick(action) {
     if (action.startsWith('create_') && typeof onOpenCreateForm === 'function') {
@@ -92,14 +92,14 @@ export function ClassificationWorkspace({
       <div className="mt-3 rounded border border-border-glow/30 bg-bg-base/10 p-2">
         <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Übernahmeaktionen</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          {extraActions.map((action) => (
+          {actions.map((action) => (
             <button
               key={action}
               type="button"
               className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-bg-base/40"
               onClick={() => handleActionClick(action)}
             >
-              {action}
+              {actionLabelWhileClassifying(action)}
             </button>
           ))}
         </div>
@@ -108,7 +108,7 @@ export function ClassificationWorkspace({
   }
 
   const looksLikeCertificate = certificates.length > 0
-    || /certificate|nachweis|schein|pass|a1/i.test(String(classificationType || ''))
+    || /certificate|nachweis|schein|pass|a1|insurance/i.test(String(effectiveClassificationType || ''))
 
   return (
     <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-3">
@@ -117,47 +117,25 @@ export function ClassificationWorkspace({
           Classification Workspace
         </p>
         <p className="text-[10px] text-text-muted">
-          Doc-Type: {email?.classification_type || classificationType || '—'}
+          Doc-Type: {documents[0]?.doc_type_code || email?.classification_type || effectiveClassificationType || '—'}
         </p>
       </div>
 
       <div className="mt-3">
         <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Übernahmeaktionen</p>
         <div className="mt-2 flex flex-wrap gap-2">
-          {extraActions.map((action) => (
+          {actions.map((action) => (
             <button
               key={action}
               type="button"
               className="rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-bg-base/40"
               onClick={() => handleActionClick(action)}
             >
-              {action}
+              {actionLabelWhileClassifying(action)}
             </button>
           ))}
         </div>
       </div>
-
-      {blockingReasons.length > 0 && (
-        <div className="mt-2 rounded border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
-          <p className="font-medium">Blocker</p>
-          <ul className="ml-4 list-disc">
-            {blockingReasons.map((r) => (
-              <li key={r}>{r}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {requiredMissing.length > 0 && (
-        <div className="mt-2 rounded border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning">
-          <p className="font-medium">Pflichtfelder fehlen</p>
-          <ul className="ml-4 list-disc">
-            {requiredMissing.map((r) => (
-              <li key={r}>{r}</li>
-            ))}
-          </ul>
-        </div>
-      )}
 
       {documents.length > 0 && (
         <p className="mt-3 text-[11px] text-text-muted">

@@ -3,8 +3,9 @@
 
 Usage:
     .venv/bin/python scripts/reset_mail_scheine_for_reimport.py --all-orphans
+    .venv/bin/python scripts/reset_mail_scheine_for_reimport.py --all-missing-files
     .venv/bin/python scripts/reset_mail_scheine_for_reimport.py --message-id <id> --apply
-    .venv/bin/python scripts/reset_mail_scheine_for_reimport.py --all-orphans --apply --trigger-scan
+    .venv/bin/python scripts/reset_mail_scheine_for_reimport.py --all-missing-files --apply --trigger-scan
 """
 from __future__ import annotations
 
@@ -25,6 +26,8 @@ from app.core.db import SessionLocal
 from app.models.document import Document, DocumentType
 from app.models.documents_email import DocumentsEmail
 from app.models.mail_to_classify import MailToClassify
+from app.services import document_file_resolver as file_resolver
+from app.services.document_scheine_paths import classify_document_file_status
 from app.services.email_stage import sync_mailbox_to_classify_queue
 from app.services.graph_mail import GraphMailClient, GraphMailError
 
@@ -74,6 +77,31 @@ def list_orphan_messages(db) -> list[tuple[str, str]]:
     return sorted(out)
 
 
+def list_missing_file_documents(db) -> list[Document]:
+    rows = db.execute(
+        select(Document)
+        .join(DocumentType, DocumentType.id == Document.document_type_id)
+        .where(Document.deleted_at.is_(None), DocumentType.deleted_at.is_(None))
+        .order_by(Document.created_at.desc())
+    ).scalars().all()
+    missing: list[Document] = []
+    for doc in rows:
+        resolved = file_resolver.resolve_document_file(doc, db=db)
+        status = classify_document_file_status(doc, resolved)
+        if status in {"missing_file", "no_path"}:
+            missing.append(doc)
+    return missing
+
+
+def soft_delete_documents(db, docs: list[Document], *, apply: bool) -> list[str]:
+    now = datetime.now(UTC)
+    ids = [str(doc.id) for doc in docs]
+    if apply:
+        for doc in docs:
+            doc.deleted_at = now
+    return ids
+
+
 def reset_mail_message(
     db,
     *,
@@ -81,20 +109,25 @@ def reset_mail_message(
     graph_mailbox: str,
     message_id: str,
     apply: bool,
+    include_all_document_types: bool = False,
 ) -> dict:
     now = datetime.now(UTC)
-    docs = db.execute(
+    doc_stmt = (
         select(Document)
         .join(DocumentType, DocumentType.id == Document.document_type_id)
         .where(
             Document.deleted_at.is_(None),
             Document.file_path.like(f"%/{message_id}/%"),
+        )
+    )
+    if not include_all_document_types:
+        doc_stmt = doc_stmt.where(
             or_(
                 DocumentType.storage_data_table == "documents",
                 (DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table == "documents"),
             ),
         )
-    ).scalars().all()
+    docs = db.execute(doc_stmt).scalars().all()
 
     doc_ids = [str(d.id) for d in docs]
     emails = db.execute(
@@ -163,12 +196,56 @@ def reset_mail_message(
     return meta
 
 
+def reset_all_missing_files(db, *, apply: bool) -> dict:
+    missing_docs = list_missing_file_documents(db)
+    message_targets: dict[tuple[str, str], list[Document]] = {}
+    standalone: list[Document] = []
+    for doc in missing_docs:
+        parsed = parse_mail_path(doc.file_path)
+        if parsed:
+            message_targets.setdefault(parsed, []).append(doc)
+        else:
+            standalone.append(doc)
+
+    results: list[dict] = []
+    for (path_mailbox, message_id), docs in sorted(message_targets.items()):
+        graph_mailbox = graph_mailbox_for_path_segment(path_mailbox)
+        result = reset_mail_message(
+            db,
+            path_mailbox=path_mailbox,
+            graph_mailbox=graph_mailbox,
+            message_id=message_id,
+            apply=apply,
+            include_all_document_types=True,
+        )
+        result["missing_documents_in_group"] = [str(d.id) for d in docs]
+        results.append(result)
+
+    standalone_ids = soft_delete_documents(db, standalone, apply=apply)
+    if standalone:
+        results.append(
+            {
+                "standalone_orphans": standalone_ids,
+                "documents_found": len(standalone),
+                "applied": bool(apply),
+                "mail_to_classify_created": False,
+            }
+        )
+    return {
+        "missing_documents_total": len(missing_docs),
+        "message_groups": len(message_targets),
+        "standalone_orphans": len(standalone),
+        "results": results,
+    }
+
+
 def main() -> int:
     settings = get_settings()
     parser = argparse.ArgumentParser()
     parser.add_argument("--mailbox", default=settings.ms_graph_mailbox_user or "kaiaskbeu")
     parser.add_argument("--message-id", action="append", default=[], help="O365 message id (repeatable)")
     parser.add_argument("--all-orphans", action="store_true", help="Reset all raw/email orphan messages")
+    parser.add_argument("--all-missing-files", action="store_true", help="Reset all documents with missing files")
     parser.add_argument("--exclude-message-id", action="append", default=[], help="Skip message ids")
     parser.add_argument("--apply", action="store_true", help="Persist changes (default: dry-run)")
     parser.add_argument("--trigger-scan", action="store_true", help="Run mailbox metadata scan after apply")
@@ -177,28 +254,31 @@ def main() -> int:
     db = SessionLocal()
     report: dict = {"apply": bool(args.apply), "results": [], "scan": None}
     try:
-        if args.all_orphans:
+        if args.all_missing_files:
+            report = {"apply": bool(args.apply), **reset_all_missing_files(db, apply=bool(args.apply))}
+        elif args.all_orphans:
             targets = list_orphan_messages(db)
         elif args.message_id:
             graph_mb = graph_mailbox_for_path_segment(str(args.mailbox).strip())
             targets = [(str(args.mailbox).strip(), mid) for mid in args.message_id]
         else:
-            print("Provide --message-id or --all-orphans", file=sys.stderr)
+            print("Provide --message-id, --all-orphans, or --all-missing-files", file=sys.stderr)
             return 2
 
-        exclude = set(args.exclude_message_id or [])
-        for path_mailbox, message_id in targets:
-            if message_id in exclude:
-                continue
-            graph_mailbox = graph_mailbox_for_path_segment(path_mailbox)
-            result = reset_mail_message(
-                db,
-                path_mailbox=path_mailbox,
-                graph_mailbox=graph_mailbox,
-                message_id=message_id,
-                apply=bool(args.apply),
-            )
-            report["results"].append(result)
+        if not args.all_missing_files:
+            exclude = set(args.exclude_message_id or [])
+            for path_mailbox, message_id in targets:
+                if message_id in exclude:
+                    continue
+                graph_mailbox = graph_mailbox_for_path_segment(path_mailbox)
+                result = reset_mail_message(
+                    db,
+                    path_mailbox=path_mailbox,
+                    graph_mailbox=graph_mailbox,
+                    message_id=message_id,
+                    apply=bool(args.apply),
+                )
+                report["results"].append(result)
 
         if args.apply:
             db.commit()

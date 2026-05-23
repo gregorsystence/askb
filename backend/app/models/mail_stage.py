@@ -53,6 +53,7 @@ class MailStageItem(Base, TimestampMixin, SoftDeleteMixin):
     mailbox: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
     message_id: Mapped[str] = mapped_column(String(255), nullable=False)
     internet_message_id: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    conversation_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     source_folder_id: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     source_folder_name: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
     source_folder_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
@@ -63,6 +64,9 @@ class MailStageItem(Base, TimestampMixin, SoftDeleteMixin):
     received_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
     sent_at: Mapped[str | None] = mapped_column(String(64), nullable=True)
     body_preview: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body_html: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body_content_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
     signature_text: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     classification_type: Mapped[str] = mapped_column(String(64), nullable=False, default="sonstiges")

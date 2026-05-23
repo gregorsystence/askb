@@ -22,6 +22,18 @@ from app.services.buchhaltungsbutler_sync.types import DerivedStatus, SyncAction
 from app.services.document_invoices import get_invoice_by_id, list_invoice_rows
 
 
+def _assert_bb_sync_allowed(row) -> None:
+    if not bool(getattr(row, "invoice_correct", True)):
+        reason = str(getattr(row, "invoice_correct_reason", "") or "invoice_incorrect")
+        raise ValueError(f"invoice_not_correct::{reason}")
+    if row.classification_status != "finalized":
+        raise ValueError("invoice_not_finalized")
+    if row.deleted_at is not None:
+        raise ValueError("invoice_not_found")
+    if not bool(row.file_path):
+        raise ValueError("invoice_file_missing")
+
+
 def serialize_invoice_row(row: DocumentInvoice) -> dict[str, Any]:
     return {
         "id": str(row.id),
@@ -61,6 +73,7 @@ def list_sync_invoices(
     classification_status: str | None = "finalized",
     bb_present: bool | None = None,
     bb_paid: bool | None = None,
+    invoice_correct: bool | None = True,
     limit: int = 200,
 ) -> list[dict[str, Any]]:
     rows = list_invoice_rows(
@@ -69,6 +82,7 @@ def list_sync_invoices(
         invoice_month=invoice_month,
         sender_type=sender_type,
         classification_status=classification_status,
+        invoice_correct=invoice_correct,
         limit=limit,
     )
     if bb_present is not None:
@@ -349,6 +363,20 @@ def action_upload(db: Session, *, invoice_id: UUID, dry_run: bool = True) -> Syn
     row = get_invoice_by_id(db, invoice_id=invoice_id)
     if row is None:
         raise ValueError("invoice_not_found")
+    try:
+        _assert_bb_sync_allowed(row)
+    except ValueError as exc:
+        result = SyncActionResult(
+            ok=False,
+            action="upload",
+            invoice_id=invoice_id,
+            dry_run=dry_run,
+            request={"endpoint": "receipts/upload", "dry_run": dry_run},
+            derived=DerivedStatus(summary_de=str(exc)),
+            error={"code": "invoice_not_correct", "message": str(exc)},
+        )
+        _persist_action(db, row=row, action="upload", result=result)
+        return result
     client = BuchhaltungsButlerClient()
     try:
         request_summary, response = upload_invoice_to_bb(db, row=row, client=client, dry_run=dry_run)

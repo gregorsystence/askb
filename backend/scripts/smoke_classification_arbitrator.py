@@ -59,6 +59,14 @@ def main() -> int:
         if expected and code != expected:
             print(f"FAIL negative sample {idx}: expected {expected}, got {code}")
             failed += 1
+    attachment_code, _ = arbitrate_doc_type_signals(
+        document_text="Anhang zur Rechnung 116-03-26\nProjektnummer 677017169-300",
+        attachment_names=["Anhang_RG-NR_116-03-26.pdf"],
+        heuristic_code="supplier_invoice",
+    )
+    if attachment_code != "invoice_attachment":
+        print(f"FAIL invoice attachment sample: got {attachment_code}")
+        failed += 1
     if failed:
         print(f"{failed} failures")
         return 1

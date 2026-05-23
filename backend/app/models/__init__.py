@@ -11,6 +11,8 @@ from app.models.document import Document, DocumentType
 from app.models.document_contract import DocumentContract
 from app.models.document_customer import DocumentCustomer
 from app.models.document_invoice import DocumentInvoice
+from app.models.document_invoice_attachment import DocumentInvoiceAttachment
+from app.models.document_invoice_wrong import DocumentInvoiceWrong
 from app.models.document_bank_statement import DocumentBankStatement
 from app.models.document_order import DocumentOrder
 from app.models.document_timesheet import DocumentTimesheet
@@ -57,6 +59,8 @@ __all__ = [
     "DocumentContract",
     "DocumentCustomer",
     "DocumentInvoice",
+    "DocumentInvoiceAttachment",
+    "DocumentInvoiceWrong",
     "DocumentBankStatement",
     "DocumentOrder",
     "DocumentTimesheet",

@@ -31,6 +31,7 @@ class DocumentsEmail(Base, TimestampMixin, SoftDeleteMixin):
     subject: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     subject_normalized: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     body_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    body_html: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     message_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
     received_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

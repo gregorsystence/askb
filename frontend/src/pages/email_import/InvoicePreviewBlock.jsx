@@ -1,5 +1,18 @@
 import { formatMoneyDE } from '../../lib/currencyFormat'
 
+function correctnessBadge(inv) {
+  if (inv.invoice_correct === false) {
+    return { label: 'Fehlerhaft', className: 'text-danger' }
+  }
+  if (inv.invoice_correct === true) {
+    return { label: 'Korrekt', className: 'text-emerald-400' }
+  }
+  if ((inv.invoice_correct_reasons || []).length) {
+    return { label: 'Prüfen', className: 'text-warning' }
+  }
+  return { label: 'OK', className: 'text-emerald-400' }
+}
+
 export function InvoicePreviewBlock({ bundle, classificationType }) {
   const invoices = bundle?.invoices || []
   const looksLikeInvoice =
@@ -18,8 +31,24 @@ export function InvoicePreviewBlock({ bundle, classificationType }) {
       {invoices.map((inv) => {
         const currency = String(inv.currency || 'EUR').toUpperCase()
         const formatAmount = (raw) => (raw != null && raw !== '' ? formatMoneyDE(raw, currency) : '—')
+        const badge = correctnessBadge(inv)
+        const dupRole = inv.resolution_role
         return (
           <div key={inv.attachment_id} className="mt-2 grid grid-cols-1 gap-x-3 gap-y-1">
+            <p>
+              Korrektheit:{' '}
+              <span className={badge.className}>{badge.label}</span>
+              {(inv.invoice_correct_reasons || []).length > 0 && (
+                <span className="ml-2 text-text-muted">({inv.invoice_correct_reasons.join(', ')})</span>
+              )}
+            </p>
+            {(inv.duplicate_group_id || dupRole) && (
+              <p className="text-warning">
+                Duplikat/Korrektur: {dupRole || '—'}
+                {inv.resolution_score != null ? ` · Score ${inv.resolution_score}` : ''}
+                {(inv.resolution_reasons || []).length ? ` · ${inv.resolution_reasons.join(', ')}` : ''}
+              </p>
+            )}
             {inv.is_correction && (
               <p className="col-span-2 text-warning">Korrektur-Rechnung / Gutschrift</p>
             )}

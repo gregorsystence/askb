@@ -11,9 +11,15 @@ from app.services.doc_type_registry import normalize_doc_type_code, resolve_matc
 from app.services.matchers.types import Decision, InputContext
 
 # Doc-type codes routed to invoice_bool (canonical invoice flow).
+_INVOICE_ATTACHMENT_CODES = {
+    "invoice_attachment",
+    "rechnungsanhang",
+}
+
 _INVOICE_CODES = {
     "supplier_invoice",
     "subcontractor_invoice",
+    "ausgangsrechnung",
     "invoice",
     "rechnung",
     "faktura",
@@ -63,6 +69,10 @@ _ADDITIONAL_DOC_CODES = {
 
 def evaluate_for_doctype(ctx: InputContext, *, db: Any = None) -> Decision:
     code = resolve_matcher_code(normalize_doc_type_code(ctx.doc_type_code))
+    if code in _INVOICE_ATTACHMENT_CODES or normalize_doc_type_code(ctx.doc_type_code) == "invoice_attachment":
+        from app.services.matchers import invoice_attachment_bool
+
+        return invoice_attachment_bool.evaluate(ctx, db=db)
     if code in _INVOICE_CODES:
         from app.services.matchers import invoice_bool
 

@@ -13,6 +13,7 @@ from app.api.routes import contractor_contacts as contractor_contacts_routes
 from app.api.routes import contractors as contractors_routes
 from app.api.routes import documents as documents_routes
 from app.api.routes import documents_invoices as documents_invoices_routes
+from app.api.routes import documents_invoices_attachments as documents_invoices_attachments_routes
 from app.api.routes import documents_typed_storage as documents_typed_storage_routes
 from app.api.routes import email_stage as email_stage_routes
 from app.api.routes import mail_stage as mail_stage_routes
@@ -58,6 +59,7 @@ app.include_router(contractors_routes.router, prefix="/api/v1")
 app.include_router(contractor_contacts_routes.router, prefix="/api/v1")
 app.include_router(documents_routes.router, prefix="/api/v1")
 app.include_router(documents_invoices_routes.router, prefix="/api/v1")
+app.include_router(documents_invoices_attachments_routes.router, prefix="/api/v1")
 app.include_router(documents_typed_storage_routes.timesheets_router, prefix="/api/v1")
 app.include_router(documents_typed_storage_routes.contracts_router, prefix="/api/v1")
 app.include_router(documents_typed_storage_routes.orders_router, prefix="/api/v1")

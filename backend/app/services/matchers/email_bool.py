@@ -46,6 +46,7 @@ def clear_matcher_session_cache(db: Session | None = None) -> None:
 INVOICE_CLASSIFICATIONS = {
     "subcontractor_invoice",
     "supplier_invoice",
+    "ausgangsrechnung",
 }
 
 ENTITY_KIND_TO_EMAIL_DOC_TYPE = {
@@ -75,6 +76,8 @@ SENDER_DRIVEN_EMAIL_DOC_TYPES = frozenset({"emailnewsletter", "abwesenheitsnotiz
 CLASSIFICATION_TO_DOC_TYPE = {
     "subcontractor_invoice": "subcontractor_invoice",
     "supplier_invoice": "supplier_invoice",
+    "ausgangsrechnung": "ausgangsrechnung",
+    "invoice_attachment": "invoice_attachment",
     "subcontractor_timesheet": "subcontractor_timesheet",
     "customer_timesheet": "customer_timesheet",
     "purchase_order": "purchase_order",
@@ -301,6 +304,7 @@ def arbitrate_attachment_classification(
     llm_code: str | None,
     llm_confidence: float = 0.0,
     llm_alternatives: list[str] | None = None,
+    mail_direction: str | None = None,
 ) -> tuple[str, str, list[str]]:
     from app.services.matchers.classification_arbitrator import arbitrate_doc_type_signals
 
@@ -314,6 +318,7 @@ def arbitrate_attachment_classification(
         attachment_names=attachment_names,
         document_text=document_text,
         heuristic_code=heuristic,
+        mail_direction=mail_direction,
     )
     flags.extend(signal_reasons)
     if signal_code:
@@ -604,6 +609,9 @@ def apply_entity_email_doc_type_lock(
     session = db or object_session(item)
     reasons = dict(item.matching_reasons or {})
     if reasons.get("manual_override"):
+        return
+    # With attachments, document/buzzword classification is authoritative.
+    if has_attachments:
         return
     current = effective_doc_type_code(item.classification_type)
     if current in SENDER_DRIVEN_EMAIL_DOC_TYPES:
@@ -1154,6 +1162,86 @@ def _collapse_related_exact_email_candidates(exact: list[dict[str, Any]]) -> lis
     return collapsed or exact
 
 
+CUSTOMER_FACING_CLASSIFICATIONS = frozenset(
+    {
+        "purchase_order",
+        "customer_timesheet",
+        "contract",
+        "emailcustomers",
+        "construction_plan",
+        "bestellung_kunde",
+        "stundenabrechnung_kunde",
+        "order_attachment",
+        "contract_attachment",
+    }
+)
+
+CONTRACTOR_FACING_CLASSIFICATIONS = frozenset(
+    {
+        "subcontractor_invoice",
+        "subcontractor_timesheet",
+        "emailcontractors",
+        "eingangsrechnung_subunternehmer",
+        "stundenzettel_subunternehmer",
+        "su_scheine",
+        "a1",
+        "first_aid_certificate",
+        "trade_registration",
+        "forklift_license",
+        "welder_pass",
+        "lift_platform_license",
+        "insurance",
+        "tax_certificate",
+        "other_proof",
+    }
+)
+
+
+def _pick_subunternehmer_by_subject_name(
+    candidates: list[dict[str, Any]],
+    *,
+    subject: str | None,
+    attachment_names: list[str] | None = None,
+) -> dict[str, Any] | None:
+    """Prefer SU when subject/attachment name contains the contractor name tokens."""
+    blob = normalize_token(f"{subject or ''} {' '.join(attachment_names or [])}")
+    if len(blob) < 4:
+        return None
+    su_rows = [c for c in candidates if str(c.get("kind") or "") == "subunternehmer"]
+    if not su_rows:
+        return None
+    scored: list[tuple[int, float, dict[str, Any]]] = []
+    for row in su_rows:
+        label = str(row.get("label") or "")
+        parts = re.split(r"[\s,()]+", label)
+        tokens = [normalize_token(part) for part in parts if len(normalize_token(part)) >= 4]
+        if not tokens:
+            continue
+        matched = sum(1 for token in tokens if token in blob)
+        if matched <= 0:
+            continue
+        scored.append((matched, float(row.get("score") or 0.0), row))
+    if not scored:
+        return None
+    scored.sort(key=lambda entry: (-entry[0], -entry[1], str(entry[2].get("label") or "").lower()))
+    best_match_count, _, best_row = scored[0]
+    if best_match_count >= 2:
+        return best_row
+    if len(scored) >= 2 and best_match_count > scored[1][0]:
+        return best_row
+    if best_match_count == 1 and len(scored) == 1:
+        return best_row
+    return None
+
+SUPPLIER_FACING_CLASSIFICATIONS = frozenset(
+    {
+        "supplier_invoice",
+        "emailsuppliers",
+        "eingangsrechnung_lieferant",
+    }
+)
+
+
 def _resolve_invoice_duplicate_email_conflict(
     exact: list[dict[str, Any]],
     *,
@@ -1181,12 +1269,112 @@ def _resolve_invoice_duplicate_email_conflict(
     return None
 
 
+def _resolve_classification_identity_conflict(
+    candidates: list[dict[str, Any]],
+    *,
+    classification_hint: str | None = None,
+    subject: str | None = None,
+    attachment_names: list[str] | None = None,
+    invoice_entity_kind_hint: str | None = None,
+) -> dict[str, Any] | None:
+    """Break ambiguous identity ties using document-type context."""
+    if not candidates:
+        return None
+
+    kontakt_rows = [c for c in candidates if str(c.get("kind") or "") == "kundenkontakt"]
+    if len(kontakt_rows) >= 2:
+        parent_ids = {str(c.get("parent_entity_id") or "").strip() for c in kontakt_rows}
+        parent_ids.discard("")
+        if len(parent_ids) == 1:
+            parent_id = next(iter(parent_ids))
+            parent_row = next(
+                (
+                    c
+                    for c in candidates
+                    if str(c.get("kind") or "") == "kunde" and str(c.get("entity_id") or "") == parent_id
+                ),
+                None,
+            )
+            if parent_row is not None:
+                return parent_row
+            kontakt_rows.sort(key=lambda row: float(row.get("score") or 0.0), reverse=True)
+            return kontakt_rows[0]
+
+    if len(candidates) >= 2:
+        best = candidates[0]
+        second = candidates[1]
+        best_kind = str(best.get("kind") or "")
+        second_kind = str(second.get("kind") or "")
+        best_id = str(best.get("entity_id") or "")
+        second_id = str(second.get("entity_id") or "")
+        if best_kind == "kunde" and second_kind == "kundenkontakt" and str(second.get("parent_entity_id") or "") == best_id:
+            return best
+        if best_kind == "kundenkontakt" and second_kind == "kunde" and str(best.get("parent_entity_id") or "") == second_id:
+            return second
+
+    hint = effective_doc_type_code(classification_hint or "")
+    supplier_rows = [c for c in candidates if str(c.get("kind") or "") == "lieferant"]
+    su_rows = [c for c in candidates if str(c.get("kind") or "") == "subunternehmer"]
+    if supplier_rows and su_rows:
+        invoice_pick = _resolve_invoice_duplicate_email_conflict(
+            [c for c in candidates if c.get("source") == "exact_email"] or candidates,
+            subject=subject,
+            attachment_names=list(attachment_names or []),
+            invoice_entity_kind_hint=(
+                "lieferant"
+                if hint in SUPPLIER_FACING_CLASSIFICATIONS
+                else "subunternehmer"
+                if hint in CONTRACTOR_FACING_CLASSIFICATIONS
+                else invoice_entity_kind_hint
+            ),
+        )
+        if invoice_pick:
+            return invoice_pick
+
+    if hint in CUSTOMER_FACING_CLASSIFICATIONS:
+        for kind in ("kunde", "kundenkontakt", "mandant"):
+            rows = [c for c in candidates if str(c.get("kind") or "") == kind]
+            if rows:
+                rows.sort(key=lambda row: float(row.get("score") or 0.0), reverse=True)
+                return rows[0]
+    if hint in CONTRACTOR_FACING_CLASSIFICATIONS:
+        subject_pick = _pick_subunternehmer_by_subject_name(
+            candidates,
+            subject=subject,
+            attachment_names=list(attachment_names or []),
+        )
+        if subject_pick is not None:
+            return subject_pick
+        for kind in ("subunternehmer", "subunternehmerkontakt"):
+            rows = [c for c in candidates if str(c.get("kind") or "") == kind]
+            if rows:
+                rows.sort(key=lambda row: float(row.get("score") or 0.0), reverse=True)
+                return rows[0]
+    if hint in SUPPLIER_FACING_CLASSIFICATIONS:
+        for kind in ("lieferant", "lieferantenkontakt"):
+            rows = [c for c in candidates if str(c.get("kind") or "") == kind]
+            if rows:
+                rows.sort(key=lambda row: float(row.get("score") or 0.0), reverse=True)
+                return rows[0]
+
+    exact = [c for c in candidates if c.get("source") == "exact_email"]
+    if exact:
+        return _resolve_invoice_duplicate_email_conflict(
+            exact,
+            subject=subject,
+            attachment_names=list(attachment_names or []),
+            invoice_entity_kind_hint=invoice_entity_kind_hint,
+        )
+    return None
+
+
 def choose_identity_candidate(
     candidates: list[dict[str, Any]],
     *,
     subject: str | None = None,
     attachment_names: list[str] | None = None,
     invoice_entity_kind_hint: str | None = None,
+    classification_hint: str | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     if not candidates:
         return None, False
@@ -1195,6 +1383,15 @@ def choose_identity_candidate(
         exact = _collapse_related_exact_email_candidates(exact)
         unique_exact = {(str(c.get("kind")), str(c.get("entity_id"))) for c in exact}
         if len(unique_exact) > 1:
+            resolved = _resolve_classification_identity_conflict(
+                exact,
+                classification_hint=classification_hint,
+                subject=subject,
+                attachment_names=list(attachment_names or []),
+                invoice_entity_kind_hint=invoice_entity_kind_hint,
+            )
+            if resolved:
+                return resolved, False
             invoice_pick = _resolve_invoice_duplicate_email_conflict(
                 exact,
                 subject=subject,
@@ -1212,8 +1409,161 @@ def choose_identity_candidate(
         second = candidates[1]
         if abs(float(best.get("score") or 0.0) - float(second.get("score") or 0.0)) < 0.08:
             if str(best.get("entity_id")) != str(second.get("entity_id")):
+                resolved = _resolve_classification_identity_conflict(
+                    candidates,
+                    classification_hint=classification_hint,
+                    subject=subject,
+                    attachment_names=list(attachment_names or []),
+                    invoice_entity_kind_hint=invoice_entity_kind_hint,
+                )
+                if resolved:
+                    return resolved, False
                 return None, True
     return best, False
+
+
+def _apply_identity_pick_to_stage_item(
+    item: MailStageItem,
+    best: dict[str, Any],
+    candidates: list[dict[str, Any]],
+    *,
+    reasons: dict[str, Any] | None = None,
+    reason_override: str | None = None,
+) -> dict[str, Any]:
+    reasons = dict(reasons if reasons is not None else dict(item.matching_reasons or {}))
+    score = float(best.get("score") or 0.0)
+    selected_kind = str(best.get("kind") or "unknown")
+    selected_label = str(best.get("label") or "")
+    if selected_kind == "subunternehmer" and looks_financial_institution(selected_label):
+        item.entity_kind = "unknown"
+        item.prematch_entity_id = None
+        item.prematch_label = None
+        item.prematch_confidence = None
+        item.prematch_reason = "identity_implausible_subunternehmer_financial_institution"
+        item.matching_status = "needs_review"
+        item.matching_score = None
+        item.matching_quality = None
+        reasons["identity_source"] = "implausible_candidate"
+        reasons["identity_conflict"] = True
+        reasons["identity_selected_kind"] = selected_kind
+        item.matching_reasons = reasons
+        return {"state": "conflict", "identity_kind": None, "confidence": None, "reason": item.prematch_reason}
+
+    contact_parent_map = {
+        "subunternehmerkontakt": ("subunternehmer", "identity_exact_email_subunternehmerkontakt"),
+        "kundenkontakt": ("kunde", "identity_exact_email_kundenkontakt"),
+        "lieferantenkontakt": ("lieferant", "identity_exact_email_lieferantenkontakt"),
+        "mandantkontakt": ("mandant", "identity_exact_email_mandant_kontakt"),
+    }
+    if selected_kind == "mandantkontakt":
+        reasons["mandant_contact_id"] = str(best.get("entity_id") or "")
+    if selected_kind in contact_parent_map:
+        parent_kind, _ = contact_parent_map[selected_kind]
+        parent_id = str(best.get("parent_entity_id") or "").strip()
+        if not parent_id:
+            for rec in candidates:
+                if str(rec.get("kind") or "") == parent_kind and str(rec.get("entity_id") or "").strip():
+                    parent_id = str(rec.get("entity_id") or "").strip()
+                    break
+        item.entity_kind = parent_kind
+        item.prematch_entity_id = parent_id or str(best.get("entity_id") or "").strip() or None
+        if selected_kind == "mandantkontakt":
+            item.prematch_label = str(best.get("label") or "").strip() or None
+        else:
+            parent_label = next(
+                (
+                    str(rec.get("label") or "").strip()
+                    for rec in candidates
+                    if str(rec.get("kind") or "") == parent_kind
+                    and str(rec.get("entity_id") or "") == str(item.prematch_entity_id or "")
+                ),
+                "",
+            )
+            item.prematch_label = parent_label or str(best.get("label") or "").strip() or None
+        if selected_kind == "subunternehmerkontakt" and item.prematch_entity_id:
+            reasons["identity_parent_entity_id"] = str(item.prematch_entity_id)
+    else:
+        item.entity_kind = str(best.get("kind") or "unknown")
+        item.prematch_entity_id = str(best.get("entity_id") or "").strip() or None
+        item.prematch_label = str(best.get("label") or "").strip() or None
+    item.prematch_confidence = score
+    item.prematch_reason = reason_override or str(best.get("reason") or "identity_resolved")
+    item.matching_status = "matched" if item.prematch_entity_id else "needs_review"
+    item.matching_score = score if item.prematch_entity_id else None
+    item.matching_quality = quality_from_score(item.matching_score)
+    reasons["identity_source"] = str(best.get("source") or "unknown")
+    reasons["identity_conflict"] = False
+    reasons["identity_selected_kind"] = selected_kind
+    item.matching_reasons = reasons
+    return {
+        "state": "resolved",
+        "identity_kind": item.entity_kind,
+        "confidence": score,
+        "reason": item.prematch_reason,
+    }
+
+
+def resolve_staged_item_identity_for_commit(
+    item: MailStageItem,
+    *,
+    attachment_names: list[str] | None = None,
+) -> bool:
+    """Resolve unknown/conflict identity from cached candidates using doc-type context."""
+    kind = str(item.entity_kind or "").strip()
+    if kind and kind != "unknown" and item.prematch_entity_id:
+        return False
+    reasons = dict(item.matching_reasons or {})
+    cached = list(reasons.get("identity_candidates") or [])
+    if not cached:
+        return False
+    classification = effective_doc_type_code(item.classification_type)
+    picked = _resolve_classification_identity_conflict(
+        cached,
+        classification_hint=classification or None,
+        subject=item.subject,
+        attachment_names=list(attachment_names or []),
+    )
+    if picked is None:
+        picked, has_conflict = choose_identity_candidate(
+            cached,
+            subject=item.subject,
+            attachment_names=list(attachment_names or []),
+            classification_hint=classification or None,
+        )
+        if has_conflict or picked is None:
+            return False
+    result = _apply_identity_pick_to_stage_item(
+        item,
+        picked,
+        cached,
+        reasons=reasons,
+        reason_override="identity_commit_resolve",
+    )
+    return result.get("state") == "resolved"
+
+
+def retry_identity_after_classification(
+    item: MailStageItem,
+    *,
+    classification: str,
+    attachment_names: list[str] | None = None,
+) -> bool:
+    """Re-run identity pick once document type is known (fixes pre-classification conflicts)."""
+    kind = str(item.entity_kind or "").strip()
+    if kind and kind != "unknown" and item.prematch_entity_id:
+        return False
+    reasons = dict(item.matching_reasons or {})
+    if not reasons.get("identity_conflict") and kind not in {"", "unknown"}:
+        return False
+    cached = list(reasons.get("identity_candidates") or [])
+    if not cached:
+        return False
+    previous_classification = item.classification_type
+    item.classification_type = classification
+    resolved = resolve_staged_item_identity_for_commit(item, attachment_names=list(attachment_names or []))
+    if not resolved:
+        item.classification_type = previous_classification
+    return resolved
 
 
 def apply_identity_first_resolution(
@@ -1253,11 +1603,13 @@ def apply_identity_first_resolution(
         has_attachments=attachment_present,
     )
     invoice_entity_kind_hint = str(invoice_entity_kind_hint or "").strip() or None
+    classification_hint = effective_doc_type_code(getattr(item, "classification_type", None))
     best, has_conflict = choose_identity_candidate(
         candidates,
         subject=subject,
         attachment_names=attachment_names,
         invoice_entity_kind_hint=invoice_entity_kind_hint,
+        classification_hint=classification_hint or None,
     )
     reasons = dict(item.matching_reasons or {})
     reasons["identity_candidates"] = [
@@ -1298,70 +1650,12 @@ def apply_identity_first_resolution(
         return {"state": "conflict", "identity_kind": None, "confidence": None, "reason": item.prematch_reason}
 
     if best:
-        score = float(best.get("score") or 0.0)
-        selected_kind = str(best.get("kind") or "unknown")
-        selected_label = str(best.get("label") or "")
-        if selected_kind == "subunternehmer" and looks_financial_institution(selected_label):
-            item.entity_kind = "unknown"
-            item.prematch_entity_id = None
-            item.prematch_label = None
-            item.prematch_confidence = None
-            item.prematch_reason = "identity_implausible_subunternehmer_financial_institution"
-            item.matching_status = "needs_review"
-            item.matching_score = None
-            item.matching_quality = None
-            reasons["identity_source"] = "implausible_candidate"
-            reasons["identity_conflict"] = True
-            reasons["identity_selected_kind"] = selected_kind
-            item.matching_reasons = reasons
-            return {"state": "conflict", "identity_kind": None, "confidence": None, "reason": item.prematch_reason}
-        contact_parent_map = {
-            "subunternehmerkontakt": ("subunternehmer", "identity_exact_email_subunternehmerkontakt"),
-            "kundenkontakt": ("kunde", "identity_exact_email_kundenkontakt"),
-            "lieferantenkontakt": ("lieferant", "identity_exact_email_lieferantenkontakt"),
-            "mandantkontakt": ("mandant", "identity_exact_email_mandant_kontakt"),
-        }
-        if selected_kind == "mandantkontakt":
-            reasons["mandant_contact_id"] = str(best.get("entity_id") or "")
-        if selected_kind in contact_parent_map:
-            parent_kind, _ = contact_parent_map[selected_kind]
-            parent_id = str(best.get("parent_entity_id") or "").strip()
-            if not parent_id:
-                for rec in candidates:
-                    if str(rec.get("kind") or "") == parent_kind and str(rec.get("entity_id") or "").strip():
-                        parent_id = str(rec.get("entity_id") or "").strip()
-                        break
-            item.entity_kind = parent_kind
-            item.prematch_entity_id = parent_id or str(best.get("entity_id") or "").strip() or None
-            if selected_kind == "mandantkontakt":
-                item.prematch_label = str(best.get("label") or "").strip() or None
-            else:
-                parent_label = next(
-                    (
-                        str(rec.get("label") or "").strip()
-                        for rec in candidates
-                        if str(rec.get("kind") or "") == parent_kind
-                        and str(rec.get("entity_id") or "") == str(item.prematch_entity_id or "")
-                    ),
-                    "",
-                )
-                item.prematch_label = parent_label or str(best.get("label") or "").strip() or None
-            if selected_kind == "subunternehmerkontakt" and item.prematch_entity_id:
-                reasons["identity_parent_entity_id"] = str(item.prematch_entity_id)
-        else:
-            item.entity_kind = str(best.get("kind") or "unknown")
-            item.prematch_entity_id = str(best.get("entity_id") or "").strip() or None
-            item.prematch_label = str(best.get("label") or "").strip() or None
-        item.prematch_confidence = score
-        item.prematch_reason = str(best.get("reason") or "identity_resolved")
-        item.matching_status = "matched" if item.prematch_entity_id else "needs_review"
-        item.matching_score = score if item.prematch_entity_id else None
-        item.matching_quality = quality_from_score(item.matching_score)
-        reasons["identity_source"] = str(best.get("source") or "unknown")
-        reasons["identity_conflict"] = False
-        reasons["identity_selected_kind"] = selected_kind
-        item.matching_reasons = reasons
-        return {"state": "resolved", "identity_kind": item.entity_kind, "confidence": score, "reason": item.prematch_reason}
+        return _apply_identity_pick_to_stage_item(
+            item,
+            best,
+            candidates,
+            reasons=reasons,
+        )
 
     item.entity_kind = "unknown"
     item.prematch_entity_id = None
@@ -1389,7 +1683,7 @@ def _match_document_type_terms(
         [subject or "", body_preview or "", document_text or "", " ".join(attachment_names or [])]
     ).lower()
     mail_blob = " ".join([subject or "", body_preview or "", " ".join(attachment_names or [])]).lower()
-    invoice_priority_terms = ("rechnung", "invoice", "faktura", "fv/")
+    invoice_priority_terms = ("rechnung", "invoice", "faktura", "faktura nr", "fv/", "fv ")
     invoice_mail_hits = [term for term in invoice_priority_terms if term in mail_blob]
     correction_terms = ("rechnungskorrektur", "korrekturrechnung", "gutschrift", "credit note")
     correction_hits = [term for term in correction_terms if term in blob]
@@ -1437,7 +1731,7 @@ def _match_document_type_terms(
         ("contract", ("vertrag", "verträge", "contract", "rahmenvertrag", "umowa")),
         ("customer_timesheet", ("customer timesheet", "timesheet customer", "kundenzeiten")),
         ("subcontractor_timesheet", ("stundenzettel", "timesheet", "godziny")),
-        ("subcontractor_invoice", ("rechnung", "invoice", "faktura", "faktura nr", "fv/", "rechnungskorrektur", "korrekturrechnung", "gutschrift", "credit note")),
+        ("subcontractor_invoice", ("rechnung", "invoice", "faktura", "faktura nr", "fv/", "fv ", "rechnungskorrektur", "korrekturrechnung", "gutschrift", "credit note")),
         ("purchase_order", ("bestellung", "purchase order", "po-", "auftrag", "order number")),
         ("bank_statement", ("kontoauszug", "bank statement", "kontoumsätze", "kontoumsaetze")),
         ("order_attachment", ("anhang bestellung", "attachment order", "bestellung anhang")),
@@ -1512,7 +1806,7 @@ def _classify_message_fallback(
         return "first_aid_certificate"
     if any(k in hay for k in ("gewerbeanmeldung", "dzialalnosc gospodarcza", "trade registration")):
         return "trade_registration"
-    if any(k in hay for k in ("rechnung", "invoice", "faktura", "fv/")):
+    if any(k in hay for k in ("rechnung", "invoice", "faktura", "fv/", "fv ")):
         if any(k in hay for k in ("subunternehmer", "su")):
             return "subcontractor_invoice"
         if is_polish_sender or any(k in hay for k in ("faktura", "sprzedawca", "nabywca", "nip", "rachunek")):
@@ -1710,9 +2004,6 @@ def _default_newsletter_tokens() -> tuple[str, ...]:
         "abbestellen",
         "austragen",
         "mailing list",
-        "no-reply@",
-        "noreply@",
-        "marketing@",
         "email preferences",
     )
 
@@ -1754,6 +2045,48 @@ def _load_newsletter_tokens(db: Session | None) -> list[tuple[str, bool]]:
     return merged
 
 
+_INVOICE_MAIL_SUBJECT_PATTERN = re.compile(
+    r"(?:rechnung|invoice|faktura)(?:\s+(?:nr\.?|nummer|number))?\s*[:#\-/]?\s*(?:fv\s*)?[0-9]{1,4}[./-][0-9]",
+    re.IGNORECASE,
+)
+
+
+def looks_like_invoice_mail(
+    *,
+    subject: str | None = None,
+    body_preview: str | None = None,
+    attachment_names: list[str] | None = None,
+) -> bool:
+    """Strong invoice-mail signals (e.g. Fakturownia noreply subjects) beat newsletter heuristics."""
+    blob = " ".join(
+        [
+            subject or "",
+            body_preview or "",
+            " ".join(attachment_names or []),
+        ]
+    ).lower()
+    if not blob.strip():
+        return False
+    if _INVOICE_MAIL_SUBJECT_PATTERN.search(blob):
+        return True
+    has_invoice_word = any(token in blob for token in ("rechnung", "invoice", "faktura"))
+    if not has_invoice_word:
+        return False
+    return any(
+        token in blob
+        for token in (
+            "sprzedawca",
+            "nabywca",
+            "faktura nr",
+            "faktura numer",
+            "rechnungsnummer",
+            "invoice number",
+            "fv ",
+            "fv/",
+        )
+    )
+
+
 def looks_email_newsletter(
     *,
     subject: str | None,
@@ -1761,10 +2094,11 @@ def looks_email_newsletter(
     sender_email: str | None = None,
     db: Session | None = None,
 ) -> bool:
-    sender = str(sender_email or "").strip().lower()
-    sender_domain = extract_email_domain(sender) or ""
-    blob = " ".join([subject or "", body_preview or "", sender]).lower()
-    if not blob.strip() and not sender:
+    if looks_like_invoice_mail(subject=subject, body_preview=body_preview):
+        return False
+    sender_domain = extract_email_domain(str(sender_email or "").strip().lower()) or ""
+    content_blob = " ".join([subject or "", body_preview or ""]).lower()
+    if not content_blob.strip():
         return False
 
     if sender_domain and re.search(r"(?:^|[.@])newsletter\.", sender_domain, flags=re.I):
@@ -1776,26 +2110,13 @@ def looks_email_newsletter(
             continue
         pat_low = pat.lower()
         if is_regex:
-            for target in (sender, sender_domain, blob):
-                if not target:
-                    continue
-                try:
-                    if re.search(pat, target, flags=re.I):
-                        return True
-                except re.error:
-                    continue
+            try:
+                if re.search(pat, content_blob, flags=re.I):
+                    return True
+            except re.error:
+                continue
             continue
-        if "@" in pat_low:
-            if sender and (sender == pat_low or pat_low in sender):
-                return True
-            continue
-        if "." in pat_low and " " not in pat_low:
-            if sender and pat_low in sender:
-                return True
-            if sender_domain and (pat_low in sender_domain or email_domains_match(sender_domain, pat_low)):
-                return True
-            continue
-        if pat_low in blob:
+        if pat_low in content_blob:
             return True
     return False
 
@@ -1830,6 +2151,13 @@ def resolve_no_attachment_classification(
     locked_entity_kind: str | None = None,
 ) -> tuple[str, str]:
     """Classify attachment-less mails using only document_types routed to documents_email."""
+    if looks_like_invoice_mail(subject=subject, body_preview=body_preview):
+        if locked_entity_kind == "lieferant":
+            return "supplier_invoice", "invoice_mail_subject_no_attachment:lieferant"
+        if locked_entity_kind == "subunternehmer":
+            return "subcontractor_invoice", "invoice_mail_subject_no_attachment:subunternehmer"
+        return "subcontractor_invoice", "invoice_mail_subject_no_attachment"
+
     allowed_codes = document_type_codes_for_email_storage(db)
 
     if looks_out_of_office(subject=subject, body_preview=body_preview, sender_name=sender_name):
@@ -1918,6 +2246,65 @@ SU_SCHEINE_CLASSIFICATION_CODES = {
 }
 
 
+_INVOICE_BATCH_ATTACHMENT_MARKERS = ("rg-nr", "rgnr", "rechnung", "faktura", "fv/", "fs/", "fr ", "invoice")
+_BATCH_FORWARD_BODY_MARKERS = ("anbei", "rechnungen kw", "zubezahlenden rechnungen", "im anhang", "rechnungen kw")
+
+
+def detect_batch_invoice_forward(
+    *,
+    mail_direction: str | None,
+    sender_email: str | None,
+    subject: str | None = None,
+    body_preview: str | None = None,
+    attachment_names: list[str] | None = None,
+    identity_candidates: list[dict[str, Any]] | None = None,
+) -> tuple[bool, list[str]]:
+    """Detect internal batch-forward of multiple subcontractor invoices (envelope ≠ document parties)."""
+    names = [str(n or "").strip() for n in (attachment_names or []) if str(n or "").strip()]
+    if len(names) < 2:
+        return False, []
+    reasons: list[str] = []
+    direction = str(mail_direction or "").strip().lower()
+    sender = str(sender_email or "").strip().lower()
+    internal_sender = is_internal_mailbox_email(sender)
+    invoice_like = sum(
+        1 for name in names if any(marker in name.lower() for marker in _INVOICE_BATCH_ATTACHMENT_MARKERS)
+    )
+    if invoice_like < 2:
+        return False, []
+
+    filename_keys: set[str] = set()
+    for name in names:
+        stem = name.rsplit(".", 1)[0]
+        parts = [p for p in stem.replace("-", "_").split("_") if p]
+        if len(parts) >= 2 and any(token in stem.lower() for token in ("rg", "rechnung", "faktura", "fv", "fs")):
+            filename_keys.add(f"{parts[0].lower()}_{parts[1].lower()}")
+
+    su_entity_ids = {
+        str(row.get("entity_id") or "").strip()
+        for row in (identity_candidates or [])
+        if str(row.get("kind") or "") == "subunternehmer" and str(row.get("entity_id") or "").strip()
+    }
+
+    body_blob = f"{subject or ''} {body_preview or ''}".lower()
+    forward_body = any(marker in body_blob for marker in _BATCH_FORWARD_BODY_MARKERS)
+
+    batch = False
+    if direction == "sent" and internal_sender and invoice_like >= 2:
+        reasons.append("batch_forward_sent_internal")
+        batch = True
+    if len(filename_keys) >= 2:
+        reasons.append("batch_forward_multi_su_filenames")
+        batch = True
+    if len(su_entity_ids) >= 2:
+        reasons.append("batch_forward_multi_su_identity_candidates")
+        batch = True
+    if forward_body and internal_sender and invoice_like >= 2:
+        reasons.append("batch_forward_body_signal")
+        batch = True
+    return batch, reasons
+
+
 def _detect_multi_su_scheine_attachments(attachment_names: list[str]) -> bool:
     if len(attachment_names or []) < 2:
         return False
@@ -1944,16 +2331,27 @@ def resolve_message_classification(
     attachment_names: list[str],
     locked_entity_kind: str | None = None,
 ) -> tuple[str, str]:
-    newsletter = _resolve_newsletter_classification_if_applicable(
-        db,
-        subject=subject,
-        sender_email=sender_email,
-        body_preview=body_preview,
-    )
-    if newsletter:
-        return newsletter
-
     if not attachment_names:
+        invoice_mail = looks_like_invoice_mail(
+            subject=subject,
+            body_preview=body_preview,
+            attachment_names=attachment_names,
+        )
+        if not invoice_mail:
+            newsletter = _resolve_newsletter_classification_if_applicable(
+                db,
+                subject=subject,
+                sender_email=sender_email,
+                body_preview=body_preview,
+            )
+            if newsletter:
+                return newsletter
+        if invoice_mail:
+            if locked_entity_kind == "lieferant":
+                return "supplier_invoice", "invoice_mail_subject_identity:lieferant"
+            if locked_entity_kind == "subunternehmer":
+                return "subcontractor_invoice", "invoice_mail_subject_identity:subunternehmer"
+            return "subcontractor_invoice", "invoice_mail_subject_no_attachment"
         return resolve_no_attachment_classification(
             db,
             subject=subject,
@@ -1963,6 +2361,7 @@ def resolve_message_classification(
             locked_entity_kind=locked_entity_kind,
         )
 
+    # Attachment present: document term/buzzword path only — never newsletter-by-sender.
     if locked_entity_kind == "subunternehmer" and _detect_multi_su_scheine_attachments(attachment_names):
         return "su_scheine", "multi_scheine_attachments"
 
@@ -1980,7 +2379,10 @@ def resolve_message_classification(
             return "subcontractor_invoice", f"term_match_identity_lock:{','.join(term_hits[:3])}"
         return term_code, f"term_match:{','.join(term_hits[:3])}"
 
-    invoice_terms = any(k in (f"{subject or ''} {' '.join(attachment_names)}").lower() for k in ("rechnung", "invoice", "faktura", "fv/"))
+    invoice_terms = any(
+        k in (f"{subject or ''} {' '.join(attachment_names)}").lower()
+        for k in ("rechnung", "invoice", "faktura", "fv/", "fv ", "faktura nr")
+    )
     if invoice_terms and locked_entity_kind == "subunternehmer":
         return "subcontractor_invoice", "identity_locked:subunternehmer"
     if invoice_terms and locked_entity_kind == "lieferant":
@@ -2192,7 +2594,10 @@ def apply_post_classification_matching(
     attachment_names: list[str],
     body_preview: str | None = None,
     attachment_texts: list[str] | None = None,
+    batch_forward: bool = False,
 ) -> bool:
+    if batch_forward or dict(item.matching_reasons or {}).get("batch_invoice_forward"):
+        return False
     apply_classification_entity_lock(
         item,
         classification,
@@ -2215,7 +2620,7 @@ def quality_from_score(score: float | None) -> str | None:
 
 
 def recompute_item_matching(db: Session, item: MailStageItem) -> None:
-    from app.services.email_stage import _has_manual_override, list_stage_attachments
+    from app.services.email_stage import _has_manual_override, _refresh_attachment_classification_from_signals, list_stage_attachments
 
     ensure_item_matching_context(db, item, persist=True)
     if _has_manual_override(item):
@@ -2225,6 +2630,12 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
     match_ctx = resolve_matching_context(item, mailbox=item.mailbox)
     recipient_hints = list(match_ctx.get("recipient_addresses") or [])
     mail_direction = str(match_ctx.get("direction") or "received")
+    for attachment in attachments:
+        _refresh_attachment_classification_from_signals(
+            item,
+            attachment,
+            mail_direction=mail_direction,
+        )
     email_first_cache = build_email_first_stage_cache(
         sender_email=item.sender_email,
         sender_name=item.sender_name,
@@ -2232,6 +2643,14 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         body_preview=item.body_preview,
         attachment_names=[str(a.attachment_name or "") for a in attachments],
         recipient_hints=recipient_hints,
+    )
+    batch_forward, batch_reasons = detect_batch_invoice_forward(
+        mail_direction=mail_direction,
+        sender_email=item.sender_email,
+        subject=item.subject,
+        body_preview=item.body_preview,
+        attachment_names=[str(a.attachment_name or "") for a in attachments],
+        identity_candidates=list(email_first_cache.get("identity_candidates") or []),
     )
     confidence = 0.0
     reasons: list[str] = []
@@ -2341,8 +2760,29 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
     else:
         reasons.append("identity_not_found")
 
+    classification_code = effective_doc_type_code(item.classification_type) or str(item.classification_type or "").strip()
+    if identity_result.get("state") == "conflict" and classification_code:
+        if retry_identity_after_classification(
+            item,
+            classification=classification_code,
+            attachment_names=[str(a.attachment_name or "") for a in attachments],
+        ):
+            identity_result = {
+                "state": "resolved",
+                "identity_kind": item.entity_kind,
+                "confidence": float(item.prematch_confidence or 0.0),
+                "reason": str(item.prematch_reason or "identity_post_classification_resolve"),
+            }
+            confidence = max(confidence, float(identity_result.get("confidence") or 0.0))
+            reasons.append("identity_post_classification_resolve")
+            priority_hits.append("entity_signal")
+
     # Identity wins over OCR for invoice subtype + entity before post-classification lock runs.
-    if identity_result.get("state") == "resolved" and identity_result.get("identity_kind") in {"subunternehmer", "lieferant"}:
+    if (
+        not batch_forward
+        and identity_result.get("state") == "resolved"
+        and identity_result.get("identity_kind") in {"subunternehmer", "lieferant"}
+    ):
         current_code = effective_doc_type_code(item.classification_type)
         if current_code in INVOICE_CLASSIFICATIONS or current_code in {"other", "other_proof", ""}:
             item.classification_type = (
@@ -2352,7 +2792,8 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
             )
             reasons.append(f"p2c_invoice_identity_lock:{identity_result.get('identity_kind')}")
 
-    classification_code = effective_doc_type_code(item.classification_type) or str(item.classification_type or "").strip()
+    if not classification_code:
+        classification_code = effective_doc_type_code(item.classification_type) or str(item.classification_type or "").strip()
     post_classification_applied = False
     if classification_code:
         post_classification_applied = apply_post_classification_matching(
@@ -2363,6 +2804,7 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
             subject=item.subject,
             attachment_names=[str(a.attachment_name or "") for a in attachments],
             body_preview=item.body_preview,
+            batch_forward=batch_forward,
         )
         if post_classification_applied and item.prematch_confidence is not None:
             confidence = max(confidence, float(item.prematch_confidence))
@@ -2399,6 +2841,17 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         else [("heuristic_or_llm" if item.classification_type else "unknown")]
     )
     merged_reasons["attachment_class_conflict"] = class_conflict
+    if batch_forward:
+        merged_reasons["batch_invoice_forward"] = True
+        merged_reasons["batch_invoice_forward_reasons"] = batch_reasons
+        item.entity_kind = "unknown"
+        item.prematch_entity_id = None
+        item.prematch_label = None
+        item.prematch_confidence = None
+        item.prematch_reason = None
+        item.matching_status = "needs_review"
+        reasons.append("batch_invoice_forward")
+        priority_hits.append("batch_invoice_forward")
     if class_conflict_detail:
         merged_reasons["attachment_class_distribution"] = class_conflict_detail
     item.matching_reasons = merged_reasons

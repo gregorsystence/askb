@@ -149,7 +149,15 @@ function ampelCellClass(level) {
   return 'border-border-glow/45 bg-bg-base/25 text-text-muted'
 }
 
-function AmpelCell({ level, label, onClick }) {
+function AmpelCell({ level, label, onClick, loading = false }) {
+  if (loading) {
+    return (
+      <span className="inline-flex min-w-[178px] items-center gap-3 rounded-lg border-2 border-border-glow/45 bg-bg-base/25 px-3 py-2.5 text-xs text-text-muted">
+        <span className="inline-block h-5 w-5 shrink-0 animate-pulse rounded-full bg-text-faint/40" />
+        <span>Laden…</span>
+      </span>
+    )
+  }
   const content = (
     <span className={`inline-flex min-w-[178px] items-center gap-3 rounded-lg border-2 px-3 py-2.5 shadow-md ${ampelCellClass(level)}`}>
       <span className={`inline-block h-5 w-5 shrink-0 rounded-full ${ampelClass(level)}`} />
@@ -603,6 +611,7 @@ export function SubunternehmerPage() {
     queryFn: documentsApi.documentTypes,
   })
   const [openRows, setOpenRows] = useState({})
+  const [createModalOpen, setCreateModalOpen] = useState(false)
   const [gapModalContractor, setGapModalContractor] = useState(null)
   const [filters, setFilters] = useState({
     name: '',
@@ -687,19 +696,34 @@ export function SubunternehmerPage() {
 
   return (
     <div className="flex flex-col gap-6">
-      <header>
-        <p className="text-xs uppercase tracking-[0.32em] text-text-muted">Subunternehmer</p>
-        <h1 className="mt-2 font-display text-3xl tracking-[0.16em] uppercase">
-          Liste
-        </h1>
-        <p className="mt-2 text-sm text-text-muted">
-          Aufklappbare Uebersicht mit Stammdaten und Scheinen (Rechnungen siehe Rechnungsliste).
-        </p>
+      <header className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_auto] xl:items-end">
+        <div>
+          <p className="text-xs uppercase tracking-[0.32em] text-text-muted">Subunternehmer</p>
+          <h1 className="mt-2 font-display text-3xl tracking-[0.16em] uppercase">
+            Liste
+          </h1>
+          <p className="mt-2 text-sm text-text-muted">
+            Aufklappbare Uebersicht mit Stammdaten und Scheinen (Rechnungen siehe Rechnungsliste).
+          </p>
+        </div>
+        <button
+          type="button"
+          className="askb-button-primary self-start px-4 py-2 text-xs uppercase tracking-[0.18em] xl:self-end"
+          onClick={() => setCreateModalOpen(true)}
+        >
+          Neuer Subunternehmer
+        </button>
       </header>
 
       {notice && (
         <p className="rounded border border-border-glow/40 bg-bg-elev/30 px-3 py-2 text-xs text-text-muted">
           {notice}
+        </p>
+      )}
+
+      {certStatusQuery.isError && (
+        <p className="rounded border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger">
+          Pflichtdokument-Status konnte nicht geladen werden: {readableError(certStatusQuery.error)}
         </p>
       )}
 
@@ -734,9 +758,9 @@ export function SubunternehmerPage() {
                     <th className="px-3 py-2 text-left">E-Mail</th>
                     <th className="px-3 py-2 text-left">Start</th>
                     <th className="px-3 py-2 text-left">Vertragsnummern</th>
-                    <th className="px-3 py-2 text-left">Dokumente</th>
-                    <th className="px-3 py-2 text-left">Ablauf</th>
-                    <th className="px-3 py-2 text-left">Status</th>
+                    <th className="sticky right-[320px] z-10 bg-bg-elev/95 px-3 py-2 text-left backdrop-blur-sm">Dokumente</th>
+                    <th className="sticky right-[130px] z-10 bg-bg-elev/95 px-3 py-2 text-left backdrop-blur-sm">Ablauf</th>
+                    <th className="sticky right-0 z-10 bg-bg-elev/95 px-3 py-2 text-left backdrop-blur-sm">Status</th>
                   </tr>
                   <tr className="border-b border-border-glow bg-bg-base/40">
                     <th className="px-2 py-2">
@@ -793,14 +817,20 @@ export function SubunternehmerPage() {
                   {filteredRows.map((item) => {
                     const isOpen = !!openRows[item.id]
                     const certificates = certStatusByContractor.get(String(item.id)) || []
-                    const completenessAmpel = computeCompletenessAmpel(certificates)
-                    const expiryAmpel = computeExpiryAmpel(certificates)
+                    const certLoading = certStatusQuery.isLoading
+                    const completenessAmpel = certLoading
+                      ? { level: 'unknown', label: 'Laden…' }
+                      : computeCompletenessAmpel(certificates)
+                    const expiryAmpel = certLoading
+                      ? { level: 'unknown', label: 'Laden…' }
+                      : computeExpiryAmpel(certificates)
                     return (
                       <FragmentRows
                         key={item.id}
                         contractor={item}
                         isOpen={isOpen}
                         certificates={certificates}
+                        certLoading={certLoading}
                         completenessAmpel={completenessAmpel}
                         expiryAmpel={expiryAmpel}
                         onOpenGapModal={() => setGapModalContractor(item)}
@@ -831,6 +861,17 @@ export function SubunternehmerPage() {
               onClose={() => setGapModalContractor(null)}
             />
           )}
+
+          {createModalOpen && (
+            <CreateContractorModal
+              onClose={() => setCreateModalOpen(false)}
+              onNotice={setNotice}
+              onCreated={(id) => {
+                setCreateModalOpen(false)
+                if (id) setOpenRows((prev) => ({ ...prev, [id]: true }))
+              }}
+            />
+          )}
         </>
       )}
     </div>
@@ -838,10 +879,107 @@ export function SubunternehmerPage() {
 
 }
 
+function CreateContractorForm({ onCreated, onNotice }) {
+  const qc = useQueryClient()
+  const emptyValues = useMemo(() => {
+    const values = { contractor_active: true }
+    for (const field of CONTRACTOR_EDIT_FIELDS) values[field.key] = ''
+    return values
+  }, [])
+  const [values, setValues] = useState(emptyValues)
+  const createMutation = useMutation({
+    mutationFn: (payload) => contractorsApi.create(payload),
+    onSuccess: (row) => {
+      qc.invalidateQueries({ queryKey: ['contractors'] })
+      setValues(emptyValues)
+      onNotice('Subunternehmer angelegt.')
+      onCreated?.(row?.id)
+    },
+    onError: (err) => onNotice(`Anlegen fehlgeschlagen: ${readableError(err)}`),
+  })
+
+  return (
+    <div className="grid gap-2">
+      {CONTRACTOR_EDIT_FIELDS.map((field) => (
+        <label key={field.key} className="flex flex-col gap-1">
+          <span className="text-[9px] uppercase tracking-[0.1em] text-text-muted">{field.label}</span>
+          <input
+            className="askb-input py-1.5 text-xs"
+            value={values[field.key] || ''}
+            onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
+          />
+        </label>
+      ))}
+      <label className="inline-flex items-center gap-2 text-xs text-text-primary">
+        <input
+          type="checkbox"
+          className="accent-accent-soft"
+          checked={Boolean(values.contractor_active)}
+          onChange={(e) => setValues((prev) => ({ ...prev, contractor_active: e.target.checked }))}
+        />
+        Aktiv
+      </label>
+      <button
+        type="button"
+        className="askb-button-primary px-3 py-2 text-xs uppercase tracking-[0.16em]"
+        disabled={createMutation.isPending || !String(values.contractor_name || '').trim()}
+        onClick={() => {
+          const payload = { contractor_active: Boolean(values.contractor_active) }
+          for (const field of CONTRACTOR_EDIT_FIELDS) {
+            const raw = String(values[field.key] || '').trim()
+            payload[field.key] = normalizeContractorValue(field.key, raw || null)
+          }
+          createMutation.mutate(payload)
+        }}
+      >
+        {createMutation.isPending ? 'Speichert…' : 'Speichern'}
+      </button>
+    </div>
+  )
+}
+
+function CreateContractorModal({ onClose, onCreated, onNotice }) {
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" onClick={onClose}>
+      <section
+        className="askb-card max-h-[85vh] w-full max-w-lg overflow-auto p-5"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-border-glow pb-3">
+          <div>
+            <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Neuer Subunternehmer</p>
+            <p className="mt-1 text-sm text-text-primary">Stammdaten anlegen</p>
+          </div>
+          <button
+            type="button"
+            className="text-xs uppercase tracking-[0.16em] text-text-muted hover:text-text-primary"
+            onClick={onClose}
+          >
+            Schließen
+          </button>
+        </div>
+        <div className="mt-4">
+          <CreateContractorForm onCreated={onCreated} onNotice={onNotice} />
+        </div>
+        <div className="mt-4 flex justify-end">
+          <button
+            type="button"
+            className="rounded border border-border-glow/60 px-4 py-2 text-xs uppercase tracking-[0.16em] text-text-muted hover:text-text-primary"
+            onClick={onClose}
+          >
+            Abbrechen
+          </button>
+        </div>
+      </section>
+    </div>
+  )
+}
+
 function FragmentRows({
   contractor,
   isOpen,
   certificates,
+  certLoading = false,
   completenessAmpel,
   expiryAmpel,
   onOpenGapModal,
@@ -990,21 +1128,23 @@ function FragmentRows({
         </td>
         <td className="px-3 py-2 text-text-primary">{formatDate(contractor.contractor_sstart)}</td>
         <td className="px-3 py-2 text-text-primary">{contractsText(contractor)}</td>
-        <td className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
+        <td className="sticky right-[320px] z-10 bg-bg-elev/30 px-3 py-2 backdrop-blur-sm" onClick={(event) => event.stopPropagation()}>
           <AmpelCell
             level={completenessAmpel.level}
             label={completenessAmpel.label}
+            loading={certLoading}
             onClick={onOpenGapModal}
           />
         </td>
-        <td className="px-3 py-2" onClick={(event) => event.stopPropagation()}>
+        <td className="sticky right-[130px] z-10 bg-bg-elev/30 px-3 py-2 backdrop-blur-sm" onClick={(event) => event.stopPropagation()}>
           <AmpelCell
             level={expiryAmpel.level}
             label={expiryAmpel.label}
+            loading={certLoading}
             onClick={onOpenGapModal}
           />
         </td>
-        <td className="px-3 py-2">
+        <td className="sticky right-0 z-10 bg-bg-elev/30 px-3 py-2 backdrop-blur-sm">
           <label
             className="inline-flex items-center gap-2 text-xs text-text-primary"
             onClick={(event) => event.stopPropagation()}

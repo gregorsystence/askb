@@ -293,4 +293,10 @@ def evaluate(ctx: InputContext) -> Decision:
     return decision
 
 
-__all__ = ["CERT_TYPES_NO_EXPIRY", "evaluate", "infer_subscheine_doc_type"]
+def validate_decision(decision: Decision, *, doc_type_code: str | None = None) -> tuple[Decision, list[str]]:
+    from app.services.matchers.heuristic_engine import FieldEngine
+
+    return FieldEngine.validate_decision(decision, doc_type_code=str(doc_type_code or decision.doc_type_code or ""))
+
+
+__all__ = ["CERT_TYPES_NO_EXPIRY", "evaluate", "infer_subscheine_doc_type", "validate_decision"]

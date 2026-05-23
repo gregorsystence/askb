@@ -306,7 +306,7 @@ export function BuchhaltungsbutlerSyncWizardPage() {
   })
 
   const queryParams = useMemo(() => {
-    const params = { classification_status: 'finalized', limit: 200 }
+    const params = { classification_status: 'finalized', limit: 200, invoice_correct: true }
     if (mandantId) params.mandant_id = mandantId
     if (invoiceMonth) params.invoice_month = invoiceMonth
     if (senderType) params.sender_type = senderType

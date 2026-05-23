@@ -39,7 +39,7 @@ def run_reclassification(
         file_path=target.file_path,
         filename=target.filename,
         mime_type=target.mime_type,
-        contractor_hint=target.prematch_label or target.sender_name,
+        contractor_hint=request.prematch_label or target.sender_name,
         existing_text_original=target.text_original,
         existing_text_german=target.text_german,
     )
@@ -57,21 +57,61 @@ def run_reclassification(
     )
 
     schema = field_schema_for_code(request.document_type_code)
-    classify_result = classify_document_for_reclassification(
-        db,
-        document_type_code=request.document_type_code,
-        text_original=read_result.text_original,
-        text_german=read_result.text_german,
-        attachment_filename=target.filename,
-        mime_type=target.mime_type,
-        sender_email=target.sender_email,
-        entity_kind=match_result.entity_kind,
-        prematch_entity_id=match_result.prematch_entity_id,
-        extracted_features={"reclassify": True},
-        field_schema=schema,
-    )
-    decision = classify_result.decision
-    merged_fields = merge_accepted_with_user_fields(_decision_to_fields(decision), request.fields)
+    doc_code = str(request.document_type_code or "").strip()
+
+    merged_fields: dict[str, Any] = dict(request.fields or {})
+    decision_flags: list[str] = []
+    decision_missing: list[str] = []
+    llm_used = False
+    llm_revalidated = False
+    classification_source = "engine"
+
+    if request.scope == "stage-attachment" and target.stage_item is not None and target.stage_attachment is not None:
+        from app.services.email_stage import build_attachment_document_preview, build_attachment_invoice_preview
+        from app.services.matchers.heuristic_engine import INVOICE_DOC_TYPES
+
+        item = target.stage_item
+        att = target.stage_attachment
+        if match_result.entity_kind:
+            item.entity_kind = match_result.entity_kind
+        if match_result.prematch_entity_id:
+            item.prematch_entity_id = match_result.prematch_entity_id
+        if match_result.prematch_label:
+            item.prematch_label = match_result.prematch_label
+        att.extracted_classification = doc_code
+        if doc_code in INVOICE_DOC_TYPES:
+            preview = build_attachment_invoice_preview(item, att, allow_llm_fallback=False)
+            merged_fields = merge_accepted_with_user_fields(dict(preview.get("prefill") or {}), request.fields)
+            decision_missing = list(preview.get("required_missing") or [])
+            decision_flags = list(preview.get("validation_flags") or [])
+            classification_source = "invoice_preview_engine"
+        else:
+            preview = build_attachment_document_preview(item, att)
+            merged_fields = merge_accepted_with_user_fields(dict(preview.get("prefill") or {}), request.fields)
+            decision_missing = list(preview.get("required_missing") or [])
+            decision_flags = list(preview.get("validation_flags") or [])
+            classification_source = "document_preview_engine"
+    else:
+        classify_result = classify_document_for_reclassification(
+            db,
+            document_type_code=request.document_type_code,
+            text_original=read_result.text_original,
+            text_german=read_result.text_german,
+            attachment_filename=target.filename,
+            mime_type=target.mime_type,
+            sender_email=target.sender_email,
+            entity_kind=match_result.entity_kind,
+            prematch_entity_id=match_result.prematch_entity_id,
+            extracted_features={"reclassify": True},
+            field_schema=schema,
+        )
+        decision = classify_result.decision
+        merged_fields = merge_accepted_with_user_fields(_decision_to_fields(decision), request.fields)
+        decision_missing = list(decision.required_missing or [])
+        decision_flags = list(decision.validation_flags or [])
+        llm_used = bool(decision.llm_used)
+        llm_revalidated = bool(decision.llm_revalidated)
+        classification_source = classify_result.classification_source
 
     steps = ReclassificationStepRead(
         text_original=read_result.text_original,
@@ -85,21 +125,29 @@ def run_reclassification(
         prematch_confidence=match_result.prematch_confidence,
         candidates=match_result.candidates,
         accepted_fields=merged_fields,
-        required_missing=list(decision.required_missing or []),
-        blocking_reasons=list(decision.blocking_reasons or []),
-        validation_flags=list(decision.validation_flags or []),
+        required_missing=decision_missing,
+        blocking_reasons=[],
+        validation_flags=decision_flags,
         field_schema=schema,
-        llm_used=bool(decision.llm_used),
-        llm_revalidated=bool(decision.llm_revalidated),
+        llm_used=llm_used,
+        llm_revalidated=llm_revalidated,
     )
 
     apply_result = None
     if mode == "apply":
+        from app.services.matchers.types import Decision
+
+        apply_decision = Decision(
+            doc_type_code=doc_code,
+            accepted_fields=merged_fields,
+            required_missing=decision_missing,
+            validation_flags=decision_flags,
+        )
         apply_result = persist_reclassification(
             db,
             scope=request.scope,
             target=target,
-            decision=decision,
+            decision=apply_decision,
             document_type_code=request.document_type_code,
             entity_kind=match_result.entity_kind,
             prematch_entity_id=match_result.prematch_entity_id,

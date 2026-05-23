@@ -294,6 +294,8 @@ def evaluate_policy(
         for field, value in (fields or {}).items():
             if str(field or "").startswith("_"):
                 continue
+            if field in PARTY_FIELD_NAMES and source_name == "db_history":
+                continue
             if field in PARTY_FIELD_NAMES and field in db_party_fields and source_name not in {"db_master", "db_history"}:
                 continue
             if field in final_fields and final_fields[field] not in (None, ""):

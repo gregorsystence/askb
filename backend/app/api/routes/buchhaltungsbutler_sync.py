@@ -37,6 +37,7 @@ def list_invoices(
     classification_status: str | None = Query(default="finalized"),
     bb_present: bool | None = None,
     bb_paid: bool | None = None,
+    invoice_correct: bool | None = Query(default=True),
     limit: int = Query(default=200, ge=1, le=500),
 ) -> dict[str, Any]:
     items = bb_sync_actions.list_sync_invoices(
@@ -47,6 +48,7 @@ def list_invoices(
         classification_status=classification_status or None,
         bb_present=bb_present,
         bb_paid=bb_paid,
+        invoice_correct=invoice_correct,
         limit=limit,
     )
     sample_prior_year = bb_sync_actions.find_prior_year_sample_invoice(db)

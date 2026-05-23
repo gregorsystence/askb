@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
-import { resolveReclassifyFormComponent } from './formRegistry'
+import { DocumentFormRenderer } from '../../features/document-forms/DocumentFormRenderer'
+import { resolveDocumentFormModule } from '../../features/document-forms/registry'
+import { useDocumentFormPrefill } from '../../features/document-forms/useDocumentFormPrefill'
 import { ReclassifyStepSelects } from './ReclassifyStepSelects'
 import { reclassifyApi } from './reclassifyApi'
 
@@ -29,6 +31,7 @@ export function ReclassifyDialog({
   const [prematchEntityId, setPrematchEntityId] = useState(initialPrematchEntityId || '')
   const [prematchLabel, setPrematchLabel] = useState(initialPrematchLabel || '')
   const [fieldValues, setFieldValues] = useState({})
+  const [fieldMeta, setFieldMeta] = useState({})
   const [preview, setPreview] = useState(null)
   const [notice, setNotice] = useState('')
 
@@ -39,28 +42,39 @@ export function ReclassifyDialog({
     setPrematchEntityId(initialPrematchEntityId || '')
     setPrematchLabel(initialPrematchLabel || '')
     setFieldValues({})
+    setFieldMeta({})
     setPreview(null)
     setNotice('')
   }, [open, targetId, initialDocumentTypeCode, initialEntityKind, initialPrematchEntityId, initialPrematchLabel])
 
-  const previewMutation = useMutation({
-    mutationFn: () =>
-      reclassifyApi.preview({
-        scope,
-        target_id: targetId,
-        document_type_code: documentTypeCode,
-        entity_kind: entityKind,
-        prematch_entity_id: prematchEntityId || null,
-        prematch_label: prematchLabel || null,
-        fields: fieldValues,
-      }),
+  const formModule = useMemo(() => resolveDocumentFormModule(documentTypeCode), [documentTypeCode])
+
+  const prefillQuery = useDocumentFormPrefill({
+    scope,
+    targetId,
+    documentTypeCode,
+    entityKind,
+    prematchEntityId,
+    prematchLabel,
+    fields: fieldValues,
+    enabled: open && Boolean(documentTypeCode && targetId),
     onSuccess: (data) => {
       setPreview(data)
       setFieldValues(data?.steps?.accepted_fields || {})
-      setNotice('Vorschau geladen.')
+      const meta = {}
+      for (const key of Object.keys(data?.steps?.accepted_fields || {})) {
+        meta[key] = { source: 'engine', confidence: 1, validation_state: 'filled' }
+      }
+      setFieldMeta(meta)
+      setNotice(data?.steps?.cache_hit ? 'Vorschau aus Cache/DB geladen.' : 'Auto-Klassifizierung abgeschlossen.')
     },
-    onError: (err) => setNotice(`Vorschau Fehler: ${readableError(err)}`),
   })
+
+  useEffect(() => {
+    if (prefillQuery.isError) {
+      setNotice(`Vorschau Fehler: ${readableError(prefillQuery.error)}`)
+    }
+  }, [prefillQuery.isError, prefillQuery.error])
 
   const applyMutation = useMutation({
     mutationFn: () =>
@@ -69,8 +83,8 @@ export function ReclassifyDialog({
         target_id: targetId,
         document_type_code: documentTypeCode,
         entity_kind: entityKind,
-        prematch_entity_id: prematchEntityId || null,
-        prematch_label: prematchLabel || null,
+        prematch_entity_id: String(prematchEntityId || '').trim() || null,
+        prematch_label: String(prematchLabel || '').trim() || null,
         fields: fieldValues,
       }),
     onSuccess: (data) => {
@@ -80,11 +94,6 @@ export function ReclassifyDialog({
     },
     onError: (err) => setNotice(`Übernehmen Fehler: ${readableError(err)}`),
   })
-
-  const FormComponent = useMemo(
-    () => resolveReclassifyFormComponent(documentTypeCode),
-    [documentTypeCode],
-  )
 
   if (!open) return null
 
@@ -123,16 +132,16 @@ export function ReclassifyDialog({
           <div className="flex flex-wrap gap-2">
             <button
               type="button"
-              className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.16em]"
-              disabled={!documentTypeCode || previewMutation.isPending}
-              onClick={() => previewMutation.mutate()}
+              className="askb-input px-4 py-2 text-xs uppercase tracking-[0.16em]"
+              disabled={!documentTypeCode || prefillQuery.isPending}
+              onClick={() => prefillQuery.triggerPrefill(0)}
             >
-              {previewMutation.isPending ? 'Vorschau läuft…' : 'Vorschau laden'}
+              {prefillQuery.isPending ? 'Klassifizierung läuft…' : 'Erneut klassifizieren'}
             </button>
             <button
               type="button"
-              className="askb-input px-4 py-2 text-xs uppercase tracking-[0.16em]"
-              disabled={!preview || applyMutation.isPending}
+              className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.16em]"
+              disabled={!Object.keys(fieldValues).length || applyMutation.isPending}
               onClick={() => applyMutation.mutate()}
             >
               {applyMutation.isPending ? 'Speichern…' : 'Übernehmen'}
@@ -146,10 +155,12 @@ export function ReclassifyDialog({
             </div>
           )}
 
-          {(preview?.steps?.field_schema?.length > 0 || Object.keys(fieldValues).length > 0) && (
-            <FormComponent
-              fieldSchema={preview?.steps?.field_schema || []}
+          {(Object.keys(fieldValues).length > 0 || formModule.fieldOrder.length > 0) && (
+            <DocumentFormRenderer
+              module={formModule}
               values={fieldValues}
+              fieldMeta={fieldMeta}
+              currency={String(fieldValues.currency || 'EUR')}
               onChange={(key, value) => setFieldValues((prev) => ({ ...prev, [key]: value }))}
             />
           )}

@@ -82,6 +82,7 @@ class EmailStageAttachmentRead(BaseModel):
     document_fillable_fields: list[str] = Field(default_factory=list)
     document_fillable_count: int = 0
     document_fillable_total: int = 0
+    preview_cache_stale: bool = False
     preview_pdf_available: bool = False
     source_file_path: str | None = None
     source_original_filename: str | None = None
@@ -109,6 +110,9 @@ class EmailStageItemRead(BaseModel):
     received_at: str | None = None
     sent_at: str | None = None
     body_preview: str | None = None
+    body_text: str | None = None
+    body_html: str | None = None
+    body_content_type: str | None = None
     signature_text: str | None = None
     classification_type: str
     classification_label_de: str | None = None
@@ -238,6 +242,9 @@ class EmailStageLiveMailRead(BaseModel):
     source_folder_name: str | None = None
     source_folder_path: str | None = None
     body_preview: str | None = None
+    body_text: str | None = None
+    body_html: str | None = None
+    body_content_type: str | None = None
 
 
 class EmailStageRunLiveLogResponse(BaseModel):
@@ -308,6 +315,7 @@ class EmailStageItemPatchRequest(BaseModel):
 class EmailStageAttachmentPatchRequest(BaseModel):
     exclude_from_commit: bool | None = None
     exclude_reason_code: str | None = Field(default=None, max_length=64)
+    extracted_classification: str | None = Field(default=None, max_length=64)
 
 
 class EmailStageResearchEntityHit(BaseModel):
@@ -458,6 +466,31 @@ class EmailStageAttachmentAnalyzeResponse(BaseModel):
     flags: list[str] = Field(default_factory=list)
     required_missing: list[str] = Field(default_factory=list)
     validation_flags: list[str] = Field(default_factory=list)
+
+
+class EmailStageAttachmentPrefillRequest(BaseModel):
+    document_type_code: str
+    entity_kind: str | None = None
+    prematch_entity_id: UUID | None = None
+    prematch_label: str | None = None
+    fields: dict = Field(default_factory=dict)
+    force_refresh: bool = False
+
+
+class EmailStageAttachmentPrefillResponse(BaseModel):
+    attachment_id: str
+    document_type_code: str
+    prefill: dict = Field(default_factory=dict)
+    field_meta: dict = Field(default_factory=dict)
+    required_missing: list[str] = Field(default_factory=list)
+    validation_flags: list[str] = Field(default_factory=list)
+    classification_source: str = ""
+    cache_hit: bool = False
+    fillable_count: int = 0
+    fillable_total: int = 0
+    commit_eligible: bool = False
+    edge_case_report: dict = Field(default_factory=dict)
+    blocking_reasons: list[str] = Field(default_factory=list)
 
 
 class EmailStageBulkReclassificationRequest(BaseModel):
@@ -687,6 +720,7 @@ class MailboxMessageDetailRead(MailboxMessageRead):
     folder_path: str | None = None
     direction: str | None = None
     body_text: str | None = None
+    body_html: str | None = None
     received_at: datetime | None = None
     sent_at: datetime | None = None
     attachments: list[MailboxAttachmentRead] = Field(default_factory=list)

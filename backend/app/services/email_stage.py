@@ -9,6 +9,7 @@ import shutil
 import threading
 import time
 import unicodedata
+import base64
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 from datetime import UTC, date, datetime, timedelta
@@ -29,6 +30,7 @@ from app.models.customer_contact import CustomerContact
 from app.models.document import Document, DocumentType
 from app.models.document_customer import DocumentCustomer
 from app.models.document_invoice import DocumentInvoice
+from app.models.document_invoice_wrong import DocumentInvoiceWrong
 from app.models.document_bank_statement import DocumentBankStatement
 from app.models.document_order import DocumentOrder
 from app.models.document_timesheet import DocumentTimesheet
@@ -57,6 +59,7 @@ from app.models.supplier import Supplier
 from app.models.supplier_contact import SupplierContact
 from app.models._base import DocumentSource, DocumentStatus, OwnerKind, ReviewStatus
 from app.services.graph_mail import GraphMailClient, GraphMessage
+from app.services.mail_body import apply_graph_message_body_to_stage_item, stage_item_mail_body_text
 from app.services.sharepoint import SharePointClient, SharePointError
 from app.services.contractor_sharepoint_folders import (
     ensure_contractor_sharepoint_folder,
@@ -112,6 +115,8 @@ from app.services.matchers.email_bool import (
     resolve_matching_context as _resolve_matching_context,
     ensure_item_matching_context as _ensure_item_matching_context,
     resolve_message_classification as _resolve_message_classification,
+    resolve_staged_item_identity_for_commit as _resolve_staged_item_identity_for_commit,
+    retry_identity_after_classification as _retry_identity_after_classification,
     apply_entity_email_doc_type_lock as _apply_entity_email_doc_type_lock,
     same_classification_family as _same_classification_family,
     score_entity_records as _score_entity_records,
@@ -167,6 +172,7 @@ READY_CLASSIFICATIONS = {
     "customer_timesheet",
     "subcontractor_invoice",
     "supplier_invoice",
+    "invoice_attachment",
     "purchase_order",
     "bank_statement",
     "contract",
@@ -194,14 +200,195 @@ SU_SCHEINE_DOC_CODES = {
     "other_proof",
 }
 
+
+def _attachment_classification_code(att: MailStageAttachment, item: MailStageItem) -> str:
+    features = dict(att.extracted_features or {})
+    hint = str(features.get("classification_hint") or att.extracted_classification or "").strip()
+    if hint:
+        return hint
+    return str(item.classification_type or "").strip()
+
+
+def _refresh_attachment_classification_from_signals(
+    item: MailStageItem,
+    att: MailStageAttachment,
+    *,
+    mail_direction: str | None = None,
+) -> None:
+    """Re-apply signal arbitration for stored misclassifications (e.g. RG PDF -> tax_certificate)."""
+    from app.services.matchers.classification_arbitrator import arbitrate_doc_type_signals
+
+    stored = _attachment_classification_code(att, item)
+    if not stored:
+        return
+    features = dict(att.extracted_features or {})
+    text = str(features.get("translation_text_de") or att.ocr_text or "")
+    signal_code, reasons = arbitrate_doc_type_signals(
+        subject=item.subject,
+        sender=item.sender_email,
+        attachment_names=[att.attachment_name],
+        document_text=text,
+        heuristic_code=stored,
+        mail_direction=mail_direction,
+    )
+    if not signal_code:
+        return
+    stored_eff = _effective_doc_type_code(stored)
+    signal_eff = _effective_doc_type_code(signal_code)
+    if signal_eff == stored_eff:
+        return
+    if stored_eff == "tax_certificate" and signal_eff in {"subcontractor_invoice", "supplier_invoice"}:
+        att.extracted_classification = signal_code
+        features["classification_hint"] = signal_code
+        features["classification_arbitration_override"] = reasons
+        att.extracted_features = features
+
+
+def _attachment_is_scheine_type(att: MailStageAttachment, item: MailStageItem) -> bool:
+    code = _effective_doc_type_code(_attachment_classification_code(att, item))
+    return code in SU_SCHEINE_DOC_CODES or code in {"other_proof", "su_scheine"}
+
+
+def _recompute_item_classification_aggregate(db: Session, item: MailStageItem) -> None:
+    attachments = list_stage_attachments(db, item_id=item.id)
+    if not attachments:
+        return
+    raw_codes: list[str] = []
+    for att in attachments:
+        code = str(_attachment_classification_code(att, item) or "").strip()
+        if code:
+            raw_codes.append(code)
+    if not raw_codes:
+        return
+    unique_raw = set(raw_codes)
+    if len(unique_raw) == 1:
+        item.classification_type = raw_codes[0]
+        return
+    scheine_only = all(
+        _effective_doc_type_code(code) in SU_SCHEINE_DOC_CODES | {"other_proof", "su_scheine"}
+        for code in raw_codes
+    )
+    if scheine_only:
+        item.classification_type = "su_scheine"
+        return
+    effective_set = {_effective_doc_type_code(code) for code in raw_codes}
+    if len(effective_set) == 1:
+        item.classification_type = raw_codes[0]
+
+
+def _finalize_item_classification_after_enrichment(db: Session, item: MailStageItem) -> None:
+    """Derive mail-level classification from attachment consensus after OCR enrichment."""
+    if _has_manual_override(item) or not bool(item.has_attachments):
+        return
+    previous = str(item.classification_type or "").strip()
+    _recompute_item_classification_aggregate(db, item)
+    current = str(item.classification_type or "").strip()
+    if not current or current == previous:
+        return
+    reasons_payload = dict(item.matching_reasons or {})
+    prior_source = str(reasons_payload.get("classification_source") or "mail_heuristic")
+    reasons_payload["classification_source"] = f"{prior_source}+attachment_consensus"
+    reasons_payload["attachment_consensus_override"] = {"from": previous or None, "to": current}
+    item.matching_reasons = reasons_payload
+
+
+def _apply_attachment_classification(
+    db: Session,
+    *,
+    att: MailStageAttachment,
+    item: MailStageItem,
+    classification_code: str,
+    reason: str = "manual_attachment_classification",
+) -> None:
+    code = str(classification_code or "").strip()
+    if not code:
+        return
+    att.extracted_classification = code
+    features = dict(att.extracted_features or {})
+    features["classification_hint"] = code
+    candidates = dict(features.get("classification_candidates") or {})
+    candidates["final"] = code
+    candidates["manual_override"] = code
+    candidates["reason"] = reason
+    features["classification_candidates"] = candidates
+    flags = list(features.get("analysis_flags") or [])
+    if reason not in flags:
+        flags.append(reason)
+    features["analysis_flags"] = flags[-20:]
+    features.pop("invoice_preview_cached", None)
+    features.pop("document_preview_cached", None)
+    att.extracted_features = features
+    item_code = _effective_doc_type_code(code)
+    if str(att.ocr_status or "") == "done":
+        try:
+            if item_code in INVOICE_ATTACHMENT_CLASSIFICATIONS:
+                att_preview = build_attachment_invoice_attachment_preview(item, att, db=db)
+                invoice_cached = {
+                    "prefill": att_preview.get("prefill") or {},
+                    "field_meta": att_preview.get("field_meta") or {},
+                    "fillable_fields": att_preview.get("fillable_fields") or [],
+                    "fillable_count": int(att_preview.get("fillable_count") or 0),
+                    "fillable_total": int(att_preview.get("fillable_total") or 0),
+                    "required_missing": list(att_preview.get("required_missing") or []),
+                    "validation_flags": list(att_preview.get("validation_flags") or []),
+                }
+                document_preview = build_attachment_document_preview(item, att)
+                document_cached = {
+                    "prefill": document_preview.get("prefill") or {},
+                    "fillable_fields": document_preview.get("fillable_fields") or [],
+                    "fillable_count": int(document_preview.get("fillable_count") or 0),
+                    "fillable_total": int(document_preview.get("fillable_total") or 0),
+                    "required_missing": list(document_preview.get("required_missing") or []),
+                    "validation_flags": list(document_preview.get("validation_flags") or []),
+                }
+                features = dict(att.extracted_features or {})
+                features["invoice_preview_cached"] = invoice_cached
+                features["document_preview_cached"] = document_cached
+            elif item_code in INVOICE_CLASSIFICATIONS:
+                invoice_cached, document_cached = _rebuild_invoice_preview_cache(item, att)
+                features = dict(att.extracted_features or {})
+                features["invoice_preview_cached"] = invoice_cached
+                features["document_preview_cached"] = document_cached
+            else:
+                document_preview = build_attachment_document_preview(item, att)
+                features = dict(att.extracted_features or {})
+                features["document_preview_cached"] = {
+                    "prefill": document_preview.get("prefill") or {},
+                    "fillable_fields": document_preview.get("fillable_fields") or [],
+                    "fillable_count": int(document_preview.get("fillable_count") or 0),
+                    "fillable_total": int(document_preview.get("fillable_total") or 0),
+                    "required_missing": list(document_preview.get("required_missing") or []),
+                    "validation_flags": list(document_preview.get("validation_flags") or []),
+                }
+                features.pop("invoice_preview_cached", None)
+            att.extracted_features = features
+        except Exception:  # noqa: BLE001
+            pass
+    _recompute_item_classification_aggregate(db, item)
+
+
 INVOICE_CLASSIFICATIONS = {
     "subcontractor_invoice",
     "supplier_invoice",
+    "ausgangsrechnung",
 }
+
+INVOICE_ATTACHMENT_CLASSIFICATIONS = frozenset({"invoice_attachment"})
+
+INVOICE_ATTACHMENT_PREFILL_FIELDS = [
+    "invoice_nr",
+    "bestellnummer",
+    "projektnummer",
+    "kostenart",
+    "value_net_euro",
+    "currency",
+]
 
 CLASSIFICATION_TO_DOC_TYPE = {
     "subcontractor_invoice": "subcontractor_invoice",
     "supplier_invoice": "supplier_invoice",
+    "ausgangsrechnung": "ausgangsrechnung",
+    "invoice_attachment": "invoice_attachment",
     "subcontractor_timesheet": "subcontractor_timesheet",
     "customer_timesheet": "customer_timesheet",
     "purchase_order": "purchase_order",
@@ -223,6 +410,8 @@ STORAGE_CONCEPT_GREEN = set(SHAREPOINT_REQUIRED_DOC_CODES + ["a1", "tax_certific
 STORAGE_CONCEPT_YELLOW = {
     "subcontractor_invoice",
     "supplier_invoice",
+    "ausgangsrechnung",
+    "invoice_attachment",
     "subcontractor_timesheet",
     "customer_timesheet",
     "purchase_order",
@@ -498,6 +687,17 @@ INVOICE_PREFILL_FIELDS = [
     "tax_exchange",
 ]
 
+INVOICE_AUTO_EXTRACTION_FIELDS = {
+    "invoice_nr",
+    "invoice_date",
+    "tax_id",
+    "value_net_euro",
+    "value_vat_euro",
+    "value_vat_percent",
+    "value_gross_euro",
+    "tax_exchange",
+}
+
 DOCUMENT_PREFILL_FIELDS = [
     "document_number",
     "issuer_name",
@@ -718,13 +918,13 @@ def _llm_invoice_second_pass(
     *,
     currency: str = "EUR",
 ) -> dict[str, Any]:
+    from app.services.matchers.heuristic_engine import INVOICE_AUTO_FIELDS
+
     currency_code = str(currency or "EUR").strip().upper() or "EUR"
     prompt_override = None
     if currency_code == "PLN":
         prompt_override = (
             "Extrahiere Rechnungsfelder als JSON. Keys: "
-            "sender_name,sender_firstname,sender_company,sender_street,sender_hausnr,sender_plz,sender_city,sender_country,sender_email,"
-            "recipient_name,recipient_firstname,recipient_company,recipient_street,recipient_hausnr,recipient_city,recipient_plz,recipient_country,"
             "invoice_nr,invoice_date,value_net_euro,value_vat_euro,value_vat_percent,value_gross_euro,tax_exchange,tax_id,confidence_map,missing_required,validation_flags. "
             "Waehrung ist PLN. value_gross_euro ist der PLN-Gesamtbetrag (Brutto/Total/kwota do zaplaty). "
             "EUR-Betraege auf derselben Rechnung ignorieren. "
@@ -740,7 +940,7 @@ def _llm_invoice_second_pass(
     fields = dict(out.get("fields") or {})
     normalized: dict[str, Any] = {}
     confidence = dict(out.get("confidence") or {})
-    for key in INVOICE_PREFILL_FIELDS + ["tax_id"]:
+    for key in INVOICE_AUTO_FIELDS:
         value = fields.get(key)
         if value in ("", "null"):
             value = None
@@ -754,13 +954,36 @@ def _llm_invoice_second_pass(
         normalized[key] = value
         if key not in confidence:
             confidence[key] = 0.0
+    filtered_confidence = {k: confidence.get(k, 0.0) for k in INVOICE_AUTO_FIELDS}
     return {
         "fields": normalized,
-        "confidence": confidence,
+        "confidence": filtered_confidence,
         "missing_required": out.get("missing_required") or [],
         "validation_flags": out.get("validation_flags") or [],
         "raw": out.get("raw"),
     }
+
+
+def _invoice_auto_fields_need_llm(features: dict[str, Any]) -> bool:
+    """Return True when any invoice auto field is still empty after bool/heuristics."""
+    typed = dict((features.get("typed_extraction") or {}).get("fields") or {})
+    auto_snapshot = {
+        "invoice_nr": features.get("invoice_no"),
+        "invoice_date": features.get("invoice_date_hint"),
+        "tax_id": typed.get("tax_id") or features.get("tax_id_hint"),
+        "value_net_euro": features.get("amount_net_hint"),
+        "value_vat_euro": features.get("amount_vat_hint"),
+        "value_vat_percent": features.get("amount_vat_percent_hint"),
+        "value_gross_euro": features.get("amount_gross_hint") or features.get("amount_hint"),
+        "tax_exchange": features.get("tax_exchange_hint"),
+    }
+    for key in INVOICE_AUTO_EXTRACTION_FIELDS:
+        typed_val = typed.get(key)
+        snap_val = auto_snapshot.get(key)
+        if _has_prefill_value(typed_val) or _has_prefill_value(snap_val):
+            continue
+        return True
+    return False
 
 
 def _has_prefill_value(value: Any) -> bool:
@@ -844,11 +1067,18 @@ def _parse_company_and_address(block: str | None) -> dict[str, str | None]:
     plz = None
     city = None
     for ln in lines:
-        plz_city_match = re.search(r"\b(\d{4,5})\s+([A-Za-zÄÖÜäöüß\-\s]{2,})", ln)
+        plz_city_match = re.search(
+            r"\b(\d{2}-\d{3}|\d{4,5})\s+([A-Za-zÄÖÜäöüß\-\s]{2,})",
+            ln,
+        )
         if plz_city_match and not plz:
             plz = plz_city_match.group(1).strip()
             city = plz_city_match.group(2).strip()
-        street_match = re.search(r"([A-Za-zÄÖÜäöüß\-\s]{3,})\s+(\d+[a-zA-Z]?)", ln)
+        street_match = re.search(
+            r"(?:ul\.?\s*)?([A-Za-zÄÖÜäöüß\-\s]{3,})\s+(\d+[a-zA-Z]?)",
+            ln,
+            flags=re.I,
+        )
         if street_match and not street:
             street = street_match.group(1).strip()
             hausnr = street_match.group(2).strip()
@@ -1196,7 +1426,133 @@ def _extract_invoice_party_fields(text: str | None) -> dict[str, Any]:
         ):
             if not _has_prefill_value(out.get(key)) and _has_prefill_value(letterhead.get(key)):
                 out[key] = letterhead.get(key)
+    polish_dual = _extract_polish_dual_block_parties(blob)
+    if polish_dual:
+        for key in (
+            "sender_company",
+            "sender_street",
+            "sender_hausnr",
+            "sender_plz",
+            "sender_city",
+            "recipient_company",
+            "recipient_street",
+            "recipient_hausnr",
+            "recipient_plz",
+            "recipient_city",
+        ):
+            if not _has_prefill_value(out.get(key)) and _has_prefill_value(polish_dual.get(key)):
+                out[key] = polish_dual.get(key)
     return out
+
+
+def _extract_polish_dual_block_parties(text: str | None) -> dict[str, Any]:
+    """GOFIN-style Polish invoices: seller block above buyer block without Sprzedawca/Nabywca labels."""
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return {}
+    if "gofin" not in blob.lower() and not re.search(r"\b\d{2}-\d{3}\b", blob):
+        return {}
+    lines = [ln.strip() for ln in blob.split("\n") if str(ln or "").strip()]
+    if len(lines) < 4:
+        return {}
+    skip_markers = ("druki gofin", "programmversion", "gofin")
+    content_start = 0
+    for idx, raw in enumerate(lines[:10]):
+        low = raw.lower()
+        if any(marker in low for marker in skip_markers):
+            content_start = idx + 1
+    content = lines[content_start:]
+    blocks: list[list[str]] = []
+    current: list[str] = []
+    plz_line = re.compile(r"\b\d{2}-\d{3}\b")
+    invoice_start = re.compile(r"^(fv/|fs/|fr\s|faktura|rechnung|invoice)\b", flags=re.I)
+    bank_start = re.compile(r"^(nazwa banku|nr konta|swift|iban)\b", flags=re.I)
+    for raw in content:
+        if invoice_start.search(raw) or bank_start.search(raw):
+            if current:
+                blocks.append(current)
+                current = []
+            break
+        if re.search(r"^\d{1,2}\.\d{1,2}\.\d{4}", raw):
+            if current:
+                blocks.append(current)
+                current = []
+            break
+        if not current and re.search(r"\b(nip|tel\.|telefon|regon)\b", raw, flags=re.I):
+            continue
+        current.append(raw)
+        if plz_line.search(raw):
+            blocks.append(current)
+            current = []
+    if current and len(current) >= 2:
+        blocks.append(current)
+    blocks = [block for block in blocks if len(block) >= 2]
+    if len(blocks) < 2:
+        return {}
+    sender = _parse_company_and_address("\n".join(blocks[0][:8]))
+    recipient = _parse_company_and_address("\n".join(blocks[1][:8]))
+    return {
+        "sender_company": sender.get("company"),
+        "sender_street": sender.get("street"),
+        "sender_hausnr": sender.get("hausnr"),
+        "sender_plz": sender.get("plz"),
+        "sender_city": sender.get("city"),
+        "recipient_company": recipient.get("company"),
+        "recipient_street": recipient.get("street"),
+        "recipient_hausnr": recipient.get("hausnr"),
+        "recipient_plz": recipient.get("plz"),
+        "recipient_city": recipient.get("city"),
+    }
+
+
+def _is_batch_invoice_forward_item(item: MailStageItem) -> bool:
+    return bool(dict(item.matching_reasons or {}).get("batch_invoice_forward"))
+
+
+def resolve_invoice_direction_context(
+    item: MailStageItem,
+    attachment: MailStageAttachment,
+    *,
+    party_fields: dict[str, Any] | None,
+    doc_type_code: str,
+) -> dict[str, Any]:
+    """Attachment-scoped invoice direction; batch SU forwards stay incoming despite sent mail."""
+    reasons: list[str] = []
+    code = _effective_doc_type_code(doc_type_code or "")
+    batch_forward = _is_batch_invoice_forward_item(item)
+    direction = _stage_item_direction(item)
+    if batch_forward or (direction == "sent" and code == "subcontractor_invoice"):
+        reasons.append("batch_forward_incoming_subcontractor")
+        return {"invoice_type": "incoming", "doc_type_code": code or "subcontractor_invoice", "reasons": reasons}
+    if code == "ausgangsrechnung" or (direction == "sent" and code in {"supplier_invoice"}):
+        reasons.append("sent_outgoing_invoice")
+        return {"invoice_type": "outgoing", "doc_type_code": code, "reasons": reasons}
+    if str(item.entity_kind or "").strip() == "mandant" and direction == "sent":
+        reasons.append("mandant_sent_outgoing")
+        return {"invoice_type": "outgoing", "doc_type_code": code, "reasons": reasons}
+    reasons.append("default_incoming")
+    return {"invoice_type": "incoming", "doc_type_code": code, "reasons": reasons}
+
+
+def _resolve_invoice_type(
+    *,
+    item: MailStageItem,
+    sender_type: str,
+    attachment: MailStageAttachment | None = None,
+    party_fields: dict[str, Any] | None = None,
+    doc_type_code: str | None = None,
+) -> str:
+    if attachment is not None and doc_type_code:
+        ctx = resolve_invoice_direction_context(
+            item,
+            attachment,
+            party_fields=party_fields,
+            doc_type_code=doc_type_code,
+        )
+        return str(ctx.get("invoice_type") or "incoming")
+    if sender_type == "mandant" or _stage_item_direction(item) == "sent":
+        return "outgoing"
+    return "incoming"
 
 
 def _infer_invoice_sender_country(
@@ -1223,6 +1579,89 @@ def _infer_invoice_sender_country(
     return "Deutschland"
 
 
+def _enrich_invoice_nr_from_siblings(
+    db: Session,
+    *,
+    item: MailStageItem,
+    attachment: MailStageAttachment,
+    prefill: dict[str, Any],
+) -> dict[str, Any]:
+    if _has_prefill_value(prefill.get("invoice_nr")):
+        return prefill
+    siblings = list_stage_attachments(db, item_id=item.id)
+    for sibling in siblings:
+        if sibling.id == attachment.id:
+            continue
+        sib_code = _effective_doc_type_code(_attachment_classification_code(sibling, item))
+        if sib_code not in INVOICE_CLASSIFICATIONS:
+            continue
+        sib_features = dict(sibling.extracted_features or {})
+        sib_cached = dict(sib_features.get("invoice_preview_cached") or {})
+        sib_prefill = dict(sib_cached.get("prefill") or {})
+        nr = sib_prefill.get("invoice_nr") or sib_features.get("invoice_no")
+        if _has_prefill_value(nr):
+            prefill["invoice_nr"] = nr
+            return prefill
+        name = str(sibling.attachment_name or "")
+        name_match = re.search(r"rg[-_]?nr[-_]?([0-9]+[-0-9]+)", name, flags=re.I)
+        if name_match:
+            prefill["invoice_nr"] = name_match.group(1).replace("_", "-")
+            return prefill
+    return prefill
+
+
+def build_attachment_invoice_attachment_preview(
+    item: MailStageItem,
+    attachment: MailStageAttachment,
+    *,
+    db: Session | None = None,
+) -> dict[str, Any]:
+    features = attachment.extracted_features or {}
+    text_for_parsing = str(features.get("translation_text_de") or attachment.ocr_text or "")
+    from app.services.matchers.invoice_attachment_bool import evaluate as evaluate_invoice_attachment
+
+    decision = evaluate_invoice_attachment(
+        InputContext(
+            doc_type_code="invoice_attachment",
+            text_original=str(features.get("invoices_text_original") or attachment.ocr_text or ""),
+            text_german=text_for_parsing or None,
+            attachment_filename=attachment.attachment_name,
+        )
+    )
+    prefill: dict[str, Any] = {}
+    for key in (*INVOICE_ATTACHMENT_PREFILL_FIELDS, "line_items", "notes"):
+        value = decision.accepted_fields.get(key)
+        if _has_prefill_value(value):
+            prefill[key] = value
+    db_session = db or object_session(item)
+    if db_session is not None:
+        prefill = _enrich_invoice_nr_from_siblings(
+            db_session,
+            item=item,
+            attachment=attachment,
+            prefill=prefill,
+        )
+    prefill.setdefault("currency", "EUR")
+    fillable_fields = [
+        key
+        for key in (*INVOICE_ATTACHMENT_PREFILL_FIELDS, "line_items")
+        if _has_prefill_value(prefill.get(key))
+    ]
+    return {
+        "prefill": prefill,
+        "field_meta": {},
+        "fillable_fields": fillable_fields,
+        "fillable_count": len(fillable_fields),
+        "fillable_total": len(INVOICE_ATTACHMENT_PREFILL_FIELDS) + 1,
+        "language_detected": features.get("language_detected"),
+        "doc_type_confidence": features.get("doc_type_confidence"),
+        "required_missing": list(decision.required_missing or []),
+        "validation_flags": list(decision.validation_flags or []),
+        "finalize_contract": {},
+        "invoice_duplicate_preview": None,
+    }
+
+
 def build_attachment_invoice_preview(
     item: MailStageItem,
     attachment: MailStageAttachment,
@@ -1233,8 +1672,7 @@ def build_attachment_invoice_preview(
     text_for_parsing = features.get("translation_text_de") or attachment.ocr_text or ""
     party_fields = _extract_invoice_party_fields(text_for_parsing)
     fallback_contact = _extract_contact_fields_from_text(text_for_parsing, fallback_email=item.sender_email)
-    sender_name = (item.sender_name or "").strip() or (item.prematch_label or "").strip() or None
-    _last_name, first_name = _split_person_name(sender_name)
+    batch_forward = _is_batch_invoice_forward_item(item)
     invoice_nr = _normalize_invoice_number_candidate(features.get("invoice_no"))
     if not invoice_nr:
         invoice_nr = _extract_invoice_number_hint(text_for_parsing, db=object_session(item))
@@ -1244,24 +1682,7 @@ def build_attachment_invoice_preview(
         sender_company=party_fields.get("sender_company") or fallback_contact.get("sender_company"),
         sender_city=party_fields.get("sender_city") or fallback_contact.get("sender_city"),
     )
-    prefill = {
-        "sender_name": sender_name,
-        "sender_firstname": first_name,
-        "sender_company": party_fields.get("sender_company") or fallback_contact.get("sender_company"),
-        "sender_street": party_fields.get("sender_street") or fallback_contact.get("sender_street"),
-        "sender_hausnr": party_fields.get("sender_hausnr") or fallback_contact.get("sender_hausnr"),
-        "sender_plz": party_fields.get("sender_plz") or fallback_contact.get("sender_plz"),
-        "sender_city": party_fields.get("sender_city") or fallback_contact.get("sender_city"),
-        "sender_country": sender_country,
-        "sender_email": fallback_contact.get("sender_email"),
-        "recipient_name": None,
-        "recipient_firstname": None,
-        "recipient_company": None,
-        "recipient_street": None,
-        "recipient_hausnr": None,
-        "recipient_city": None,
-        "recipient_plz": None,
-        "recipient_country": None,
+    auto_prefill: dict[str, Any] = {
         "invoice_nr": invoice_nr,
         "invoice_date": features.get("invoice_date_hint"),
         "value_net_euro": features.get("amount_net_hint"),
@@ -1270,7 +1691,10 @@ def build_attachment_invoice_preview(
         "tax_exchange": features.get("tax_exchange_hint"),
     }
     doc_type_code = _effective_doc_type_code(
-        item.classification_type or features.get("classification_hint") or "supplier_invoice"
+        _attachment_classification_code(attachment, item)
+        or features.get("classification_hint")
+        or item.classification_type
+        or "supplier_invoice"
     )
     if doc_type_code in INVOICE_CLASSIFICATIONS:
         try:
@@ -1286,10 +1710,10 @@ def build_attachment_invoice_preview(
                     extracted_features=features,
                 )
             )
-            for key in ("invoice_nr", "invoice_date", "tax_id"):
+            for key in INVOICE_AUTO_EXTRACTION_FIELDS:
                 extracted_value = matcher_decision.accepted_fields.get(key)
                 if _has_prefill_value(extracted_value):
-                    prefill[key] = extracted_value
+                    auto_prefill[key] = extracted_value
         except Exception:
             import logging
 
@@ -1298,32 +1722,92 @@ def build_attachment_invoice_preview(
                 item.id,
                 attachment.id,
             )
-    prefill = _normalize_invoice_prefill_strings(prefill)
+    auto_prefill = _normalize_invoice_prefill_strings(auto_prefill)
     db_session = object_session(item)
     matched_mandant = None
+    matched_customer = None
     mandant_match_meta: dict[str, Any] = {"score": 0, "reasons": []}
+    customer_match_meta: dict[str, Any] = {"score": 0, "reasons": []}
     recipient_db: dict[str, Any] = {}
-    if db_session is not None:
-        from app.services.matchers.invoice_bool import resolve_validated_mandant_recipient
+    sender_db_from_party: dict[str, Any] = {}
+    party_validation_flags: list[str] = []
+    sender_type_hint = "mandant" if str(item.entity_kind or "").strip() == "mandant" else "subunternehmer"
+    invoice_type = _resolve_invoice_type(
+        item=item,
+        sender_type=sender_type_hint,
+        attachment=attachment,
+        party_fields=party_fields,
+        doc_type_code=doc_type_code,
+    )
+    matched_contractor = None
+    contractor_match_meta: dict[str, Any] = {"score": 0, "reasons": []}
+    if db_session is not None and batch_forward and doc_type_code in INVOICE_CLASSIFICATIONS:
+        from app.services.matchers.invoice_bool import (
+            resolve_validated_contractor_sender,
+            resolve_validated_mandant_recipient,
+        )
 
+        matched_contractor, sender_db_from_party, contractor_match_meta = resolve_validated_contractor_sender(
+            db_session,
+            invoice_text=text_for_parsing,
+            ocr_party=party_fields,
+            filename_hint=attachment.attachment_name,
+        )
         matched_mandant, recipient_db, mandant_match_meta = resolve_validated_mandant_recipient(
             db_session,
             invoice_text=text_for_parsing,
+            ocr_party=party_fields,
         )
-    if matched_mandant is not None and recipient_db:
-        prefill.update(recipient_db)
+    batch_sender_meta_keys: set[str] = set()
+    batch_recipient_meta_keys: set[str] = set()
+    if batch_forward and sender_db_from_party:
+        for key, value in sender_db_from_party.items():
+            if _has_prefill_value(value):
+                batch_sender_meta_keys.add(key)
+    if batch_forward and recipient_db:
+        for key, value in recipient_db.items():
+            if _has_prefill_value(value):
+                batch_recipient_meta_keys.add(key)
+    if db_session is not None and not batch_forward:
+        from app.services.matchers.email_bool import resolve_matching_context
+        from app.services.matchers.invoice_bool import resolve_invoice_parties
+
+        matching_ctx = resolve_matching_context(item)
+        party_result = resolve_invoice_parties(
+            db_session,
+            item=item,
+            invoice_text=text_for_parsing,
+            invoice_type=invoice_type,
+            ocr_party=party_fields,
+            matching_context=matching_ctx,
+        )
+        invoice_type = str(party_result.get("invoice_type") or invoice_type)
+        matched_mandant = party_result.get("mandant") or party_result.get("matched_mandant")
+        matched_customer = party_result.get("customer")
+        mandant_match_meta = dict(party_result.get("mandant_match_meta") or mandant_match_meta)
+        customer_match_meta = dict(party_result.get("customer_match_meta") or customer_match_meta)
+        recipient_db = dict(party_result.get("recipient_fields") or {})
+        sender_db_from_party = dict(party_result.get("sender_fields") or {})
+        party_validation_flags = list(party_result.get("validation_flags") or [])
+    elif db_session is None:
+        matched_mandant = None
+        matched_customer = None
+        mandant_match_meta = {"score": 0, "reasons": []}
+        customer_match_meta = {"score": 0, "reasons": []}
+        recipient_db = {}
+        sender_db_from_party = {}
+        party_validation_flags = []
     from app.services.matchers.invoice_bool import resolve_invoice_currency
 
     currency_decision = resolve_invoice_currency(
         entity_kind=item.entity_kind,
-        sender_country=prefill.get("sender_country"),
+        sender_country=sender_country,
         mandant_country=(
-            matched_mandant.country if matched_mandant is not None else prefill.get("recipient_country")
+            matched_mandant.country if matched_mandant is not None else None
         ),
         text=text_for_parsing,
     )
     invoice_currency = str(currency_decision.get("currency") or "EUR").upper()
-    prefill["currency"] = invoice_currency
     currency_low = invoice_currency.lower()
     amount_breakdown = _extract_invoice_amount_breakdown(
         text_for_parsing,
@@ -1331,15 +1815,15 @@ def build_attachment_invoice_preview(
         db=db_session,
     )
     if amount_breakdown.get("gross"):
-        prefill["value_gross_euro"] = amount_breakdown.get("gross")
+        auto_prefill["value_gross_euro"] = amount_breakdown.get("gross")
     if amount_breakdown.get("net"):
-        prefill["value_net_euro"] = amount_breakdown.get("net")
+        auto_prefill["value_net_euro"] = amount_breakdown.get("net")
     if amount_breakdown.get("vat"):
-        prefill["value_vat_euro"] = amount_breakdown.get("vat")
+        auto_prefill["value_vat_euro"] = amount_breakdown.get("vat")
     if amount_breakdown.get("vat_percent"):
-        prefill["value_vat_percent"] = amount_breakdown.get("vat_percent")
+        auto_prefill["value_vat_percent"] = amount_breakdown.get("vat_percent")
     if amount_breakdown.get("tax_exchange") is not None:
-        prefill["tax_exchange"] = bool(amount_breakdown.get("tax_exchange"))
+        auto_prefill["tax_exchange"] = bool(amount_breakdown.get("tax_exchange"))
     labeled_amounts = bool(
         amount_breakdown.get("gross")
         and amount_breakdown.get("net")
@@ -1348,26 +1832,45 @@ def build_attachment_invoice_preview(
     if not labeled_amounts:
         currency_total = _extract_total_for_currency(text_for_parsing, currency_low)
         if currency_total:
-            prefill["value_gross_euro"] = currency_total
+            auto_prefill["value_gross_euro"] = currency_total
     db_master: dict[str, Any] = {}
     db_history: dict[str, Any] = {}
     mandant_contact_id: str | None = None
     db_contact_default_keys: set[str] = set()
     if db_session is not None:
         try:
-            from app.services.matchers.invoice_bool import load_entity_master_prefill
-
-            db_master = load_entity_master_prefill(
-                db_session,
-                entity_kind=item.entity_kind,
-                entity_id=item.prematch_entity_id,
-                sender_email=item.sender_email,
+            from app.services.matchers.invoice_bool import (
+                load_entity_master_prefill,
+                mandant_recipient_db_fields,
+                resolve_mandant_recipient_contact_prefill,
             )
-            db_history = _load_invoice_db_prefill(db_session, item=item)
-            if matched_mandant is not None and recipient_db:
-                db_master.update(recipient_db)
-                from app.services.matchers.invoice_bool import resolve_mandant_recipient_contact_prefill
 
+            if batch_forward:
+                if sender_db_from_party:
+                    for key, value in sender_db_from_party.items():
+                        if _has_prefill_value(value):
+                            db_master[key] = value
+                if matched_contractor is not None:
+                    contractor_master = load_entity_master_prefill(
+                        db_session,
+                        entity_kind="subunternehmer",
+                        entity_id=str(matched_contractor.id),
+                    )
+                    db_master.update(contractor_master)
+            else:
+                db_master = load_entity_master_prefill(
+                    db_session,
+                    entity_kind=item.entity_kind,
+                    entity_id=item.prematch_entity_id,
+                    sender_email=item.sender_email,
+                )
+            if invoice_type == "outgoing":
+                if sender_db_from_party:
+                    for key, value in sender_db_from_party.items():
+                        if _has_prefill_value(value):
+                            db_master[key] = value
+            elif matched_mandant is not None:
+                db_master.update(mandant_recipient_db_fields(matched_mandant))
                 early_contact = resolve_mandant_recipient_contact_prefill(
                     db_session,
                     mandant_id=matched_mandant.id,
@@ -1379,6 +1882,8 @@ def build_attachment_invoice_preview(
                     if _has_prefill_value(value):
                         db_master[key] = value
                         db_contact_default_keys.add(key)
+            if not str(db_master.get("sender_country") or "").strip():
+                db_master["sender_country"] = sender_country
         except Exception:
             import logging
 
@@ -1390,7 +1895,7 @@ def build_attachment_invoice_preview(
             db_master = {}
             db_history = {}
     llm_pass = features.get("llm_second_pass")
-    if not isinstance(llm_pass, dict) and allow_llm_fallback:
+    if not isinstance(llm_pass, dict) and allow_llm_fallback and _invoice_auto_fields_need_llm(features):
         llm_pass = _llm_invoice_second_pass(
             text_for_parsing,
             attachment.attachment_name,
@@ -1405,39 +1910,56 @@ def build_attachment_invoice_preview(
     llm_confidence = llm_pass.get("confidence") if isinstance(llm_pass, dict) else {}
     field_meta: dict[str, dict[str, Any]] = {}
     merged_prefill: dict[str, Any] = {}
+
+    def _party_field_source(field_key: str) -> str:
+        if field_key in db_contact_default_keys:
+            return "db_mandant_contact_default"
+        if field_key in batch_sender_meta_keys:
+            return "db_contractor"
+        if field_key in batch_recipient_meta_keys or (
+            field_key.startswith("recipient_") and matched_mandant is not None
+        ):
+            return "db_mandant_validated"
+        return "db_entity"
+
     for key in INVOICE_PREFILL_FIELDS:
+        if key in INVOICE_AUTO_EXTRACTION_FIELDS:
+            deterministic_value = auto_prefill.get(key)
+            llm_value = (
+                (typed_fields or {}).get(key)
+                if isinstance(typed_fields, dict) and _has_prefill_value((typed_fields or {}).get(key))
+                else ((llm_fields or {}).get(key) if isinstance(llm_fields, dict) else None)
+            )
+            value = deterministic_value if _has_prefill_value(deterministic_value) else llm_value
+            source = "auto" if _has_prefill_value(deterministic_value) else ("llm" if _has_prefill_value(llm_value) else "none")
+            confidence = 0.82 if source == "auto" else float(
+                (typed_confidence or {}).get(key) or (llm_confidence or {}).get(key) or 0.0
+            )
+            merged_prefill[key] = value
+            field_meta[key] = {
+                "source": source,
+                "confidence": round(confidence, 3),
+                "validation_state": _field_validation_state(key, value, source, confidence),
+            }
+            continue
         if key in {"recipient_name", "recipient_firstname"} and _has_prefill_value(db_master.get(key)):
             db_last = str(db_master.get("recipient_name") or "").strip()
             db_first = str(db_master.get("recipient_firstname") or "").strip()
             if not _recipient_person_in_invoice_text(text_for_parsing, last_name=db_last, first_name=db_first):
+                merged_prefill[key] = None
+                field_meta[key] = {"source": "none", "confidence": 0.0, "validation_state": "empty"}
                 continue
-            value = db_master.get(key)
-            merged_prefill[key] = value
+        if _has_prefill_value(db_master.get(key)):
+            merged_prefill[key] = db_master.get(key)
             field_meta[key] = {
-                "source": "db_mandant_contact_default",
+                "source": _party_field_source(key),
                 "confidence": 1.0,
                 "validation_state": "filled",
             }
             continue
-        deterministic_value = prefill.get(key)
-        llm_value = (
-            (typed_fields or {}).get(key)
-            if isinstance(typed_fields, dict) and _has_prefill_value((typed_fields or {}).get(key))
-            else ((llm_fields or {}).get(key) if isinstance(llm_fields, dict) else None)
-        )
-        value = deterministic_value if _has_prefill_value(deterministic_value) else llm_value
-        source = "auto" if _has_prefill_value(deterministic_value) else ("llm" if _has_prefill_value(llm_value) else "none")
-        confidence = 0.82 if source == "auto" else float(
-            (typed_confidence or {}).get(key) or (llm_confidence or {}).get(key) or 0.0
-        )
-        validation_state = _field_validation_state(key, value, source, confidence)
-        merged_prefill[key] = value
-        field_meta[key] = {
-            "source": source,
-            "confidence": round(confidence, 3),
-            "validation_state": validation_state,
-        }
-    tax_id_value = prefill.get("tax_id")
+        merged_prefill[key] = None
+        field_meta[key] = {"source": "none", "confidence": 0.0, "validation_state": "empty"}
+    tax_id_value = auto_prefill.get("tax_id")
     if not _has_prefill_value(tax_id_value) and isinstance(typed_fields, dict):
         tax_id_value = typed_fields.get("tax_id")
     if not _has_prefill_value(tax_id_value) and isinstance(llm_fields, dict):
@@ -1445,12 +1967,17 @@ def build_attachment_invoice_preview(
     if str(tax_id_value or "").strip():
         merged_prefill["tax_id"] = tax_id_value
         field_meta["tax_id"] = {
-            "source": "auto" if _has_prefill_value(prefill.get("tax_id")) else "llm",
+            "source": "auto" if _has_prefill_value(auto_prefill.get("tax_id")) else "llm",
             "confidence": round(float((typed_confidence or {}).get("tax_id") or (llm_confidence or {}).get("tax_id") or 0.0), 3),
-            "validation_state": _field_validation_state("tax_id", tax_id_value, "auto" if _has_prefill_value(prefill.get("tax_id")) else "llm", 0.8),
+            "validation_state": _field_validation_state(
+                "tax_id",
+                tax_id_value,
+                "auto" if _has_prefill_value(auto_prefill.get("tax_id")) else "llm",
+                0.8,
+            ),
         }
     prefill = _normalize_invoice_prefill_strings(merged_prefill)
-    prefill = _prefer_mandant_recipient_fields(item, prefill)
+    prefill["currency"] = invoice_currency
     # recipient_name must be person last-name only; split full names into lastname/firstname.
     rec_name = str(prefill.get("recipient_name") or "").strip()
     rec_first = str(prefill.get("recipient_firstname") or "").strip()
@@ -1463,13 +1990,13 @@ def build_attachment_invoice_preview(
     if currency_total_after_merge and not _has_prefill_value(prefill.get("value_gross_euro")):
         prefill["value_gross_euro"] = currency_total_after_merge
     vat_dec = _parse_euro_decimal(prefill.get("value_vat_euro"))
-    if prefill.get("tax_exchange") is None:
+    if prefill.get("tax_exchange") is None and not labeled_amounts:
         prefill["tax_exchange"] = vat_dec is None or vat_dec == Decimal("0")
     if not _has_prefill_value(prefill.get("value_vat_percent")):
         vat_percent_hint = features.get("amount_vat_percent_hint")
         if vat_percent_hint is not None and str(vat_percent_hint).strip() != "":
             prefill["value_vat_percent"] = str(vat_percent_hint)
-    if _has_reverse_charge_hint(text_for_parsing):
+    if _has_reverse_charge_hint(text_for_parsing) and not labeled_amounts:
         prefill["tax_exchange"] = True
         total_for_tax_exchange = prefill.get("value_gross_euro") or prefill.get("value_net_euro")
         if _has_prefill_value(total_for_tax_exchange):
@@ -1494,6 +2021,7 @@ def build_attachment_invoice_preview(
     required_missing = list(typed_extract.get("missing_required") or llm_pass.get("missing_required") or [])
     validation_flags = list(typed_extract.get("validation_flags") or llm_pass.get("validation_flags") or [])
     validation_flags.extend(prefill.pop("validation_flags", []) or [])
+    validation_flags.extend(party_validation_flags)
     vat_dec_final = _parse_euro_decimal(prefill.get("value_vat_euro"))
     total_dec_final = _parse_euro_decimal(prefill.get("value_gross_euro"))
     if vat_dec_final is not None and total_dec_final is not None and vat_dec_final == total_dec_final:
@@ -1512,7 +2040,7 @@ def build_attachment_invoice_preview(
         if _sanitize_company_candidate(recipient_name_text) is None:
             validation_flags.append("recipient_name_implausible")
             prefill["recipient_name"] = None
-    if db_session is not None:
+    if db_session is not None and invoice_type != "outgoing":
         from app.services.matchers.invoice_bool import resolve_mandant_recipient_contact_prefill
 
         contact_prefill = resolve_mandant_recipient_contact_prefill(
@@ -1540,6 +2068,11 @@ def build_attachment_invoice_preview(
                     "validation_state": "filled",
                 }
     # Final deterministic contract: LLM is proposal only, policy decides.
+    auto_deterministic = {
+        key: prefill.get(key)
+        for key in INVOICE_AUTO_EXTRACTION_FIELDS
+        if _has_prefill_value(prefill.get(key))
+    }
     policy_contract = evaluate_policy(
         context=InvoiceInputContext(
             attachment_id=str(attachment.id),
@@ -1551,14 +2084,24 @@ def build_attachment_invoice_preview(
         ),
         proposals=InvoiceProposalSet(
             db_master=dict(db_master),
-            db_history=dict(db_history),
-            deterministic=dict(prefill),
+            db_history={},
+            deterministic=auto_deterministic,
             learned=dict(features.get("learning_proposal") or {}),
-            llm=dict(llm_fields or {}),
-            typed_llm=dict(typed_fields or {}),
+            llm={
+                key: value
+                for key, value in (llm_fields or {}).items()
+                if key in INVOICE_AUTO_EXTRACTION_FIELDS
+            },
+            typed_llm={
+                key: value
+                for key, value in (typed_fields or {}).items()
+                if key in INVOICE_AUTO_EXTRACTION_FIELDS
+            },
         ),
     )
     prefill = _normalize_invoice_prefill_strings(dict(policy_contract.final_fields or {}))
+    prefill = _prefer_mandant_recipient_fields(item, prefill)
+    prefill["currency"] = invoice_currency
     prefill.update(
         reconcile_invoice_amount_fields(
             prefill,
@@ -1566,13 +2109,15 @@ def build_attachment_invoice_preview(
             text=text_for_parsing,
         )
     )
-    if matched_mandant is not None and recipient_db:
-        prefill.update(recipient_db)
-        prefill["recipient_name"] = None
-        prefill["recipient_firstname"] = None
-        if db_session is not None:
-            from app.services.matchers.invoice_bool import resolve_mandant_recipient_contact_prefill
+    if matched_mandant is not None:
+        from app.services.matchers.invoice_bool import (
+            mandant_recipient_db_fields,
+            resolve_mandant_recipient_contact_prefill,
+        )
 
+        mandant_recipient = mandant_recipient_db_fields(matched_mandant)
+        prefill.update(mandant_recipient)
+        if db_session is not None:
             contact_prefill = resolve_mandant_recipient_contact_prefill(
                 db_session,
                 mandant_id=matched_mandant.id,
@@ -1586,23 +2131,17 @@ def build_attachment_invoice_preview(
                 if _has_prefill_value(value):
                     prefill[key] = value
                     field_meta[key] = {
-                        "source": "db_mandant_contact_validated",
+                        "source": "db_mandant_contact_default",
                         "confidence": 1.0,
                         "validation_state": "filled",
                     }
-        for key in recipient_db:
-            field_meta[key] = {
-                "source": "db_mandant_validated",
-                "confidence": 1.0,
-                "validation_state": "filled",
-            }
-    for key, value in db_history.items():
-        if _has_prefill_value(value):
-            field_meta[key] = {
-                "source": "db_history",
-                "confidence": 1.0,
-                "validation_state": "filled",
-            }
+        for key in mandant_recipient:
+            if key not in {"recipient_name", "recipient_firstname"}:
+                field_meta[key] = {
+                    "source": "db_mandant_validated",
+                    "confidence": 1.0,
+                    "validation_state": "filled",
+                }
     for key, value in db_master.items():
         if _has_prefill_value(value):
             if key in db_contact_default_keys:
@@ -1621,7 +2160,47 @@ def build_attachment_invoice_preview(
     required_missing = sorted(set(required_missing + list(policy_contract.required_missing or [])))
     validation_flags = sorted(set(validation_flags + list(policy_contract.validation_flags or [])))
     prefill = _strip_recipient_person_unless_in_invoice_text(prefill, text_for_parsing)
+    if matched_contractor is not None:
+        prefill["contractor_id"] = str(matched_contractor.id)
     fillable_fields = [key for key in INVOICE_PREFILL_FIELDS if _has_prefill_value(prefill.get(key))]
+    from app.services.matchers.commit_invoice import _commit_gate
+
+    commit_eligible, edge_case_report = _commit_gate(
+        {
+            "finalize_contract": policy_contract.model_dump(),
+            "required_missing": required_missing,
+            "validation_flags": validation_flags,
+            "mandant_match": (
+                {
+                    "mandant_id": str(matched_mandant.id),
+                }
+                if matched_mandant is not None
+                else None
+            ),
+            "invoice_type": invoice_type,
+            "batch_invoice_forward": batch_forward,
+            "prefill": prefill,
+        }
+    )
+    duplicate_preview: dict[str, Any] | None = None
+    if db_session is not None:
+        from app.services import invoice_commit_resolution
+
+        try:
+            duplicate_preview = invoice_commit_resolution.build_duplicate_preview_context(
+                db_session,
+                item=item,
+                attachment=attachment,
+                suggestion=dict(prefill),
+            )
+        except Exception:
+            import logging
+
+            logging.getLogger(__name__).exception(
+                "invoice_duplicate_preview_failed item=%s attachment=%s",
+                item.id,
+                attachment.id,
+            )
     return {
         "prefill": prefill,
         "field_meta": field_meta,
@@ -1633,6 +2212,9 @@ def build_attachment_invoice_preview(
         "required_missing": required_missing,
         "validation_flags": validation_flags,
         "finalize_contract": policy_contract.model_dump(),
+        "commit_eligible": commit_eligible,
+        "edge_case_report": edge_case_report,
+        "invoice_duplicate_preview": duplicate_preview,
         "mandant_match": (
             {
                 "mandant_id": str(matched_mandant.id),
@@ -1646,6 +2228,18 @@ def build_attachment_invoice_preview(
         "mandant_contact_id": mandant_contact_id,
         "currency": invoice_currency,
         "currency_reason": currency_decision.get("reason"),
+        "invoice_type": invoice_type,
+        "batch_invoice_forward": batch_forward,
+        "contractor_match": (
+            {
+                "contractor_id": str(matched_contractor.id),
+                "contractor_name": matched_contractor.contractor_name,
+                "score": int(contractor_match_meta.get("score") or 0),
+                "reasons": list(contractor_match_meta.get("reasons") or []),
+            }
+            if matched_contractor is not None
+            else None
+        ),
     }
 
 
@@ -1665,6 +2259,29 @@ def _extract_signature(text: str | None) -> str | None:
     if len(raw) > 300:
         return raw[-300:]
     return raw
+
+
+def _sync_stage_item_body_from_graph(
+    client: GraphMailClient,
+    *,
+    mailbox: str,
+    message_id: str,
+    item: MailStageItem,
+    graph_preview: str | None,
+) -> bool:
+    try:
+        body_pack = client.fetch_message_body(mailbox, message_id)
+    except GraphMailError:
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+    apply_graph_message_body_to_stage_item(
+        item,
+        body_pack,
+        graph_preview=graph_preview,
+        extract_signature=_extract_signature,
+    )
+    return True
 
 
 def _ensure_document_type_seed_row(
@@ -1838,6 +2455,42 @@ def _invoice_standard_filename(
     return f"{date_part}_{last_part}_{first_part}_{doc_type_part}.pdf"
 
 
+def _committed_scheine_attachment_path(
+    item: MailStageItem,
+    attachment: MailStageAttachment,
+    *,
+    doc_type_code: str,
+) -> Path:
+    root = Path(settings.documents_storage_root).parent / "committed" / "documents"
+    owner_kind = _normalize(item.entity_kind or "unknown") or "unknown"
+    owner_ref = _normalize(item.prematch_entity_id or item.prematch_label or "unassigned") or "unassigned"
+    doc_type = _normalize(doc_type_code or "other") or "other"
+    year = str(datetime.now(UTC).year)
+    target_dir = root / owner_kind / owner_ref / doc_type / year
+    target_dir.mkdir(parents=True, exist_ok=True)
+    stem = _safe_storage_name(attachment.attachment_name, "attachment.bin")
+    file_name = f"{attachment.file_hash[:12]}_{stem}"
+    return target_dir / file_name
+
+
+def _copy_stage_attachment_for_commit(
+    item: MailStageItem,
+    att: MailStageAttachment,
+    *,
+    doc_type_code: str,
+) -> Path | None:
+    prepared = _prepare_commit_file(att)
+    if prepared.get("convert_error"):
+        return None
+    source_path = Path(prepared["primary_path"])
+    if not source_path.exists():
+        return None
+    target_path = _committed_scheine_attachment_path(item, att, doc_type_code=doc_type_code)
+    if not target_path.exists():
+        shutil.copy2(source_path, target_path)
+    return target_path
+
+
 def _committed_mail_attachment_path(item: MailStageItem, attachment: MailStageAttachment) -> Path:
     root = Path(settings.documents_storage_root).parent / "committed" / "documents"
     owner_kind = _normalize(item.entity_kind or "unknown") or "unknown"
@@ -1865,6 +2518,31 @@ def _incoming_invoice_document_path(
     root = Path(settings.documents_storage_root).parent / "rechnungseingang" / invoice_bucket
     root.mkdir(parents=True, exist_ok=True)
     base_name = _invoice_standard_filename(item=item, attachment=attachment, suggestion=suggestion)
+    target = root / base_name
+    if not target.exists():
+        return target
+    stem = target.stem
+    suffix = target.suffix
+    idx = 1
+    while True:
+        candidate = root / f"{stem}_{idx:02d}{suffix}"
+        if not candidate.exists():
+            return candidate
+        idx += 1
+
+
+def _wrong_invoice_document_path(
+    attachment: MailStageAttachment,
+    *,
+    suggestion: dict[str, Any] | None = None,
+    item: MailStageItem | None = None,
+) -> Path:
+    root = Path(settings.documents_storage_root).parent / "rechnungseingang" / "wrong"
+    root.mkdir(parents=True, exist_ok=True)
+    if item is not None:
+        base_name = _invoice_standard_filename(item=item, attachment=attachment, suggestion=suggestion)
+    else:
+        base_name = attachment.attachment_name or f"{attachment.file_hash[:12]}.pdf"
     target = root / base_name
     if not target.exists():
         return target
@@ -2061,6 +2739,39 @@ def _resolve_commit_sender_context(item: MailStageItem) -> tuple[str, str | None
         else None
     )
     return sender_type, sender_reference_id
+
+
+def _resolve_attachment_commit_sender_context(
+    db: Session,
+    *,
+    item: MailStageItem,
+    attachment: MailStageAttachment,
+    suggestion: dict[str, Any] | None = None,
+) -> tuple[str, str | None]:
+    """Per-attachment sender for invoice commit; batch forwards use PDF contractor match, not mail prematch."""
+    sender_type, sender_reference_id = _resolve_commit_sender_context(item)
+    if not _is_batch_invoice_forward_item(item):
+        if sender_type == "subunternehmer" and sender_reference_id:
+            from app.services.matchers.invoice_bool import resolve_subcontractor_contractor_id
+
+            contractor_id = resolve_subcontractor_contractor_id(
+                db, entity_kind=item.entity_kind, entity_id=sender_reference_id
+            )
+            if contractor_id is not None:
+                sender_reference_id = str(contractor_id)
+        return sender_type, sender_reference_id
+
+    preview = build_attachment_invoice_preview(item, attachment)
+    contractor_match = dict(preview.get("contractor_match") or {})
+    prefill = dict(preview.get("prefill") or {})
+    contractor_id = (
+        contractor_match.get("contractor_id")
+        or prefill.get("contractor_id")
+        or (suggestion or {}).get("contractor_id")
+    )
+    if contractor_id and re.fullmatch(r"[0-9a-fA-F-]{36}", str(contractor_id)):
+        return "subunternehmer", str(contractor_id)
+    return "subunternehmer", None
 
 
 def _attachment_matcher_accepted_fields(
@@ -2313,6 +3024,127 @@ def _try_sharepoint_copy_for_invoice_row(
         return False
 
 
+def _wrong_invoice_notes_dict(row: DocumentInvoiceWrong) -> dict[str, Any]:
+    return _invoice_notes_dict(row)  # type: ignore[arg-type]
+
+
+def _wrong_invoice_notes_write(row: DocumentInvoiceWrong, patch: dict[str, Any]) -> None:
+    _invoice_notes_write(row, patch)  # type: ignore[arg-type]
+
+
+def _sharepoint_invoice_wrong_archive_target(*, year: int) -> tuple[str, str]:
+    client = SharePointClient()
+    root_url = str(settings.sharepoint_invoice_archive_url or settings.sharepoint_import_default_url or "").strip()
+    if not root_url:
+        raise SharePointError("sharepoint invoice archive url missing")
+    root = client.resolve_shared_folder(root_url)
+    if not root.drive_id or not root.id:
+        raise SharePointError("sharepoint archive root could not be resolved")
+    wrong_root = client.ensure_child_folder(root.drive_id, root.id, "wrong")
+    year_folder = client.ensure_child_folder(root.drive_id, wrong_root.id, str(int(year)))
+    return str(root.drive_id), str(year_folder.id)
+
+
+def _mark_invoice_wrong_sharepoint_pending(row: DocumentInvoiceWrong) -> None:
+    meta = _wrong_invoice_notes_dict(row)
+    if str(meta.get("sharepoint_copy_status") or "") == "done" and str(meta.get("sharepoint_item_id") or "").strip():
+        return
+    _wrong_invoice_notes_write(
+        row,
+        {
+            "sharepoint_copy_status": "pending",
+            "sharepoint_copy_next_retry_at": None,
+            "sharepoint_copy_last_error": None,
+        },
+    )
+
+
+def _try_sharepoint_copy_for_invoice_wrong_row(
+    db: Session,
+    *,
+    invoice: DocumentInvoiceWrong,
+    year: int,
+) -> bool:
+    path = Path(str(invoice.file_path or ""))
+    meta = _wrong_invoice_notes_dict(invoice)
+    if str(meta.get("sharepoint_copy_status") or "") == "done" and str(meta.get("sharepoint_item_id") or "").strip():
+        return True
+    if not path.exists():
+        attempts = int(meta.get("sharepoint_copy_attempts") or 0) + 1
+        _wrong_invoice_notes_write(
+            invoice,
+            {
+                "sharepoint_copy_status": "failed",
+                "sharepoint_copy_last_error": "local_file_missing",
+                "sharepoint_copy_last_attempt_at": datetime.now(UTC).isoformat(),
+                "sharepoint_copy_next_retry_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+                "sharepoint_copy_attempts": attempts,
+            },
+        )
+        return False
+    file_name = str(invoice.new_filename or invoice.original_filename or path.name).strip() or path.name
+    local_size = path.stat().st_size
+    content_hash_short = str(invoice.content_hash or "").strip()[:8]
+    try:
+        drive_id, folder_id = _sharepoint_invoice_wrong_archive_target(year=year)
+        client = SharePointClient()
+        existing = client.find_child_by_name(drive_id, folder_id, file_name)
+        if existing is not None and not existing.is_folder:
+            if existing.size is None or int(existing.size) == int(local_size):
+                attempts = int(meta.get("sharepoint_copy_attempts") or 0) + 1
+                _wrong_invoice_notes_write(
+                    invoice,
+                    {
+                        "sharepoint_item_id": existing.id,
+                        "sharepoint_copy_status": "done",
+                        "sharepoint_copy_last_error": None,
+                        "sharepoint_copy_last_attempt_at": datetime.now(UTC).isoformat(),
+                        "sharepoint_copy_next_retry_at": None,
+                        "sharepoint_copy_attempts": attempts,
+                        "sharepoint_web_url": getattr(existing, "web_url", None),
+                    },
+                )
+                return True
+            stem = Path(file_name).stem
+            suffix = Path(file_name).suffix or ".pdf"
+            file_name = f"{stem}_{content_hash_short or 'hash'}{suffix}"
+            invoice.new_filename = file_name
+        uploaded = client.upload_file_to_folder(
+            drive_id=drive_id,
+            parent_item_id=folder_id,
+            file_name=file_name,
+            content=path.read_bytes(),
+        )
+        attempts = int(meta.get("sharepoint_copy_attempts") or 0) + 1
+        _wrong_invoice_notes_write(
+            invoice,
+            {
+                "sharepoint_item_id": uploaded.id,
+                "sharepoint_copy_status": "done",
+                "sharepoint_copy_last_error": None,
+                "sharepoint_copy_last_attempt_at": datetime.now(UTC).isoformat(),
+                "sharepoint_copy_next_retry_at": None,
+                "sharepoint_copy_attempts": attempts,
+                "sharepoint_web_url": getattr(uploaded, "web_url", None),
+            },
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        attempts = int(meta.get("sharepoint_copy_attempts") or 0) + 1
+        _wrong_invoice_notes_write(
+            invoice,
+            {
+                "sharepoint_copy_status": "failed",
+                "sharepoint_copy_last_error": str(exc)[:600],
+                "sharepoint_copy_last_attempt_at": datetime.now(UTC).isoformat(),
+                "sharepoint_copy_next_retry_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+                "sharepoint_copy_attempts": attempts,
+            },
+        )
+        logger.warning("sharepoint wrong invoice copy failed invoice_id=%s reason=%s", str(invoice.id), str(exc)[:240])
+        return False
+
+
 def process_pending_sharepoint_invoice_copies(
     db: Session,
     *,
@@ -2379,6 +3211,34 @@ def process_pending_sharepoint_invoice_copies(
         if invoice_row.invoice_date:
             year = int(invoice_row.invoice_date.year)
         if _try_sharepoint_copy_for_invoice_row(db, invoice=invoice_row, year=year):
+            processed += 1
+        else:
+            failed += 1
+    wrong_rows = db.execute(
+        select(DocumentInvoiceWrong)
+        .where(
+            DocumentInvoiceWrong.deleted_at.is_(None),
+            DocumentInvoiceWrong.file_path.is_not(None),
+        )
+        .order_by(DocumentInvoiceWrong.updated_at.asc())
+        .limit(per_source_limit)
+    ).scalars().all()
+    wrong_attempts = 0
+    for wrong_row in wrong_rows:
+        if wrong_attempts >= per_source_limit:
+            break
+        meta = _wrong_invoice_notes_dict(wrong_row)
+        status = str(meta.get("sharepoint_copy_status") or "")
+        if status == "done":
+            continue
+        if status not in {"pending", "failed", ""}:
+            continue
+        queued += 1
+        wrong_attempts += 1
+        year = datetime.now(UTC).year
+        if wrong_row.invoice_date:
+            year = int(wrong_row.invoice_date.year)
+        if _try_sharepoint_copy_for_invoice_wrong_row(db, invoice=wrong_row, year=year):
             processed += 1
         else:
             failed += 1
@@ -2581,11 +3441,18 @@ def _sync_item_attachments_after_item_patch(
 
     item_code = _effective_doc_type_code(item.classification_type or "")
     invoice_like = item_code in INVOICE_CLASSIFICATIONS
-    for att in list_stage_attachments(db, item_id=item.id):
+    attachments = list_stage_attachments(db, item_id=item.id)
+    multi_attachment = len(attachments) > 1
+    for att in attachments:
         features = dict(att.extracted_features or {})
         flags = list(features.get("analysis_flags") or [])
         hint = str(features.get("classification_hint") or att.extracted_classification or "").strip()
-        if manual_classification and item_code and item_code not in {"other", "other_proof", "su_scheine"}:
+        if (
+            manual_classification
+            and not multi_attachment
+            and item_code
+            and item_code not in {"other", "other_proof", "su_scheine"}
+        ):
             if not hint or hint == "other" or _effective_doc_type_code(hint) != item_code:
                 features["classification_hint"] = item.classification_type
                 att.extracted_classification = item.classification_type
@@ -2603,38 +3470,10 @@ def _sync_item_attachments_after_item_patch(
         att.extracted_features = features
         if invoice_like and str(att.ocr_status or "") == "done":
             try:
-                invoice_preview = build_attachment_invoice_preview(item, att, allow_llm_fallback=False)
-                document_preview = build_attachment_document_preview(item, att)
+                invoice_cached, document_cached = _rebuild_invoice_preview_cache(item, att)
                 features = dict(att.extracted_features or {})
-                features["invoice_preview_cached"] = {
-                    "prefill": invoice_preview.get("prefill") or {},
-                    "field_meta": invoice_preview.get("field_meta") or {},
-                    "fillable_fields": invoice_preview.get("fillable_fields") or [],
-                    "fillable_count": int(invoice_preview.get("fillable_count") or 0),
-                    "fillable_total": int(invoice_preview.get("fillable_total") or 0),
-                    "required_missing": list(invoice_preview.get("required_missing") or []),
-                    "validation_flags": list(invoice_preview.get("validation_flags") or []),
-                    "language_detected": invoice_preview.get("language_detected"),
-                    "doc_type_confidence": invoice_preview.get("doc_type_confidence"),
-                    "finalize_contract": dict(invoice_preview.get("finalize_contract") or {}),
-                    "finalize_contract_complete": bool(
-                        dict(invoice_preview.get("finalize_contract") or {}).get("finalize_contract_complete")
-                    ),
-                    "logical_complete_count": int(
-                        dict(invoice_preview.get("finalize_contract") or {}).get("logical_complete_count") or 0
-                    ),
-                    "logical_complete_total": int(
-                        dict(invoice_preview.get("finalize_contract") or {}).get("logical_complete_total") or 0
-                    ),
-                }
-                features["document_preview_cached"] = {
-                    "prefill": document_preview.get("prefill") or {},
-                    "fillable_fields": document_preview.get("fillable_fields") or [],
-                    "fillable_count": int(document_preview.get("fillable_count") or 0),
-                    "fillable_total": int(document_preview.get("fillable_total") or 0),
-                    "required_missing": list(document_preview.get("required_missing") or []),
-                    "validation_flags": list(document_preview.get("validation_flags") or []),
-                }
+                features["invoice_preview_cached"] = invoice_cached
+                features["document_preview_cached"] = document_cached
                 att.extracted_features = features
             except Exception:
                 logger.exception(
@@ -2842,10 +3681,11 @@ def _ingest_stage_item_attachments(
                 sender_email=item.sender_email,
                 sender_name=item.sender_name,
                 subject_hint=item.subject,
-                body_hint=item.body_preview,
+                body_hint=stage_item_mail_body_text(item),
                 learning_proposal=None,
                 db=db,
                 entity_kind=item.entity_kind,
+                mail_direction=_stage_item_direction(item),
             )
             initial_features["dedupe_scope"] = dedupe_scope
             initial_features["hash_seen_before_count"] = hash_seen_before_count
@@ -3346,6 +4186,9 @@ def _live_mail_sync_from_item(
         else:
             row["received_at"] = row.get("received_at")
         row["body_preview"] = item.body_preview
+        row["body_text"] = item.body_text
+        row["body_html"] = item.body_html
+        row["body_content_type"] = item.body_content_type
         row["classification_type"] = item.classification_type
         row["classification_label_de"] = label_de
         row["classification_target_table"] = target_table
@@ -4512,6 +5355,7 @@ def _ingest_single_mail_into_stage(
                 mailbox=run.mailbox,
                 message_id=msg.id,
                 internet_message_id=msg.internet_message_id,
+                conversation_id=msg.conversation_id,
                 source_folder_id=folder_id,
                 source_folder_name=folder_name,
                 source_folder_path=folder_path,
@@ -4521,7 +5365,7 @@ def _ingest_single_mail_into_stage(
                 sender_email=msg.sender_email,
                 received_at=msg.received_at,
                 sent_at=msg.sent_at,
-                body_preview=msg.body_preview,
+                body_preview=stage_item_mail_body_text(item),
                 signature_text=signature,
                 classification_type="other",
                 entity_kind="unknown",
@@ -4562,8 +5406,17 @@ def _ingest_single_mail_into_stage(
             item.received_at = msg.received_at
             item.sent_at = msg.sent_at
             item.body_preview = msg.body_preview
+            item.conversation_id = msg.conversation_id
             item.signature_text = signature
             run.total_already_present += 1
+
+        _sync_stage_item_body_from_graph(
+            client,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            item=item,
+            graph_preview=msg.body_preview,
+        )
 
         # Step 4: Persist attachments (local-first skip inside helper)
         _live_mail_check_update(
@@ -4650,7 +5503,7 @@ def _ingest_single_mail_into_stage(
             sender_email=msg.sender_email,
             sender_name=msg.sender_name,
             subject=msg.subject,
-            body_preview=msg.body_preview,
+            body_preview=stage_item_mail_body_text(item),
             attachment_names=attachment_names,
             recipient_hints=recipient_hints,
         )
@@ -4680,7 +5533,7 @@ def _ingest_single_mail_into_stage(
             reasons_payload["mail_direction"] = mail_direction
             reasons_payload["counterparty_emails"] = _resolve_matching_context(
                 sender_email=msg.sender_email,
-                body_preview=msg.body_preview,
+                body_preview=stage_item_mail_body_text(item),
                 mailbox=run.mailbox,
                 source_folder_path=folder_path,
                 source_folder_name=folder_name,
@@ -4716,7 +5569,7 @@ def _ingest_single_mail_into_stage(
                 sender_email=msg.sender_email,
                 sender_name=msg.sender_name,
                 subject=msg.subject,
-                body_preview=msg.body_preview,
+                body_preview=stage_item_mail_body_text(item),
                 signature_text=signature,
                 attachment_names=attachment_names,
                 recipient_hints=recipient_hints,
@@ -4729,11 +5582,22 @@ def _ingest_single_mail_into_stage(
                 subject=msg.subject,
                 sender_email=msg.sender_email,
                 sender_name=msg.sender_name,
-                body_preview=msg.body_preview,
+                body_preview=stage_item_mail_body_text(item),
                 attachment_names=attachment_names,
                 locked_entity_kind=identity_result.get("identity_kind"),
             )
             item.classification_type = classification
+            if _retry_identity_after_classification(
+                item,
+                classification=classification,
+                attachment_names=attachment_names,
+            ):
+                identity_result = {
+                    "state": "resolved",
+                    "identity_kind": item.entity_kind,
+                    "confidence": float(item.prematch_confidence or 0.0),
+                    "reason": str(item.prematch_reason or "identity_post_classification_resolve"),
+                }
             if _effective_doc_type_code(classification) in INVOICE_CLASSIFICATIONS:
                 reasons_payload_pre = dict(item.matching_reasons or {})
                 reasons_payload_pre["mail_level_invoice_lock"] = True
@@ -4765,7 +5629,7 @@ def _ingest_single_mail_into_stage(
             reasons_payload["mail_direction"] = mail_direction
             reasons_payload["counterparty_emails"] = _resolve_matching_context(
                 sender_email=msg.sender_email,
-                body_preview=msg.body_preview,
+                body_preview=stage_item_mail_body_text(item),
                 mailbox=run.mailbox,
                 source_folder_path=folder_path,
                 source_folder_name=folder_name,
@@ -4833,6 +5697,8 @@ def _ingest_single_mail_into_stage(
             percent=100 if enrich_stats["ready"] else 85,
             detail=enrich_detail,
         )
+
+        _finalize_item_classification_after_enrichment(db, item)
 
         # Step 7: Final matching recompute (early-returns under manual_override)
         _recompute_item_matching(db, item)
@@ -5550,7 +6416,7 @@ def list_stage_items(
         matching_ready = str(row.matching_status or "") == "matched"
         is_invoice_type = _effective_doc_type_code(row.classification_type) in INVOICE_CLASSIFICATIONS
         invoice_complete = True
-        if is_invoice_type:
+        if is_invoice_type and has_documents:
             invoice_complete = bool(row.invoice_finalize_complete)
         row.is_ready_for_stage_list = bool(has_documents and row.ocr_ready and classification_ready and matching_ready and invoice_complete)
         readiness_reasons: list[str] = []
@@ -5703,12 +6569,6 @@ def update_stage_item(db: Session, *, item_id: UUID, patch: dict[str, Any]) -> M
 
     _sync_item_attachments_after_item_patch(db, item=item, patch=patch)
 
-    _assert_classification_allowed_for_entity(
-        db,
-        code=item.classification_type,
-        entity_kind=item.entity_kind,
-    )
-
     db.commit()
     db.refresh(item)
     # Push DB truth into the in-memory run live log so the Stage-1 UI does not
@@ -5734,6 +6594,9 @@ def update_stage_attachment(db: Session, *, attachment_id: UUID, patch: dict[str
     row = db.get(MailStageAttachment, attachment_id)
     if row is None or row.deleted_at is not None:
         raise ValueError("Stage attachment not found")
+    item = db.get(MailStageItem, row.mail_stage_item_id)
+    if item is None or item.deleted_at is not None:
+        raise ValueError("Stage item not found")
     if "exclude_from_commit" in patch and patch.get("exclude_from_commit") is not None:
         row.exclude_from_commit = bool(patch.get("exclude_from_commit"))
     if "exclude_reason_code" in patch:
@@ -5743,8 +6606,45 @@ def update_stage_attachment(db: Session, *, attachment_id: UUID, patch: dict[str
         row.exclude_reason_code = "manual_unchecked_in_stage"
     if not row.exclude_from_commit:
         row.exclude_reason_code = None
+    if "extracted_classification" in patch and patch.get("extracted_classification") is not None:
+        code = str(patch.get("extracted_classification") or "").strip()
+        if not code:
+            raise ValueError("extracted_classification must not be empty")
+        exists = db.execute(
+            select(DocumentType.id)
+            .where(DocumentType.code == code)
+            .order_by(DocumentType.created_at.desc())
+            .limit(1)
+        ).scalar_one_or_none()
+        if not exists:
+            raise ValueError("Unsupported extracted_classification (must be document_types.code)")
+        _assert_classification_allowed_for_entity(
+            db,
+            code=code,
+            entity_kind=item.entity_kind,
+        )
+        _apply_attachment_classification(
+            db,
+            att=row,
+            item=item,
+            classification_code=code,
+            reason="manual_attachment_classification",
+        )
+        _set_manual_override(item)
     db.commit()
     db.refresh(row)
+    if item.run_id is not None:
+        try:
+            _live_mail_sync_from_item(
+                db,
+                run_id=item.run_id,
+                mailbox=item.mailbox,
+                message_id=item.message_id,
+                item=item,
+                bump_last_step_at=False,
+            )
+        except Exception:  # noqa: BLE001
+            pass
     return row
 
 
@@ -5840,25 +6740,20 @@ def _extract_attachment_features(
     learning_proposal: dict[str, Any] | None = None,
     db=None,
     entity_kind: str | None = None,
+    mail_direction: str | None = None,
 ) -> dict[str, Any]:
     text = (translation_text_de or ocr_text or "").strip()
     text_original = (ocr_text or "").strip()
     name = (attachment_name or "").strip()
-    text_low = text.lower()
-    name_low = name.lower()
     invoice_no = _extract_invoice_number_hint(text, db=db)
     amounts = _extract_invoice_amount_breakdown(text, db=db)
-    supplier_hint = any(token in f"{name_low} {text_low}" for token in ("microsoft", "hosting", "lizenz", "license"))
-    sub_hint = any(token in f"{name_low} {text_low}" for token in ("subunternehmer", "stundenzettel", "a1", "godziny"))
     document_blob = " ".join(x for x in [text_original, text] if x).strip()[:8000]
     classification_body = " ".join(x for x in [body_hint, document_blob] if x).strip() or None
-    subscheine_code: str | None = None
-    subscheine_reasons: list[str] = []
-    if entity_kind == "subunternehmer" or sub_hint:
-        from app.services.matchers.subscheine_bool import infer_subscheine_doc_type
+    allowed_codes = sorted(set(CLASSIFICATION_TO_DOC_TYPE.values()) | set(CLASSIFICATION_TO_DOC_TYPE.keys()))
+    from app.services.matchers.heuristic_engine import FieldEngine, HeuristicEngine, strip_party_from_extraction
 
-        subscheine_code, subscheine_reasons = infer_subscheine_doc_type(document_blob)
-    matcher_classify = classify_attachment_after_text(
+    engine = HeuristicEngine()
+    class_decision, type_detect = engine.run_attachment_classification(
         db=db,
         subject=subject_hint,
         sender=sender_email,
@@ -5866,10 +6761,17 @@ def _extract_attachment_features(
         attachment_name=name or None,
         text_original=text_original or None,
         text_german=text or None,
+        entity_kind=entity_kind,
+        mail_direction=mail_direction,
+        invoke_llm_classify=True,
+        allowed_codes=allowed_codes,
+        sender_name=sender_name,
+        subject_hint=subject_hint,
     )
-    cls = str(matcher_classify.get("classification_hint") or "other")
-    if subscheine_code:
-        cls = str(subscheine_code)
+    final_cls = class_decision.doc_type_code
+    cls = class_decision.heuristic_code or final_cls
+    arbitration_reason = class_decision.arbitration_reason or ""
+    arbitration_flags = list(class_decision.validation_flags or [])
     invoice_date_hint, invoice_date_reason, invoice_date_ambiguous = _extract_invoice_date_hint_with_reason(text)
     out = {
         "invoice_no": invoice_no,
@@ -5882,16 +6784,12 @@ def _extract_attachment_features(
         "amount_vat_hint": amounts.get("vat"),
         "amount_vat_percent_hint": amounts.get("vat_percent"),
         "tax_exchange_hint": bool(amounts.get("tax_exchange")),
-        "supplier_hint": supplier_hint,
-        "subunternehmer_hint": sub_hint,
-        "subscheine_classification_hint": subscheine_code,
-        "subscheine_classification_reasons": list(subscheine_reasons),
         "text_length": len(text),
-        "classification_hint": cls,
-        "classification_hint_heuristic": matcher_classify.get("classification_hint_heuristic") or cls,
-        "classification_matcher_source": matcher_classify.get("classification_source"),
-        "classification_buzzword_hits": list(matcher_classify.get("buzzword_hits") or []),
-        "classification_validation_reasons": list(matcher_classify.get("validation_reasons") or []),
+        "classification_hint": final_cls,
+        "classification_hint_heuristic": cls,
+        "classification_matcher_source": class_decision.source,
+        "classification_buzzword_hits": list(class_decision.buzzword_hits or []),
+        "classification_validation_reasons": list(class_decision.validation_reasons or []),
         "invoices_text_original": text_original or None,
         "invoice_text_german": (translation_text_de or "").strip() or None,
         "learning_proposal": dict(learning_proposal or {}),
@@ -5900,35 +6798,12 @@ def _extract_attachment_features(
         out["validation_flags"] = list(out.get("validation_flags") or []) + ["invoice_date_ambiguous"]
     if bool(dict(learning_proposal or {}).get("_learning_drift_detected")):
         out["analysis_flags"] = list(out.get("analysis_flags") or []) + ["learning_drift_detected"]
-    allowed_codes = sorted(set(CLASSIFICATION_TO_DOC_TYPE.values()) | set(CLASSIFICATION_TO_DOC_TYPE.keys()))
-    type_detect = detect_document_type_with_llm(
-        text=text,
-        filename=attachment_name,
-        sender_email=sender_email,
-        sender_name=sender_name,
-        subject_hint=subject_hint,
-        body_hint=body_hint,
-        allowed_codes=allowed_codes,
-    )
-    llm_doc_type = str(type_detect.get("document_type_code") or "").strip()
-    llm_confidence = float(type_detect.get("confidence") or 0.0)
-    final_cls, arbitration_reason, arbitration_flags = _arbitrate_attachment_classification(
-        subject=subject_hint,
-        sender=sender_email,
-        attachment_names=[name] if name else [],
-        document_text=document_blob or None,
-        heuristic_code=cls,
-        llm_code=llm_doc_type,
-        llm_confidence=llm_confidence,
-        llm_alternatives=list(type_detect.get("alternatives") or []),
-    )
-    if subscheine_code and subscheine_code not in {"other", "other_proof"}:
-        final_cls = str(subscheine_code)
-        arbitration_reason = f"subscheine_heuristic_primary:{subscheine_code}"
-        arbitration_flags = list(arbitration_flags or []) + ["subscheine_heuristic_locked"]
+    llm_doc_type = class_decision.llm_proposal or ""
+    llm_confidence = float(class_decision.llm_confidence or 0.0)
+    type_detect = type_detect or {}
     out["classification_hint"] = final_cls
     out["classification_hint_llm_proposal"] = llm_doc_type or None
-    out["classification_source"] = "heuristic_primary" if final_cls == cls else "llm_proposal_fallback"
+    out["classification_source"] = class_decision.source
     out["classification_arbitration_reason"] = arbitration_reason
     out["classification_candidates"] = {
         "heuristic": cls,
@@ -5936,27 +6811,12 @@ def _extract_attachment_features(
         "llm_confidence": round(llm_confidence, 3),
         "final": final_cls,
         "reason": arbitration_reason,
+        "locked": class_decision.locked,
     }
     if arbitration_flags:
         out["analysis_flags"] = list((out.get("analysis_flags") or [])) + arbitration_flags
-    from app.services.doc_type_registry import is_subscheine_code, normalize_doc_type_code
-    from app.services.matchers.subscheine_bool import infer_subscheine_doc_type
-
-    normalized_final = normalize_doc_type_code(final_cls)
-    if entity_kind == "subunternehmer" or sub_hint or normalized_final == "su_scheine":
-        sub_code, sub_reasons = infer_subscheine_doc_type(document_blob)
-        if sub_code and sub_code != normalized_final:
-            if is_subscheine_code(normalized_final) or normalized_final in {"a1", "other_proof", "other", "su_scheine"}:
-                final_cls = sub_code
-                out["classification_hint"] = sub_code
-                out["classification_subscheine_override"] = True
-                out["classification_validation_reasons"] = list(
-                    out.get("classification_validation_reasons") or []
-                ) + list(sub_reasons)
-                out["classification_candidates"]["final"] = sub_code
-                out["classification_candidates"]["subscheine_override"] = sub_code
-    out["language_detected"] = type_detect.get("language_detected")
-    out["language_label"] = type_detect.get("language_label")
+    out["language_detected"] = class_decision.language_detected or type_detect.get("language_detected")
+    out["language_label"] = class_decision.language_label or type_detect.get("language_label")
     out["doc_type_confidence"] = llm_confidence
     out["doc_type_alternatives"] = list(type_detect.get("alternatives") or [])
     out["doc_type_reasoning_short"] = type_detect.get("reasoning_short")
@@ -5972,9 +6832,12 @@ def _extract_attachment_features(
             "body_hint": (body_hint or "")[:600],
         },
     )
-    out["typed_extraction"] = typed_extract
-    out["required_missing"] = list(typed_extract.get("missing_required") or [])
-    out["validation_flags"] = list(typed_extract.get("validation_flags") or [])
+    out["typed_extraction"] = FieldEngine.filter_llm_fields(
+        strip_party_from_extraction(typed_extract),
+        doc_type_code=str(out.get("classification_hint") or ""),
+    )
+    out["required_missing"] = list(out["typed_extraction"].get("missing_required") or [])
+    out["validation_flags"] = list(out["typed_extraction"].get("validation_flags") or [])
     return out
 
 
@@ -6276,6 +7139,19 @@ def _load_cached_text_payload(
     return None, None, None
 
 
+def _preview_pdf_fingerprint_part(att: MailStageAttachment, features: dict[str, Any] | None = None) -> str:
+    payload = dict(features or att.extracted_features or {})
+    preview_raw = payload.get("preview_pdf_path")
+    preview_path = Path(str(preview_raw)) if preview_raw else preview_pdf_path_for_source(Path(att.storage_path))
+    if not preview_path.exists():
+        return "preview:missing"
+    try:
+        st = preview_path.stat()
+        return f"preview:{preview_path}:{int(st.st_size)}:{int(st.st_mtime_ns)}"
+    except Exception:
+        return f"preview:{preview_path}:unknown"
+
+
 def _analysis_source_fingerprint(att: MailStageAttachment) -> str:
     file_size = -1
     file_mtime_ns = -1
@@ -6287,6 +7163,12 @@ def _analysis_source_fingerprint(att: MailStageAttachment) -> str:
             file_mtime_ns = int(st.st_mtime_ns)
     except Exception:
         pass
+    preview_part = ""
+    if is_office_document(mime_type=att.mime_type, filename=att.attachment_name) or is_raster_image_document(
+        mime_type=att.mime_type,
+        filename=att.attachment_name,
+    ):
+        preview_part = _preview_pdf_fingerprint_part(att)
     token = "|".join(
         [
             str(att.file_hash or ""),
@@ -6294,9 +7176,110 @@ def _analysis_source_fingerprint(att: MailStageAttachment) -> str:
             str(file_size),
             str(file_mtime_ns),
             str(att.existing_document_id or ""),
+            preview_part,
         ]
     )
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _invoice_preview_cache_is_stale(
+    *,
+    cached: dict[str, Any],
+    text_original: str | None,
+    invoice_like: bool,
+) -> bool:
+    if not invoice_like:
+        return False
+    if not cached:
+        return True
+    prefill = dict(cached.get("prefill") or {})
+    fillable = int(cached.get("fillable_count") or 0)
+    text = str(text_original or "").strip()
+    if len(text) < 80:
+        return False
+    text_low = text.lower()
+    text_has_invoice_nr = bool(
+        re.search(r"(?:rechnung\s*nr|invoice\s*(?:no|number)|faktura(?:\s+nr)?)\s*[:#\-]?\s*\S+", text_low, flags=re.I)
+    )
+    text_has_amount = bool(re.search(r"\d+[.,]\d{2}\s*(?:eur|€|pln|zł)?|\d+\s*€", text_low, flags=re.I))
+    cache_missing_core = not any(
+        str(prefill.get(key) or "").strip()
+        for key in ("invoice_nr", "value_gross_euro", "value_net_euro")
+    )
+    if text_has_invoice_nr and text_has_amount and cache_missing_core:
+        return True
+    if fillable < 12 and text_has_amount and len(text) > 400:
+        return True
+    return False
+
+
+def _rebuild_invoice_preview_cache(
+    item: MailStageItem,
+    att: MailStageAttachment,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    stage_code = _effective_doc_type_code(_attachment_classification_code(att, item))
+    if stage_code == "invoice_attachment":
+        db_session = object_session(item)
+        att_preview = build_attachment_invoice_attachment_preview(item, att, db=db_session)
+        document_preview = build_attachment_document_preview(item, att)
+        invoice_cached = {
+            "prefill": att_preview.get("prefill") or {},
+            "field_meta": att_preview.get("field_meta") or {},
+            "fillable_fields": att_preview.get("fillable_fields") or [],
+            "fillable_count": int(att_preview.get("fillable_count") or 0),
+            "fillable_total": int(att_preview.get("fillable_total") or 0),
+            "required_missing": list(att_preview.get("required_missing") or []),
+            "validation_flags": list(att_preview.get("validation_flags") or []),
+            "language_detected": att_preview.get("language_detected"),
+            "doc_type_confidence": att_preview.get("doc_type_confidence"),
+            "finalize_contract": {},
+            "finalize_contract_complete": False,
+            "logical_complete_count": 0,
+            "logical_complete_total": 0,
+            "invoice_duplicate_preview": None,
+        }
+        document_cached = {
+            "prefill": document_preview.get("prefill") or {},
+            "fillable_fields": document_preview.get("fillable_fields") or [],
+            "fillable_count": int(document_preview.get("fillable_count") or 0),
+            "fillable_total": int(document_preview.get("fillable_total") or 0),
+            "required_missing": list(document_preview.get("required_missing") or []),
+            "validation_flags": list(document_preview.get("validation_flags") or []),
+        }
+        return invoice_cached, document_cached
+    invoice_preview = build_attachment_invoice_preview(item, att, allow_llm_fallback=False)
+    document_preview = build_attachment_document_preview(item, att)
+    invoice_cached = {
+        "prefill": invoice_preview.get("prefill") or {},
+        "field_meta": invoice_preview.get("field_meta") or {},
+        "fillable_fields": invoice_preview.get("fillable_fields") or [],
+        "fillable_count": int(invoice_preview.get("fillable_count") or 0),
+        "fillable_total": int(invoice_preview.get("fillable_total") or 0),
+        "required_missing": list(invoice_preview.get("required_missing") or []),
+        "validation_flags": list(invoice_preview.get("validation_flags") or []),
+        "language_detected": invoice_preview.get("language_detected"),
+        "doc_type_confidence": invoice_preview.get("doc_type_confidence"),
+        "finalize_contract": dict(invoice_preview.get("finalize_contract") or {}),
+        "finalize_contract_complete": bool(
+            dict(invoice_preview.get("finalize_contract") or {}).get("finalize_contract_complete")
+        ),
+        "logical_complete_count": int(
+            dict(invoice_preview.get("finalize_contract") or {}).get("logical_complete_count") or 0
+        ),
+        "logical_complete_total": int(
+            dict(invoice_preview.get("finalize_contract") or {}).get("logical_complete_total") or 0
+        ),
+        "invoice_duplicate_preview": invoice_preview.get("invoice_duplicate_preview"),
+    }
+    document_cached = {
+        "prefill": document_preview.get("prefill") or {},
+        "fillable_fields": document_preview.get("fillable_fields") or [],
+        "fillable_count": int(document_preview.get("fillable_count") or 0),
+        "fillable_total": int(document_preview.get("fillable_total") or 0),
+        "required_missing": list(document_preview.get("required_missing") or []),
+        "validation_flags": list(document_preview.get("validation_flags") or []),
+    }
+    return invoice_cached, document_cached
 
 
 def _analyze_attachment(
@@ -6498,10 +7481,11 @@ def _analyze_attachment(
             sender_email=item.sender_email,
             sender_name=item.sender_name,
             subject_hint=item.subject,
-            body_hint=item.body_preview,
+            body_hint=stage_item_mail_body_text(item),
             learning_proposal=learning_proposal,
             db=db,
             entity_kind=item.entity_kind,
+            mail_direction=_stage_item_direction(item),
         )
         features.update(
             {
@@ -6528,10 +7512,16 @@ def _analyze_attachment(
             and isinstance(existing_features.get("llm_second_pass"), dict)
             and bool((extracted_text or "").strip())
         )
+        stage_code_for_llm = _effective_doc_type_code(
+            str(features.get("classification_hint") or att.extracted_classification or "").strip()
+        )
+        needs_invoice_llm = stage_code_for_llm in INVOICE_CLASSIFICATIONS and _invoice_auto_fields_need_llm(features)
         if reuse_cached_llm:
             features["llm_second_pass"] = dict(existing_features.get("llm_second_pass") or {})
-        else:
+        elif needs_invoice_llm:
             features["llm_second_pass"] = _llm_invoice_second_pass(translation_text_de or extracted_text or "", att.attachment_name)
+        else:
+            features["llm_second_pass"] = {"fields": {}, "confidence": {}, "missing_required": [], "validation_flags": []}
         features["classification_confidence"] = 0.99 if att.existing_document_id else (0.72 if features.get("classification_hint") else 0.35)
         merged_flags: list[str] = []
         for marker in list(features.get("analysis_flags") or []) + flags + (["text_empty"] if text_is_empty else []):
@@ -6551,45 +7541,34 @@ def _analyze_attachment(
         att.extracted_classification = features.get("classification_hint")
         vision_failed = any(str(flag or "").startswith("vision_error:") for flag in merged_flags)
         att.ocr_status = "done" if not text_is_empty else ("failed" if vision_failed else "queued")
-        if reuse_cached_llm and isinstance(existing_features.get("invoice_preview_cached"), dict):
-            features["invoice_preview_cached"] = dict(existing_features.get("invoice_preview_cached") or {})
+        stage_code = _effective_doc_type_code(
+            str(features.get("classification_hint") or att.extracted_classification or "").strip()
+        )
+        invoice_like = stage_code in INVOICE_CLASSIFICATIONS or any(
+            token in str(att.attachment_name or "").lower() for token in ("rechnung", "invoice", "faktura", "fv")
+        )
+        cached_invoice = dict(existing_features.get("invoice_preview_cached") or {})
+        reuse_invoice_cache = bool(
+            reuse_cached_llm
+            and cached_invoice
+            and not _invoice_preview_cache_is_stale(
+                cached=cached_invoice,
+                text_original=extracted_text,
+                invoice_like=invoice_like,
+            )
+        )
+        if reuse_invoice_cache:
+            features["invoice_preview_cached"] = dict(cached_invoice)
             features["document_preview_cached"] = dict(existing_features.get("document_preview_cached") or {})
         else:
-            invoice_preview = build_attachment_invoice_preview(item, att, allow_llm_fallback=False)
-            document_preview = build_attachment_document_preview(item, att)
-            features["invoice_preview_cached"] = {
-                "prefill": invoice_preview.get("prefill") or {},
-                "field_meta": invoice_preview.get("field_meta") or {},
-                "fillable_fields": invoice_preview.get("fillable_fields") or [],
-                "fillable_count": int(invoice_preview.get("fillable_count") or 0),
-                "fillable_total": int(invoice_preview.get("fillable_total") or 0),
-                "required_missing": list(invoice_preview.get("required_missing") or []),
-                "validation_flags": list(invoice_preview.get("validation_flags") or []),
-                "language_detected": invoice_preview.get("language_detected"),
-                "doc_type_confidence": invoice_preview.get("doc_type_confidence"),
-                "finalize_contract": dict(invoice_preview.get("finalize_contract") or {}),
-                "finalize_contract_complete": bool(
-                    dict(invoice_preview.get("finalize_contract") or {}).get("finalize_contract_complete")
-                ),
-                "logical_complete_count": int(
-                    dict(invoice_preview.get("finalize_contract") or {}).get("logical_complete_count") or 0
-                ),
-                "logical_complete_total": int(
-                    dict(invoice_preview.get("finalize_contract") or {}).get("logical_complete_total") or 0
-                ),
-            }
-            features["document_preview_cached"] = {
-                "prefill": document_preview.get("prefill") or {},
-                "fillable_fields": document_preview.get("fillable_fields") or [],
-                "fillable_count": int(document_preview.get("fillable_count") or 0),
-                "fillable_total": int(document_preview.get("fillable_total") or 0),
-                "required_missing": list(document_preview.get("required_missing") or []),
-                "validation_flags": list(document_preview.get("validation_flags") or []),
-            }
+            invoice_cached, document_cached = _rebuild_invoice_preview_cache(item, att)
+            features["invoice_preview_cached"] = invoice_cached
+            features["document_preview_cached"] = document_cached
         contract = _attachment_contract(att, features=features)
         features["pipeline_state"] = _merge_pipeline_state(existing=features.get("pipeline_state"), contract=contract)
         att.extracted_features = features
         db.flush()
+        _recompute_item_classification_aggregate(db, item)
         return _attachment_analysis_payload(att)
     except Exception as exc:  # noqa: BLE001
         _mark_attachment_broken(att, reason=f"analyze_failed:{str(exc)[:120]}")
@@ -6724,6 +7703,87 @@ def analyze_pending_attachments_for_item(
         return processed
     finally:
         _ATTACHMENT_ANALYSIS_LOCK.release()
+
+
+def prefill_stage_attachment(
+    db: Session,
+    *,
+    attachment_id: UUID,
+    document_type_code: str,
+    entity_kind: str | None = None,
+    prematch_entity_id: UUID | None = None,
+    prematch_label: str | None = None,
+    user_fields: dict[str, Any] | None = None,
+    force_refresh: bool = False,
+) -> dict[str, Any]:
+    del force_refresh
+    att = db.get(MailStageAttachment, attachment_id)
+    if not att or att.deleted_at is not None:
+        raise ValueError("Attachment not found")
+    item = db.get(MailStageItem, att.mail_stage_item_id)
+    if not item or item.deleted_at is not None:
+        raise ValueError("Stage item not found")
+    if entity_kind:
+        item.entity_kind = entity_kind
+    if prematch_entity_id:
+        item.prematch_entity_id = prematch_entity_id
+    if prematch_label:
+        item.prematch_label = prematch_label
+    att.extracted_classification = str(document_type_code or "").strip()
+    db.flush()
+
+    doc_code = _effective_doc_type_code(document_type_code or att.extracted_classification or item.classification_type)
+    if doc_code in INVOICE_CLASSIFICATIONS:
+        preview = build_attachment_invoice_preview(item, att)
+        prefill = dict(preview.get("prefill") or {})
+        if user_fields:
+            prefill.update({k: v for k, v in user_fields.items() if _has_prefill_value(v)})
+        return {
+            "attachment_id": str(attachment_id),
+            "document_type_code": doc_code,
+            "prefill": prefill,
+            "field_meta": dict(preview.get("field_meta") or {}),
+            "required_missing": list(preview.get("required_missing") or []),
+            "validation_flags": list(preview.get("validation_flags") or []),
+            "classification_source": "build_attachment_invoice_preview",
+            "cache_hit": False,
+            "fillable_count": int(preview.get("fillable_count") or 0),
+            "fillable_total": int(preview.get("fillable_total") or 0),
+            "commit_eligible": bool(preview.get("commit_eligible")),
+            "edge_case_report": dict(preview.get("edge_case_report") or {}),
+            "blocking_reasons": list(
+                dict(preview.get("finalize_contract") or {}).get("blocking_reasons") or []
+            ),
+        }
+
+    from app.services.matchers.heuristic_engine import HeuristicEngine
+
+    result = HeuristicEngine().run_prefill(
+        db,
+        scope="stage-attachment",
+        target_id=str(attachment_id),
+        document_type_code=document_type_code,
+        entity_kind=entity_kind or item.entity_kind,
+        prematch_entity_id=str(prematch_entity_id) if prematch_entity_id else None,
+        prematch_label=prematch_label,
+        user_fields=dict(user_fields or {}),
+        force_refresh=False,
+    )
+    return {
+        "attachment_id": str(attachment_id),
+        "document_type_code": result.document_type_code,
+        "prefill": result.prefill,
+        "field_meta": result.field_meta,
+        "required_missing": result.required_missing,
+        "validation_flags": result.validation_flags,
+        "classification_source": result.classification_source,
+        "cache_hit": result.cache_hit,
+        "fillable_count": result.fillable_count,
+        "fillable_total": result.fillable_total,
+        "commit_eligible": not result.required_missing,
+        "edge_case_report": {},
+        "blocking_reasons": list(result.required_missing or []),
+    }
 
 
 def analyze_stage_attachment(db: Session, *, attachment_id: UUID, force: bool = False) -> dict[str, Any]:
@@ -6990,10 +8050,16 @@ def get_timesheet_domain_concept() -> dict[str, Any]:
 
 def _build_message_text(item: MailStageItem, attachments: list[MailStageAttachment]) -> str | None:
     parts: list[str] = []
-    if item.body_preview:
+    mail_body = stage_item_mail_body_text(item)
+    if mail_body:
+        parts.append(mail_body)
+    elif item.body_preview:
         parts.append(str(item.body_preview).strip())
     if item.signature_text:
-        parts.append(str(item.signature_text).strip())
+        sig = str(item.signature_text).strip()
+        blob = parts[0] if parts else ""
+        if sig and sig not in blob:
+            parts.append(sig)
     attachment_texts = [str(a.ocr_text).strip() for a in attachments if a.ocr_text and str(a.ocr_text).strip()]
     if attachment_texts:
         parts.append("\n\n--- attachment OCR/text ---\n\n".join(attachment_texts))
@@ -7054,7 +8120,8 @@ def _build_takeover_suggestion(db: Session, item: MailStageItem, attachments: li
     message_text = _build_message_text(item, attachments) or ""
     contact = _extract_contact_fields_from_text(message_text, fallback_email=item.sender_email)
     db_prefill = _load_invoice_db_prefill(db, item=item)
-    contractor_id = resolve_subcontractor_contractor_id(
+    batch_forward = _is_batch_invoice_forward_item(item)
+    contractor_id = None if batch_forward else resolve_subcontractor_contractor_id(
         db, entity_kind=item.entity_kind, entity_id=item.prematch_entity_id
     )
     entity_master: dict[str, Any] = {}
@@ -7063,6 +8130,13 @@ def _build_takeover_suggestion(db: Session, item: MailStageItem, attachments: li
             db,
             entity_kind="subunternehmer",
             entity_id=str(contractor_id),
+            sender_email=item.sender_email,
+        )
+    elif str(item.entity_kind or "").strip() == "lieferant" and item.prematch_entity_id:
+        entity_master = load_entity_master_prefill(
+            db,
+            entity_kind="lieferant",
+            entity_id=str(item.prematch_entity_id),
             sender_email=item.sender_email,
         )
     sender_name_raw = (item.sender_name or "").strip() or (item.prematch_label or "").strip() or None
@@ -7182,11 +8256,10 @@ def _build_takeover_suggestion(db: Session, item: MailStageItem, attachments: li
         "recipient_country": None,
         "invoice_nr": _pick_field("invoice_nr", invoice_no_hint),
         "invoice_date": invoice_date_hint or best_prefill.get("invoice_date"),
-        "value_gross_euro": canonical_total,
         "value_net_euro": amount_net_hint or best_prefill.get("value_net_euro"),
         "value_vat_euro": amount_vat_hint or best_prefill.get("value_vat_euro"),
         "value_vat_percent": amount_vat_percent_hint or best_prefill.get("value_vat_percent"),
-        "value_gross_euro": gross_out,
+        "value_gross_euro": gross_out if gross_out is not None else canonical_total,
         "tax_exchange": (
             tax_exchange_hint
             if tax_exchange_hint is not None
@@ -7200,20 +8273,93 @@ def _build_takeover_suggestion(db: Session, item: MailStageItem, attachments: li
         "mandant_id": None,
         "currency": best_prefill.get("currency") or "EUR",
     }
+    for key in (
+        "invoice_nr",
+        "invoice_date",
+        "tax_id",
+        "value_net_euro",
+        "value_vat_euro",
+        "value_vat_percent",
+        "value_gross_euro",
+        "tax_exchange",
+        "currency",
+    ):
+        if _has_prefill_value(best_prefill.get(key)) and not _has_prefill_value(suggestion.get(key)):
+            suggestion[key] = best_prefill.get(key)
+    if batch_forward and len(attachments) == 1:
+        preview = best_invoice_preview or build_attachment_invoice_preview(item, attachments[0])
+        prefill = dict(preview.get("prefill") or {})
+        for key in (
+            "sender_name",
+            "sender_firstname",
+            "sender_company",
+            "sender_street",
+            "sender_hausnr",
+            "sender_plz",
+            "sender_city",
+            "sender_country",
+            "sender_email",
+            "recipient_name",
+            "recipient_firstname",
+            "recipient_company",
+            "recipient_street",
+            "recipient_hausnr",
+            "recipient_city",
+            "recipient_plz",
+            "recipient_country",
+            "invoice_nr",
+            "invoice_date",
+            "value_gross_euro",
+            "value_net_euro",
+            "value_vat_euro",
+            "value_vat_percent",
+            "tax_exchange",
+            "currency",
+        ):
+            if _has_prefill_value(prefill.get(key)):
+                suggestion[key] = prefill.get(key)
+        contractor_match = dict(preview.get("contractor_match") or {})
+        if contractor_match.get("contractor_id"):
+            suggestion["contractor_id"] = contractor_match["contractor_id"]
+        mandant_match = dict(preview.get("mandant_match") or {})
+        if mandant_match.get("mandant_id"):
+            suggestion["mandant_id"] = mandant_match["mandant_id"]
+        if preview.get("mandant_contact_id"):
+            suggestion["mandant_contact_id"] = preview.get("mandant_contact_id")
+        return suggestion
     message_text = _build_message_text(item, attachments) or ""
     invoice_text = _invoice_text_from_attachments(attachments) or message_text
     party_fields = _extract_invoice_party_fields(invoice_text)
+    from app.services.matchers.email_bool import resolve_matching_context
     from app.services.matchers.invoice_bool import (
+        resolve_invoice_parties,
         resolve_mandant_recipient_contact_prefill,
-        resolve_validated_mandant_recipient,
     )
 
-    matched_mandant, recipient_db, _mandant_meta = resolve_validated_mandant_recipient(
+    sender_type_hint = "mandant" if str(item.entity_kind or "").strip() == "mandant" else "subunternehmer"
+    invoice_type = _resolve_invoice_type(item=item, sender_type=sender_type_hint)
+    matching_ctx = resolve_matching_context(item)
+    party_result = resolve_invoice_parties(
         db,
+        item=item,
         invoice_text=invoice_text,
+        invoice_type=invoice_type,
+        ocr_party=party_fields,
+        matching_context=matching_ctx,
     )
-    if matched_mandant is not None and recipient_db:
-        suggestion.update(recipient_db)
+    invoice_type = str(party_result.get("invoice_type") or invoice_type)
+    matched_mandant = party_result.get("mandant") or party_result.get("matched_mandant")
+    if invoice_type == "outgoing":
+        if party_result.get("sender_fields"):
+            suggestion.update(party_result["sender_fields"])
+        if party_result.get("recipient_fields"):
+            suggestion.update(party_result["recipient_fields"])
+        if party_result.get("mandant_id"):
+            suggestion["mandant_id"] = party_result["mandant_id"]
+        if party_result.get("customer_id"):
+            suggestion["customer_id"] = party_result["customer_id"]
+    elif matched_mandant is not None and party_result.get("recipient_fields"):
+        suggestion.update(party_result["recipient_fields"])
         suggestion["mandant_id"] = str(matched_mandant.id)
         contact_prefill = resolve_mandant_recipient_contact_prefill(
             db,
@@ -7242,7 +8388,7 @@ def _upsert_documents_email_projection(
     message_date = _parse_dt(item.received_at) or _parse_dt(item.sent_at) or item.committed_at or datetime.now(UTC)
     direction = _stage_item_direction(item)
     thread_key = _derive_thread_key(
-        conversation_id=None,
+        conversation_id=getattr(item, "conversation_id", None),
         internet_message_id=item.internet_message_id,
         message_id=item.message_id,
     )
@@ -7263,6 +8409,7 @@ def _upsert_documents_email_projection(
         db.flush()
 
     row.internet_message_id = item.internet_message_id
+    row.conversation_id = getattr(item, "conversation_id", None)
     row.thread_key = thread_key
     row.folder_id_o365 = folder_id
     row.folder_path = folder_path
@@ -7272,6 +8419,7 @@ def _upsert_documents_email_projection(
     row.subject = item.subject
     row.subject_normalized = (item.subject or "").strip().lower() or None
     row.body_text = _build_message_text(item, attachments)
+    row.body_html = item.body_html
     row.message_date = message_date
     row.received_at = _parse_dt(item.received_at)
     row.sent_at = _parse_dt(item.sent_at)
@@ -7412,6 +8560,29 @@ def _upsert_documents_email_projection(
     thread_row.subject_normalized = thread_counts[2]
     thread_row.participants_json = {"senders": [row.sender_email] if row.sender_email else []}
 
+    from app.models.document_invoice import DocumentInvoice
+    from sqlalchemy import select as sa_select
+
+    linked_invoices = db.execute(
+        sa_select(DocumentInvoice).where(
+            DocumentInvoice.deleted_at.is_(None),
+            DocumentInvoice.mailbox == row.mailbox,
+            DocumentInvoice.source_email_id == row.id,
+        )
+    ).scalars().all()
+    if not linked_invoices:
+        linked_invoices = db.execute(
+            sa_select(DocumentInvoice).where(
+                DocumentInvoice.deleted_at.is_(None),
+                DocumentInvoice.mailbox == row.mailbox,
+                DocumentInvoice.message_id_o365 == row.message_id_o365,
+            )
+        ).scalars().all()
+    from app.services import invoice_commit_resolution
+
+    for inv in linked_invoices:
+        invoice_commit_resolution.recompute_invoice_correctness(db, invoice_id=inv.id)
+
 
 def _persist_stage_item_to_storage(db: Session, *, item: MailStageItem) -> MailStorage:
     """DEPRECATED: mail_storage write path — replaced by documents_emails projection on commit."""
@@ -7538,6 +8709,8 @@ def _persist_stage_item_to_storage(db: Session, *, item: MailStageItem) -> MailS
     db.flush()
     _upsert_documents_email_projection(db, item=item, attachments=attachments)
     _sync_invoice_documents_from_stage_item(db, item=item, attachments=attachments)
+    _sync_invoice_attachment_documents_from_stage_item(db, item=item, attachments=attachments)
+    _sync_invoice_attachment_documents_from_stage_item(db, item=item, attachments=attachments)
     _sync_timesheet_documents_from_stage_item(db, item=item, attachments=attachments)
     _sync_contract_documents_from_stage_item(db, item=item, attachments=attachments)
     _sync_order_documents_from_stage_item(db, item=item, attachments=attachments)
@@ -7686,12 +8859,6 @@ def _stage_item_direction(item: MailStageItem) -> str:
     )
 
 
-def _resolve_invoice_type(*, item: MailStageItem, sender_type: str) -> str:
-    if sender_type == "mandant" or _stage_item_direction(item) == "sent":
-        return "outgoing"
-    return "incoming"
-
-
 def _resolve_commit_mandant_id(
     db: Session,
     *,
@@ -7704,6 +8871,23 @@ def _resolve_commit_mandant_id(
         return UUID(raw)
     message_text = _build_message_text(item, attachments) or ""
     invoice_text = _invoice_text_from_attachments(attachments) or message_text
+    sender_type = (
+        "lieferant"
+        if item.entity_kind == "lieferant"
+        else ("mandant" if item.entity_kind == "mandant" else ("kunde" if item.entity_kind == "kunde" else "subunternehmer"))
+    )
+    invoice_type = _resolve_invoice_type(item=item, sender_type=sender_type)
+    if invoice_type == "outgoing":
+        from app.services.matchers.invoice_bool import resolve_mandant_sender_by_email
+
+        mandant, _, _meta = resolve_mandant_sender_by_email(
+            db,
+            mailbox=item.mailbox,
+            sender_email=item.sender_email,
+            invoice_text=invoice_text,
+        )
+        if mandant is not None:
+            return mandant.id
     from app.services.matchers.invoice_bool import resolve_validated_mandant_recipient
 
     matched_mandant, _, _meta = resolve_validated_mandant_recipient(
@@ -7738,62 +8922,139 @@ def _sync_invoice_documents_from_stage_item(
     attachments: list[MailStageAttachment],
 ) -> list[dict[str, Any]]:
     duplicate_skips: list[dict[str, Any]] = []
-    effective_code = _effective_doc_type_code(item.classification_type)
-    if effective_code not in INVOICE_CLASSIFICATIONS:
+    invoice_attachments = [
+        att
+        for att in attachments
+        if _effective_doc_type_code(_attachment_classification_code(att, item)) in INVOICE_CLASSIFICATIONS
+    ]
+    if not invoice_attachments:
         return duplicate_skips
-    doc_type_code = CLASSIFICATION_TO_DOC_TYPE.get(item.classification_type) or effective_code
-    if not doc_type_code:
-        return duplicate_skips
-    doc_type_id = _resolve_document_type_id(db, doc_type_code)
-    if not doc_type_id:
-        return duplicate_skips
-    storage_table = _resolve_document_type_storage_table(db, doc_type_code)
-    if storage_table != "documents_invoices":
-        return duplicate_skips
-    suggestion = _build_takeover_suggestion(db, item, attachments)
-    mandant_id = _resolve_commit_mandant_id(db, item=item, suggestion=suggestion, attachments=attachments)
-    from app.models.mandant import Mandant
-    from app.services.matchers.invoice_bool import mandant_recipient_db_fields
-
-    if mandant_id is not None:
-        mandant_row = db.get(Mandant, mandant_id)
-        if mandant_row is not None and mandant_row.deleted_at is None:
-            suggestion.update(mandant_recipient_db_fields(mandant_row))
-            suggestion["mandant_id"] = str(mandant_id)
-    else:
-        for key in (
-            "recipient_name",
-            "recipient_firstname",
-            "recipient_company",
-            "recipient_street",
-            "recipient_hausnr",
-            "recipient_city",
-            "recipient_plz",
-            "recipient_country",
-            "mandant_contact_id",
-        ):
-            suggestion[key] = None
-        suggestion["mandant_id"] = None
     source_email_id = _lookup_documents_email_id(db, mailbox=item.mailbox, message_id=item.message_id)
-    sender_type = (
-        "lieferant"
-        if item.entity_kind == "lieferant"
-        else ("mandant" if item.entity_kind == "mandant" else ("kunde" if item.entity_kind == "kunde" else "subunternehmer"))
-    )
-    sender_reference_id = (
-        item.prematch_entity_id
-        if item.prematch_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id)
-        else None
-    )
-    if sender_type == "subunternehmer" and sender_reference_id:
+    batch_forward = _is_batch_invoice_forward_item(item)
+    default_sender_type, default_sender_reference_id = _resolve_commit_sender_context(item)
+    if not batch_forward and default_sender_type == "subunternehmer" and default_sender_reference_id:
         from app.services.matchers.invoice_bool import resolve_subcontractor_contractor_id
 
         contractor_id = resolve_subcontractor_contractor_id(
-            db, entity_kind=item.entity_kind, entity_id=sender_reference_id
+            db, entity_kind=item.entity_kind, entity_id=default_sender_reference_id
         )
         if contractor_id is not None:
-            sender_reference_id = str(contractor_id)
-    for att in attachments:
+            default_sender_reference_id = str(contractor_id)
+    for att in invoice_attachments:
+        att_raw_code = _attachment_classification_code(att, item)
+        effective_code = _effective_doc_type_code(att_raw_code)
+        if effective_code not in INVOICE_CLASSIFICATIONS:
+            continue
+        doc_type_code = CLASSIFICATION_TO_DOC_TYPE.get(att_raw_code) or effective_code
+        if not doc_type_code:
+            continue
+        doc_type_id = _resolve_document_type_id(db, doc_type_code)
+        if not doc_type_id:
+            continue
+        storage_table = _resolve_document_type_storage_table(db, doc_type_code)
+        if storage_table != "documents_invoices":
+            continue
+        suggestion = _build_takeover_suggestion(db, item, [att])
+        preview = build_attachment_invoice_preview(item, att)
+        prefill = dict(preview.get("prefill") or {})
+        for key in set(INVOICE_AUTO_EXTRACTION_FIELDS) | {"tax_id", "currency"}:
+            if _has_prefill_value(prefill.get(key)) and not _has_prefill_value(suggestion.get(key)):
+                suggestion[key] = prefill.get(key)
+        sender_type, sender_reference_id = _resolve_attachment_commit_sender_context(
+            db,
+            item=item,
+            attachment=att,
+            suggestion=suggestion,
+        )
+        if not sender_reference_id:
+            sender_type = default_sender_type
+            sender_reference_id = default_sender_reference_id
+        mandant_id = _resolve_commit_mandant_id(db, item=item, suggestion=suggestion, attachments=[att])
+        from app.models.mandant import Mandant
+        from app.services.matchers.invoice_bool import mandant_recipient_db_fields, resolve_invoice_parties
+        from app.services.matchers.email_bool import resolve_matching_context
+
+        invoice_text = (
+            (att.extracted_features or {}).get("translation_text_de")
+            or att.ocr_text
+            or _build_message_text(item, [att])
+            or ""
+        )
+        party_fields = _extract_invoice_party_fields(invoice_text)
+        invoice_type = _resolve_invoice_type(
+            item=item,
+            sender_type=sender_type,
+            attachment=att,
+            party_fields=party_fields,
+            doc_type_code=doc_type_code,
+        )
+        if invoice_type == "outgoing":
+            party_result = resolve_invoice_parties(
+                db,
+                item=item,
+                invoice_text=invoice_text,
+                invoice_type=invoice_type,
+                ocr_party=party_fields,
+                matching_context=resolve_matching_context(item),
+            )
+            if party_result.get("sender_fields"):
+                suggestion.update(party_result["sender_fields"])
+            if party_result.get("recipient_fields"):
+                suggestion.update(party_result["recipient_fields"])
+            if party_result.get("mandant_id"):
+                suggestion["mandant_id"] = party_result["mandant_id"]
+        elif batch_forward:
+            for key in (
+                "sender_name",
+                "sender_firstname",
+                "sender_company",
+                "sender_street",
+                "sender_hausnr",
+                "sender_plz",
+                "sender_city",
+                "sender_country",
+                "sender_email",
+                "recipient_name",
+                "recipient_firstname",
+                "recipient_company",
+                "recipient_street",
+                "recipient_hausnr",
+                "recipient_city",
+                "recipient_plz",
+                "recipient_country",
+            ):
+                if _has_prefill_value(prefill.get(key)):
+                    suggestion[key] = prefill.get(key)
+            if preview.get("mandant_match", {}).get("mandant_id"):
+                suggestion["mandant_id"] = preview["mandant_match"]["mandant_id"]
+            if preview.get("mandant_contact_id"):
+                suggestion["mandant_contact_id"] = preview.get("mandant_contact_id")
+        elif mandant_id is not None:
+            mandant_row = db.get(Mandant, mandant_id)
+            if mandant_row is not None and mandant_row.deleted_at is None:
+                suggestion.update(mandant_recipient_db_fields(mandant_row))
+                suggestion["mandant_id"] = str(mandant_id)
+        else:
+            mandant_match = dict(preview.get("mandant_match") or {})
+            if mandant_match.get("mandant_id"):
+                suggestion["mandant_id"] = mandant_match["mandant_id"]
+            for key in (
+                "recipient_name",
+                "recipient_firstname",
+                "recipient_company",
+                "recipient_street",
+                "recipient_hausnr",
+                "recipient_city",
+                "recipient_plz",
+                "recipient_country",
+                "mandant_contact_id",
+            ):
+                if _has_prefill_value(prefill.get(key)):
+                    suggestion[key] = prefill.get(key)
+                elif key != "mandant_contact_id":
+                    suggestion[key] = None
+            if not mandant_match.get("mandant_id") and not _has_prefill_value(prefill.get("recipient_company")):
+                suggestion["mandant_id"] = None
         prepared = _prepare_commit_file(att)
         if prepared.get("convert_error"):
             logger.warning(
@@ -7825,11 +9086,12 @@ def _sync_invoice_documents_from_stage_item(
             ),
             "mailbox": item.mailbox,
             "message_id_o365": item.message_id,
-            "invoice_type": _resolve_invoice_type(item=item, sender_type=sender_type),
+            "invoice_type": invoice_type,
             "paid_status": "open",
             "classification_status": "not_finalized",
             "invoice_nr": suggestion.get("invoice_nr"),
             "invoice_date": suggestion.get("invoice_date"),
+            "tax_id": suggestion.get("tax_id") or prefill.get("tax_id"),
             "value_gross_euro": suggestion.get("value_gross_euro"),
             "value_net_euro": suggestion.get("value_net_euro"),
             "value_vat_euro": suggestion.get("value_vat_euro"),
@@ -7866,37 +9128,135 @@ def _sync_invoice_documents_from_stage_item(
                 default_payload["mandant_contact_id"] = None
         else:
             default_payload["mandant_contact_id"] = None
-        existing_duplicate = document_invoices.find_invoice_duplicate_by_business_key(
+        commit_result = commit_for_doctype(
             db,
-            sender_type=sender_type,
-            sender_reference_id=sender_reference_id,
-            invoice_nr=default_payload.get("invoice_nr"),
-            invoice_date=default_payload.get("invoice_date"),
-            content_hash=default_payload.get("content_hash"),
+            doc_type_code=doc_type_code,
+            decision=None,
+            target=CommitTarget(
+                scope="stage",
+                file_path=str(source_path),
+                original_filename=att.attachment_name,
+                mime_type=prepared["primary_mime"],
+                size_bytes=att.size_bytes,
+                content_hash=att.file_hash,
+                ocr_text=att.ocr_text,
+                stage_item=item,
+                stage_attachment=att,
+                extra={
+                    "suggestion": suggestion,
+                    "preview": preview,
+                    "prepared": prepared,
+                    "default_payload": default_payload,
+                    "source_email_id": source_email_id,
+                    "sender_type": sender_type,
+                    "sender_reference_id": sender_reference_id,
+                    "incoming_invoice_path_builder": _incoming_invoice_document_path,
+                    "wrong_invoice_path_builder": _wrong_invoice_document_path,
+                    "mark_sharepoint_pending": _mark_invoice_sharepoint_pending,
+                    "mark_wrong_sharepoint_pending": _mark_invoice_wrong_sharepoint_pending,
+                },
+            ),
         )
-        if existing_duplicate is not None:
-            document_invoices.enrich_invoice_from_commit_payload(
-                db,
-                row=existing_duplicate,
-                payload=default_payload,
-                source_stage_item_id=item.id,
-                source_email_id=source_email_id,
+        if commit_result.status == "blocked":
+            duplicate_skips.append(
+                {
+                    "attachment_id": str(att.id),
+                    "message": str(commit_result.message or "commit_not_eligible"),
+                    "edge_case_report": dict((commit_result.details or {}).get("edge_case_report") or {}),
+                }
             )
-            _mark_invoice_sharepoint_pending(existing_duplicate)
+            logger.warning(
+                "skip_invoice_sync attachment=%s blocked=%s",
+                att.id,
+                commit_result.message,
+            )
             continue
-        target_path = _incoming_invoice_document_path(item, att, suggestion=suggestion)
+        if commit_result.skipped and commit_result.status != "committed":
+            continue
+    return duplicate_skips
+
+
+def _invoice_attachment_document_path(item: MailStageItem, attachment: MailStageAttachment) -> Path:
+    root = Path(settings.documents_storage_root).parent / "rechnungsanhang"
+    root.mkdir(parents=True, exist_ok=True)
+    stem = _safe_storage_name(attachment.attachment_name, "anhang.pdf")
+    target = root / f"{attachment.file_hash[:12]}_{stem}"
+    if not target.exists():
+        return target
+    idx = 1
+    while True:
+        candidate = root / f"{target.stem}_{idx:02d}{target.suffix}"
+        if not candidate.exists():
+            return candidate
+        idx += 1
+
+
+def _sync_invoice_attachment_documents_from_stage_item(
+    db: Session,
+    *,
+    item: MailStageItem,
+    attachments: list[MailStageAttachment],
+) -> None:
+    from app.services import document_invoices_attachments
+
+    attachment_rows = [
+        att
+        for att in attachments
+        if _effective_doc_type_code(_attachment_classification_code(att, item)) == "invoice_attachment"
+    ]
+    if not attachment_rows:
+        return
+    source_email_id = _lookup_documents_email_id(db, mailbox=item.mailbox, message_id=item.message_id)
+    doc_type_code = "invoice_attachment"
+    if _resolve_document_type_storage_table(db, doc_type_code) != "documents_invoices_attachments":
+        return
+    for att in attachment_rows:
+        prepared = _prepare_commit_file(att)
+        if prepared.get("convert_error"):
+            logger.warning(
+                "skip_invoice_attachment_sync attachment=%s reason=%s",
+                att.id,
+                prepared.get("convert_error"),
+            )
+            continue
+        source_path = Path(prepared["primary_path"])
+        if not source_path.exists():
+            continue
+        accepted = _attachment_matcher_accepted_fields(item=item, att=att, doc_type_code=doc_type_code, db=db)
+        text_de = (att.extracted_features or {}).get("translation_text_de") or att.ocr_text or ""
+        payload = {
+            "storage_data_table": "documents_invoices_attachments",
+            "original_filename": att.attachment_name,
+            "mime_type": prepared["primary_mime"],
+            "size_bytes": att.size_bytes,
+            "content_hash": att.file_hash,
+            "source_file_path": prepared.get("source_file_path"),
+            "source_original_filename": prepared.get("source_original_filename"),
+            "source_mime_type": prepared.get("source_mime_type"),
+            "invoice_nr": accepted.get("invoice_nr"),
+            "bestellnummer": accepted.get("bestellnummer"),
+            "projektnummer": accepted.get("projektnummer"),
+            "kostenart": accepted.get("kostenart"),
+            "value_net_euro": accepted.get("value_net_euro"),
+            "currency": accepted.get("currency") or "EUR",
+            "line_items": accepted.get("line_items"),
+            "ocr_text": (att.extracted_features or {}).get("invoices_text_original") or att.ocr_text,
+            "invoice_text_german": text_de,
+            "classification_status": "not_finalized",
+            "mailbox": item.mailbox,
+            "message_id_o365": item.message_id,
+        }
+        target_path = _invoice_attachment_document_path(item, att)
         shutil.copy2(source_path, target_path)
-        default_payload["file_path"] = str(target_path)
-        default_payload["new_filename"] = target_path.name
-        invoice_row = document_invoices.upsert_invoice_by_storage_payload(
+        payload["file_path"] = str(target_path)
+        payload["new_filename"] = target_path.name
+        document_invoices_attachments.upsert_by_storage_payload(
             db,
-            payload=default_payload,
+            payload=payload,
             source_stage_item_id=item.id,
+            source_stage_attachment_id=att.id,
             source_email_id=source_email_id,
         )
-        _mark_invoice_sharepoint_pending(invoice_row)
-        _ = invoice_row
-    return duplicate_skips
 
 
 def _sync_typed_storage_documents_from_stage_item(
@@ -8360,6 +9720,15 @@ def _sync_timesheet_documents_from_stage_item(
         ).scalar_one_or_none()
         if row is not None:
             _persist_timesheet_lines(db, timesheet_row=row, lines=lines, item=item)
+    if item.entity_kind == "subunternehmer" and item.prematch_entity_id:
+        from app.services import invoice_commit_resolution
+
+        invoice_commit_resolution.recompute_invoices_for_timesheet_commit(
+            db,
+            sender_reference_id=item.prematch_entity_id,
+            period_start=None,
+            period_end=None,
+        )
 
 
 def _sync_contract_documents_from_stage_item(
@@ -8695,70 +10064,106 @@ def _maybe_upload_contractor_scheine_to_sharepoint(
         logger.warning("scheine sharepoint upload skipped document_id=%s: %s", document.id, exc)
 
 
+def _sync_scheine_attachment_from_stage_item(
+    db: Session,
+    *,
+    item: MailStageItem,
+    att: MailStageAttachment,
+    owner_kind: str,
+    owner_id: UUID | None,
+) -> None:
+    storage_table = _resolve_commit_storage_table(db, "other_proof", item.entity_kind)
+    if storage_table != "documents":
+        return
+    features = dict(att.extracted_features or {})
+    hint = str(_attachment_classification_code(att, item) or "").strip()
+    att_code = _effective_doc_type_code(hint)
+    if att_code not in SU_SCHEINE_DOC_CODES:
+        att_code = "other_proof"
+    meta = _normalize_document_meta(features.get("document_meta_manual") or {})
+    decision = evaluate_for_doctype(
+        InputContext(
+            doc_type_code=att_code,
+            text_original=str(features.get("invoices_text_original") or att.ocr_text or ""),
+            text_german=str(features.get("invoice_text_german") or features.get("translation_text_de") or att.ocr_text or ""),
+            attachment_filename=att.attachment_name,
+            sender_email=item.sender_email,
+            prematch_entity_kind=item.entity_kind,
+            prematch_entity_id=str(item.prematch_entity_id) if item.prematch_entity_id else None,
+            extracted_features=features,
+        ),
+        db=db,
+    )
+    commit_path = _copy_stage_attachment_for_commit(item, att, doc_type_code=att_code)
+    if commit_path is None or not commit_path.exists():
+        logger.warning(
+            "skip_scheine_commit attachment=%s item=%s reason=missing_commit_file",
+            att.id,
+            item.id,
+        )
+        return
+    result = commit_for_doctype(
+        db,
+        doc_type_code=att_code,
+        decision=decision,
+        target=CommitTarget(
+            scope="stage",
+            owner_kind=owner_kind,
+            owner_id=owner_id,
+            file_path=str(commit_path),
+            original_filename=att.attachment_name,
+            mime_type=_attachment_mime_type(att),
+            size_bytes=att.size_bytes,
+            content_hash=att.file_hash,
+            ocr_text=att.ocr_text,
+            source=DocumentSource.email.value,
+            notes=str(meta.get("notes") or "").strip() or None,
+            stage_item=item,
+            stage_attachment=att,
+            extra={"user_fields": meta},
+        ),
+        user_fields=meta,
+    )
+    if result.document_id:
+        existing_doc = db.get(Document, result.document_id)
+        if existing_doc is not None:
+            _maybe_upload_contractor_scheine_to_sharepoint(
+                db,
+                document=existing_doc,
+                owner_id=owner_id,
+                document_type_id=existing_doc.document_type_id,
+            )
+
+
 def _sync_non_invoice_documents_from_stage_item(
     db: Session,
     *,
     item: MailStageItem,
     attachments: list[MailStageAttachment],
 ) -> None:
-    effective_code = _effective_doc_type_code(item.classification_type)
-    if effective_code == "su_scheine":
-        storage_table = _resolve_commit_storage_table(db, "other_proof", item.entity_kind)
-        if storage_table != "documents":
-            return
-        owner_kind = OwnerKind.contractor.value
-        owner_id = UUID(item.prematch_entity_id) if item.prematch_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id) else None
-        for att in attachments:
-            features = dict(att.extracted_features or {})
-            hint = str(att.extracted_classification or features.get("classification_hint") or "").strip()
-            att_code = _effective_doc_type_code(hint)
-            if att_code not in SU_SCHEINE_DOC_CODES:
-                att_code = "other_proof"
-            meta = _normalize_document_meta(features.get("document_meta_manual") or {})
-            decision = evaluate_for_doctype(
-                InputContext(
-                    doc_type_code=att_code,
-                    text_original=str(features.get("invoices_text_original") or att.ocr_text or ""),
-                    text_german=str(features.get("invoice_text_german") or features.get("translation_text_de") or att.ocr_text or ""),
-                    attachment_filename=att.attachment_name,
-                    sender_email=item.sender_email,
-                    prematch_entity_kind=item.entity_kind,
-                    prematch_entity_id=str(item.prematch_entity_id) if item.prematch_entity_id else None,
-                    extracted_features=features,
-                ),
-                db=db,
-            )
-            result = commit_for_doctype(
+    owner_kind = OwnerKind.contractor.value
+    owner_id = UUID(item.prematch_entity_id) if item.prematch_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id) else None
+    pending: list[MailStageAttachment] = []
+    for att in attachments:
+        att_effective = _effective_doc_type_code(_attachment_classification_code(att, item))
+        if att_effective in INVOICE_CLASSIFICATIONS:
+            continue
+        if _attachment_is_scheine_type(att, item):
+            _sync_scheine_attachment_from_stage_item(
                 db,
-                doc_type_code=att_code,
-                decision=decision,
-                target=CommitTarget(
-                    scope="stage",
-                    owner_kind=owner_kind,
-                    owner_id=owner_id,
-                    file_path=str(att.storage_path),
-                    original_filename=att.attachment_name,
-                    mime_type=_attachment_mime_type(att),
-                    size_bytes=att.size_bytes,
-                    content_hash=att.file_hash,
-                    ocr_text=att.ocr_text,
-                    source=DocumentSource.email.value,
-                    notes=str(meta.get("notes") or "").strip() or None,
-                    stage_item=item,
-                    stage_attachment=att,
-                    extra={"user_fields": meta},
-                ),
-                user_fields=meta,
+                item=item,
+                att=att,
+                owner_kind=owner_kind,
+                owner_id=owner_id,
             )
-            if result.document_id:
-                existing_doc = db.get(Document, result.document_id)
-                if existing_doc is not None:
-                    _maybe_upload_contractor_scheine_to_sharepoint(
-                        db,
-                        document=existing_doc,
-                        owner_id=owner_id,
-                        document_type_id=existing_doc.document_type_id,
-                    )
+        else:
+            pending.append(att)
+
+    if not pending:
+        return
+
+    effective_code = _effective_doc_type_code(item.classification_type)
+    if effective_code in INVOICE_CLASSIFICATIONS:
         return
 
     doc_type_code = CLASSIFICATION_TO_DOC_TYPE.get(item.classification_type) or effective_code
@@ -8778,7 +10183,7 @@ def _sync_non_invoice_documents_from_stage_item(
     )
     owner_id = UUID(item.prematch_entity_id) if item.prematch_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id) else None
 
-    for att in attachments:
+    for att in pending:
         features = dict(att.extracted_features or {})
         meta = _normalize_document_meta(features.get("document_meta_manual") or {})
         issue_date = _coerce_date(meta.get("issue_date"))
@@ -8799,7 +10204,8 @@ def _sync_non_invoice_documents_from_stage_item(
             .limit(1)
         ).scalar_one_or_none()
         if existing_doc is None:
-            file_path = Path(att.storage_path)
+            commit_path = _copy_stage_attachment_for_commit(item, att, doc_type_code=doc_type_code)
+            file_path = commit_path or Path(att.storage_path)
             if not file_path.exists():
                 continue
             existing_doc = Document(
@@ -8830,6 +10236,11 @@ def _sync_non_invoice_documents_from_stage_item(
             existing_doc.document_type_id = doc_type_id
             existing_doc.owner_kind = owner_kind
             existing_doc.owner_id = owner_id
+            commit_path = _copy_stage_attachment_for_commit(item, att, doc_type_code=doc_type_code)
+            if commit_path is not None and commit_path.exists():
+                existing_doc.file_path = str(commit_path)
+            if att.attachment_name:
+                existing_doc.original_filename = att.attachment_name
             if issue_date:
                 existing_doc.issue_date = issue_date
             if valid_from:
@@ -9361,7 +10772,7 @@ def build_stage_item_research(db: Session, *, item_id: UUID) -> dict[str, Any]:
         sender_email=item.sender_email,
         sender_name=item.sender_name,
         subject=item.subject,
-        body_preview=item.body_preview,
+        body_preview=stage_item_mail_body_text(item),
         signature_text=item.signature_text,
         attachment_names=[str(att.attachment_name or "") for att in attachments],
         recipient_hints=recipient_hints,
@@ -9457,7 +10868,7 @@ def build_stage_item_research(db: Session, *, item_id: UUID) -> dict[str, Any]:
         sender_email=research_identity_email,
         sender_name=item.sender_name,
         subject=item.subject,
-        body_preview=item.body_preview,
+        body_preview=stage_item_mail_body_text(item),
         signature_text=item.signature_text,
         attachment_names=[str(att.attachment_name or "") for att in attachments],
         recipient_hints=recipient_hints,
@@ -9806,7 +11217,16 @@ def apply_stage_item_action(
         features = dict(attachment.extracted_features or {})
         features["document_meta_manual"] = _normalize_document_meta(data)
         attachment.extracted_features = features
-        attachment.extracted_classification = item.classification_type
+        meta_code = str(data.get("document_type_code") or data.get("classification_type") or "").strip()
+        if meta_code:
+            attachment.extracted_classification = meta_code
+            features["classification_hint"] = meta_code
+            attachment.extracted_features = features
+        elif not attachment.extracted_classification:
+            att_code = _attachment_classification_code(attachment, item)
+            if att_code:
+                attachment.extracted_classification = att_code
+        _recompute_item_classification_aggregate(db, item)
         item.matching_status = "matched" if item.prematch_entity_id else item.matching_status
         message = "document metadata updated"
 
@@ -9833,11 +11253,40 @@ def _validate_confirmable(
 ) -> None:
     if item.processing_state != "staged":
         raise ValueError("item_not_staged")
+    kind = str(item.entity_kind or "unknown").strip() or "unknown"
+    if kind == "unknown":
+        return
     _assert_classification_allowed_for_entity(
         db,
         code=item.classification_type,
         entity_kind=item.entity_kind,
     )
+
+
+def _resolve_commit_entity_if_needed(
+    db: Session,
+    *,
+    item: MailStageItem,
+    attachments: list[MailStageAttachment],
+) -> None:
+    kind = str(item.entity_kind or "unknown").strip() or "unknown"
+    if _has_manual_override(item) and kind != "unknown" and item.prematch_entity_id:
+        _assert_classification_allowed_for_entity(
+            db,
+            code=item.classification_type,
+            entity_kind=item.entity_kind,
+        )
+        return
+    attachment_names = [str(att.attachment_name or "") for att in attachments if str(att.attachment_name or "").strip()]
+    if _resolve_staged_item_identity_for_commit(item, attachment_names=attachment_names):
+        db.flush()
+        kind = str(item.entity_kind or "unknown").strip() or "unknown"
+        if kind != "unknown":
+            _assert_classification_allowed_for_entity(
+                db,
+                code=item.classification_type,
+                entity_kind=item.entity_kind,
+            )
 
 
 def _stage_raw_root() -> Path:
@@ -10042,6 +11491,16 @@ def _commit_stage_item_strict(
     *,
     item: MailStageItem,
 ) -> dict[str, Any]:
+    if item.processing_state != "staged":
+        raise ValueError("item_not_staged")
+    attachments = db.execute(
+        select(MailStageAttachment).where(
+            MailStageAttachment.mail_stage_item_id == item.id,
+            MailStageAttachment.deleted_at.is_(None),
+            _commit_included_attachment_clause(),
+        )
+    ).scalars().all()
+    _resolve_commit_entity_if_needed(db, item=item, attachments=attachments)
     _validate_confirmable(db, item)
     if item.prematch_entity_id:
         item, _event = apply_stage_item_action(
@@ -10057,16 +11516,10 @@ def _commit_stage_item_strict(
         )
     else:
         item.matching_status = "needs_review"
-    attachments = db.execute(
-        select(MailStageAttachment).where(
-            MailStageAttachment.mail_stage_item_id == item.id,
-            MailStageAttachment.deleted_at.is_(None),
-            _commit_included_attachment_clause(),
-        )
-    ).scalars().all()
     item.committed_at = datetime.now(UTC)
     _upsert_documents_email_projection(db, item=item, attachments=attachments)
     duplicate_skips = _sync_invoice_documents_from_stage_item(db, item=item, attachments=attachments)
+    _sync_invoice_attachment_documents_from_stage_item(db, item=item, attachments=attachments)
     _sync_timesheet_documents_from_stage_item(db, item=item, attachments=attachments)
     _sync_contract_documents_from_stage_item(db, item=item, attachments=attachments)
     _sync_order_documents_from_stage_item(db, item=item, attachments=attachments)
@@ -10684,6 +12137,7 @@ def build_mailbox_message_detail_response(
         "matching_score": email.matching_score,
         "processing_state": email.processing_state,
         "body_text": email.body_text,
+        "body_html": email.body_html,
         "received_at": email.received_at,
         "sent_at": email.sent_at,
         "attachments": [
@@ -10802,7 +12256,7 @@ def send_mailbox_message(
             {
                 "@odata.type": "#microsoft.graph.fileAttachment",
                 "name": name,
-                "contentBytes": path.read_bytes(),
+                "contentBytes": base64.b64encode(path.read_bytes()).decode("ascii"),
             }
         )
     message: dict[str, Any] = {
@@ -10844,7 +12298,7 @@ def reply_mailbox_message(
             {
                 "@odata.type": "#microsoft.graph.fileAttachment",
                 "name": name,
-                "contentBytes": path.read_bytes(),
+                "contentBytes": base64.b64encode(path.read_bytes()).decode("ascii"),
             }
         )
     GraphMailClient().reply_to_message(
@@ -10879,10 +12333,10 @@ def upsert_invoice_for_stage_attachment(
         .limit(1)
     ).scalar_one_or_none()
     if doc is None:
-        effective_code = _effective_doc_type_code(item.classification_type)
+        effective_code = _effective_doc_type_code(_attachment_classification_code(att, item))
         if effective_code not in INVOICE_CLASSIFICATIONS:
             raise ValueError("Attachment is not classified as invoice")
-        doc_type_code = CLASSIFICATION_TO_DOC_TYPE.get(item.classification_type) or effective_code
+        doc_type_code = CLASSIFICATION_TO_DOC_TYPE.get(effective_code) or effective_code
         doc_type_id = _resolve_document_type_id(db, doc_type_code or "")
         if not doc_type_id:
             raise ValueError("Invoice document type missing")
@@ -10936,6 +12390,75 @@ def upsert_invoice_for_stage_attachment(
     return {
         "document_id": str(doc.id),
         "invoice_id": str(invoice_row.id),
+    }
+
+
+def upsert_invoice_attachment_for_stage_attachment(
+    db: Session,
+    *,
+    attachment_id: UUID,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    from app.services import document_invoices_attachments
+
+    att = db.get(MailStageAttachment, attachment_id)
+    if att is None or att.deleted_at is not None:
+        raise ValueError("Attachment not found")
+    item = db.get(MailStageItem, att.mail_stage_item_id)
+    if item is None or item.deleted_at is not None:
+        raise ValueError("Stage item not found")
+    effective_code = _effective_doc_type_code(_attachment_classification_code(att, item))
+    if effective_code != "invoice_attachment":
+        raise ValueError("Attachment is not classified as invoice_attachment")
+    body = dict(payload or {})
+    allowed_keys = set(INVOICE_ATTACHMENT_PREFILL_FIELDS) | {"line_items", "notes", "classification_status"}
+    storage_payload: dict[str, Any] = {
+        key: body[key]
+        for key in allowed_keys
+        if key in body
+    }
+    if not storage_payload.get("currency"):
+        storage_payload["currency"] = "EUR"
+    features = dict(att.extracted_features or {})
+    text_de = features.get("translation_text_de") or att.ocr_text or ""
+    storage_payload.setdefault(
+        "ocr_text",
+        features.get("invoices_text_original") or att.ocr_text,
+    )
+    storage_payload.setdefault("invoice_text_german", text_de)
+    storage_payload["storage_data_table"] = "documents_invoices_attachments"
+    storage_payload["content_hash"] = att.file_hash
+    storage_payload["original_filename"] = att.attachment_name
+    storage_payload["mime_type"] = att.mime_type
+    storage_payload["size_bytes"] = att.size_bytes
+    storage_payload["classification_status"] = str(
+        body.get("classification_status") or "not_finalized"
+    )
+    storage_payload["mailbox"] = item.mailbox
+    storage_payload["message_id_o365"] = item.message_id
+    source_email_id = _lookup_documents_email_id(db, mailbox=item.mailbox, message_id=item.message_id)
+    row = document_invoices_attachments.upsert_by_storage_payload(
+        db,
+        payload=storage_payload,
+        source_stage_item_id=item.id,
+        source_stage_attachment_id=att.id,
+        source_email_id=source_email_id,
+    )
+    cached = dict(features.get("invoice_preview_cached") or {})
+    cached["prefill"] = {
+        key: storage_payload.get(key)
+        for key in (*INVOICE_ATTACHMENT_PREFILL_FIELDS, "line_items", "notes")
+        if storage_payload.get(key) is not None
+    }
+    features["invoice_preview_cached"] = cached
+    att.extracted_features = features
+    db.add(att)
+    db.commit()
+    db.refresh(row)
+    return {
+        "invoice_attachment_id": str(row.id),
+        "invoice_id": str(row.invoice_id) if row.invoice_id else None,
+        "invoice_nr": row.invoice_nr,
     }
 
 

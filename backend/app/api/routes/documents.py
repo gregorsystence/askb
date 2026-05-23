@@ -580,6 +580,14 @@ def commit_document(
         target=target,
         user_fields=dict(payload.get("user_fields") or {}),
     )
+    if result.status == "blocked":
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": result.message or "commit_not_eligible",
+                "details": result.details,
+            },
+        )
     if result.skipped and result.status == "unsupported":
         raise HTTPException(status_code=400, detail=result.message or "commit_unsupported")
     db.commit()
@@ -851,12 +859,14 @@ def suscheine_path_audit(
     return audit_scheine_paths(db, sample_limit=sample_limit, check_sharepoint=check_sharepoint)
 
 
-@router.get("/overview", summary="Unified document overview across storage tables")
+@router.get("/overview", summary="Unified file document overview (documents + invoices)")
 def list_documents_overview_route(
     owner_kind: str | None = None,
     owner_id: str | None = None,
     document_type_id: UUID | None = None,
     document_type_code: str | None = None,
+    entity_kind: str | None = None,
+    file_status: str | None = None,
     q: str | None = None,
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
@@ -875,6 +885,8 @@ def list_documents_overview_route(
         owner_id=parsed_owner_id,
         document_type_id=document_type_id,
         document_type_code=document_type_code,
+        entity_kind=entity_kind,
+        file_status=file_status,
         q=q,
         limit=limit,
         offset=offset,

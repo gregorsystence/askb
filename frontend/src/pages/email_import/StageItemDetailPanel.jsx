@@ -1,5 +1,6 @@
 import { TruncatedMessageId } from './TruncatedMessageId'
 import { InvoicePreviewBlock } from './InvoicePreviewBlock'
+import { MailBodyView } from '../../tools/email/MailBodyView'
 
 const MATCHING_HIERARCHY_STEPS = [
   { key: 'mail', label: 'Mail' },
@@ -41,9 +42,16 @@ export function StageItemDetailPanel({ row, hierarchyStep, research, classificat
           <p className="mt-2 text-text-muted">Betreff</p>
           <p className="text-text-primary break-words">{row.subject || '—'}</p>
           <p className="mt-2 text-text-muted">Mailtext</p>
-          <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap break-words text-xs text-text-primary">
-            {[row.body_preview, row.signature_text].filter(Boolean).join('\n\n') || '—'}
-          </pre>
+          <MailBodyView
+            body_html={row.body_html}
+            body_text={row.body_text}
+            body_preview={row.body_preview}
+            signature_text={row.signature_text}
+            className="mt-1"
+            plainClassName="mt-1 max-h-[576px] overflow-auto text-xs"
+            iframeMinHeight={420}
+            iframeMaxHeight={576}
+          />
           <div className="mt-3 rounded border border-border-glow/30 bg-bg-base/20 p-2">
             <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Matching-Hierarchie</p>
             <div className="mt-2 flex flex-wrap items-center gap-2">

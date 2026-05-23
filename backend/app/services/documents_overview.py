@@ -1,4 +1,4 @@
-"""Unified read-only document overview across documents, invoices, and emails."""
+"""Unified read-only document overview across file-backed documents and invoices."""
 from __future__ import annotations
 
 from datetime import datetime
@@ -12,7 +12,6 @@ from app.models.contractor import Contractor
 from app.models.customer import Customer
 from app.models.document import Document, DocumentType
 from app.models.document_invoice import DocumentInvoice
-from app.models.documents_email import DocumentsEmail
 from app.models.supplier import Supplier
 from app.services import document_file_resolver as file_resolver
 from app.services import document_invoices
@@ -21,6 +20,52 @@ from app.services.document_scheine_paths import classify_document_file_status
 
 def _normalize_q(value: str | None) -> str:
     return str(value or "").strip().lower()
+
+
+def _normalize_owner_kind(value: str | None) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return "none"
+    if "." in raw:
+        raw = raw.rsplit(".", 1)[-1]
+    return raw.lower()
+
+
+def _entity_kind_for_document_type(code: str | None) -> str:
+    normalized = str(code or "").strip().lower()
+    if normalized == "bank_statement":
+        return "bank_statement"
+    if normalized in {
+        "a1",
+        "first_aid_certificate",
+        "insurance",
+        "forklift_license",
+        "lift_platform_license",
+        "welder_pass",
+        "tax_certificate",
+        "other_proof",
+        "subschein",
+    }:
+        return "schein"
+    return "document"
+
+
+def _invoice_direction_label(invoice_type: str | None) -> str | None:
+    normalized = str(invoice_type or "").strip().lower()
+    if normalized == "incoming":
+        return "Eingang"
+    if normalized == "outgoing":
+        return "Ausgang"
+    return None
+
+
+def _file_status_bucket(status: str | None) -> str:
+    normalized = str(status or "").strip().lower()
+    if normalized in {"ok", "ok_fallback"}:
+        return "ok"
+    if normalized in {"missing_file", "no_path"}:
+        return "missing"
+    return normalized or "unknown"
 
 
 def _owner_label(db: Session, owner_kind: str | None, owner_id: UUID | None) -> str | None:
@@ -73,27 +118,47 @@ def _matches_q(*parts: str | None, q: str) -> bool:
     return q in haystack
 
 
+def _owner_kind_label(kind: str | None) -> str:
+    labels = {
+        "contractor": "Subunternehmer",
+        "customer": "Kunde",
+        "supplier": "Lieferant",
+        "subunternehmer": "Subunternehmer",
+        "lieferant": "Lieferant",
+        "kunde": "Kunde",
+        "mandant": "Mandant",
+        "none": "Ohne Zuordnung",
+    }
+    normalized = _normalize_owner_kind(kind)
+    return labels.get(normalized, normalized or "—")
+
+
 def _serialize_schein_row(db: Session, doc: Document, dtype: DocumentType) -> dict[str, Any]:
     resolved = file_resolver.resolve_document_file(doc, db=db)
     file_status = classify_document_file_status(doc, resolved)
-    owner_kind = str(doc.owner_kind or "none")
+    owner_kind = _normalize_owner_kind(str(doc.owner_kind.value if hasattr(doc.owner_kind, "value") else doc.owner_kind))
+    type_code = str(dtype.code or "")
     return {
         "id": str(doc.id),
         "storage_data_table": "documents",
-        "entity_kind": "schein",
+        "entity_kind": _entity_kind_for_document_type(type_code),
         "display_title": doc.original_filename or doc.reference_no or str(doc.id),
+        "original_filename": doc.original_filename,
         "owner_kind": owner_kind,
+        "owner_kind_label": _owner_kind_label(owner_kind),
         "owner_id": str(doc.owner_id) if doc.owner_id else None,
         "owner_label": _owner_label(db, owner_kind, doc.owner_id),
         "document_type_id": str(doc.document_type_id),
-        "document_type_code": dtype.code,
-        "document_type_label": dtype.label_de or dtype.code,
+        "document_type_code": type_code,
+        "document_type_label": dtype.label_de or type_code,
         "created_at": doc.created_at.isoformat() if doc.created_at else None,
         "reference_no": doc.reference_no,
         "file_status": file_status,
         "file_exists": resolved.exists,
-        "detail_route": "/dokumente/suscheine",
+        "detail_route": "/dokumente/suscheine" if _entity_kind_for_document_type(type_code) == "schein" else "/dokumente",
         "file_route": f"/documents/{doc.id}/file",
+        "ocr_text": doc.ocr_text,
+        "translation_text_de": doc.translation_text_de,
     }
 
 
@@ -101,18 +166,29 @@ def _serialize_invoice_row(db: Session, row: DocumentInvoice) -> dict[str, Any]:
     doc = db.get(Document, row.document_id) if row.document_id else None
     resolved = file_resolver.resolve_invoice_file(db, row, document=doc)
     file_status = file_resolver.classify_invoice_file_status(row, resolved)
-    sender_type = str(row.sender_type or "none")
+    sender_type = _normalize_owner_kind(row.sender_type)
+    direction = _invoice_direction_label(row.invoice_type)
+    if sender_type == "subunternehmer":
+        invoice_type_label = "Subunternehmer-Rechnung"
+    elif sender_type == "lieferant":
+        invoice_type_label = "Lieferanten-Rechnung"
+    else:
+        invoice_type_label = "Rechnung"
     return {
         "id": str(row.id),
         "storage_data_table": "documents_invoices",
         "entity_kind": "invoice",
         "display_title": row.invoice_nr or row.original_filename or row.sender_company or str(row.id),
+        "original_filename": row.original_filename or (doc.original_filename if doc else None),
         "owner_kind": sender_type,
+        "owner_kind_label": _owner_kind_label(sender_type),
         "owner_id": row.sender_reference_id,
         "owner_label": _sender_label(db, sender_type, row.sender_reference_id),
         "document_type_id": None,
-        "document_type_code": row.invoice_type,
-        "document_type_label": row.invoice_type or "Rechnung",
+        "document_type_code": "subcontractor_invoice" if sender_type == "subunternehmer" else "supplier_invoice",
+        "document_type_label": invoice_type_label,
+        "invoice_direction": row.invoice_type,
+        "invoice_direction_label": direction,
         "created_at": row.created_at.isoformat() if row.created_at else None,
         "reference_no": row.invoice_nr,
         "file_status": file_status,
@@ -120,29 +196,8 @@ def _serialize_invoice_row(db: Session, row: DocumentInvoice) -> dict[str, Any]:
         "detail_route": "/dokumente/rechnungen",
         "file_route": f"/documents-invoices/{row.id}/file",
         "mandant_id": str(row.mandant_id) if row.mandant_id else None,
-    }
-
-
-def _serialize_email_row(row: DocumentsEmail) -> dict[str, Any]:
-    entity_kind = str(row.entity_kind or "none")
-    return {
-        "id": str(row.id),
-        "storage_data_table": "documents_email",
-        "entity_kind": "email",
-        "display_title": row.subject or row.sender_email or str(row.id),
-        "owner_kind": entity_kind,
-        "owner_id": str(row.mandant_id) if row.mandant_id else None,
-        "owner_label": row.sender_name or row.sender_email,
-        "document_type_id": None,
-        "document_type_code": row.classification_type,
-        "document_type_label": row.classification_type or "E-Mail",
-        "created_at": (row.message_date or row.created_at).isoformat() if (row.message_date or row.created_at) else None,
-        "reference_no": row.message_id_o365,
-        "file_status": "no_path" if not row.has_attachments else "email",
-        "file_exists": False,
-        "detail_route": "/mailbox",
-        "file_route": None,
-        "mandant_id": str(row.mandant_id) if row.mandant_id else None,
+        "invoice_text_german": row.invoice_text_german,
+        "invoices_text_original": row.invoices_text_original,
     }
 
 
@@ -153,6 +208,8 @@ def list_documents_overview(
     owner_id: UUID | None = None,
     document_type_id: UUID | None = None,
     document_type_code: str | None = None,
+    entity_kind: str | None = None,
+    file_status: str | None = None,
     q: str | None = None,
     limit: int = 200,
     offset: int = 0,
@@ -160,6 +217,8 @@ def list_documents_overview(
     query = _normalize_q(q)
     wanted_owner = _normalize_q(owner_kind)
     wanted_code = _normalize_q(document_type_code)
+    wanted_entity = _normalize_q(entity_kind)
+    wanted_file_status = _normalize_q(file_status)
     items: list[dict[str, Any]] = []
 
     doc_stmt = (
@@ -213,25 +272,18 @@ def list_documents_overview(
         ):
             items.append(serialized)
 
-    email_stmt = select(DocumentsEmail).where(DocumentsEmail.deleted_at.is_(None)).order_by(DocumentsEmail.created_at.desc())
-    if owner_id:
-        email_stmt = email_stmt.where(DocumentsEmail.mandant_id == owner_id)
-    if wanted_owner and wanted_owner not in {"", "all"}:
-        email_stmt = email_stmt.where(DocumentsEmail.entity_kind == wanted_owner)
-    for row in db.execute(email_stmt.limit(max(limit * 3, 300))).scalars().all():
-        serialized = _serialize_email_row(row)
-        if document_type_id:
-            continue
-        if wanted_code and _normalize_q(serialized.get("document_type_code")) != wanted_code:
-            continue
-        if _matches_q(
-            serialized["display_title"],
-            serialized["owner_label"],
-            serialized["document_type_label"],
-            row.body_text,
-            q=query,
-        ):
-            items.append(serialized)
+    def _include_row(row: dict[str, Any]) -> bool:
+        if wanted_entity and _normalize_q(row.get("entity_kind")) != wanted_entity:
+            return False
+        if wanted_file_status:
+            bucket = _file_status_bucket(str(row.get("file_status") or ""))
+            if wanted_file_status == "ok" and bucket != "ok":
+                return False
+            if wanted_file_status == "missing" and bucket != "missing":
+                return False
+        return True
+
+    items = [row for row in items if _include_row(row)]
 
     def sort_key(item: dict[str, Any]) -> datetime:
         raw = item.get("created_at")

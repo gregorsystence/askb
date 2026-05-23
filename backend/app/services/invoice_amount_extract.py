@@ -426,6 +426,34 @@ def _apply_reverse_charge_amounts(out: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def detect_labeled_vat_summary(text: str | None) -> dict[str, str] | None:
+    """Authoritative net/vat/gross from labeled invoice summary blocks (e.g. Microsoft Gebühren/MwSt/Summe)."""
+    blob = str(text or "").strip()
+    if not blob:
+        return None
+    summary = _extract_summary_block_amounts(blob)
+    german_footer = _extract_german_invoice_footer_amounts(blob)
+    net = german_footer.get("net") or summary.get("net")
+    vat = german_footer.get("vat") or summary.get("vat")
+    gross = german_footer.get("gross") or summary.get("gross")
+    vat_dec = parse_money_decimal(_quantize_money(vat) if vat is not None else None)
+    gross_dec = parse_money_decimal(_quantize_money(gross) if gross is not None else None)
+    net_dec = parse_money_decimal(_quantize_money(net) if net is not None else None)
+    if net_dec is None or gross_dec is None or vat_dec is None or vat_dec <= Decimal("0"):
+        return None
+    if not amounts_vat_consistent(gross_dec, net_dec, vat_dec):
+        return None
+    result: dict[str, str] = {
+        "net": _quantize_money(net_dec) or "",
+        "vat": _quantize_money(vat_dec) or "",
+        "gross": _quantize_money(gross_dec) or "",
+    }
+    vat_percent = german_footer.get("vat_percent") or summary.get("vat_percent")
+    if vat_percent is not None:
+        result["vat_percent"] = _quantize_money(vat_percent) or ""
+    return result
+
+
 def reconcile_invoice_amount_fields(
     fields: dict[str, Any] | None,
     *,
@@ -437,7 +465,26 @@ def reconcile_invoice_amount_fields(
     out = dict(fields or {})
     cur = str(currency or out.get("currency") or "EUR").strip().upper() or "EUR"
     blob = str(text or "").strip()
-    reverse_charge = bool(out.get("tax_exchange")) or detect_reverse_charge(blob) or detect_zero_vat_net_invoice(blob)
+    flags = list(out.get("validation_flags") or [])
+
+    labeled_summary = detect_labeled_vat_summary(blob) if blob else None
+    if labeled_summary:
+        out["value_net_euro"] = labeled_summary["net"]
+        out["value_vat_euro"] = labeled_summary["vat"]
+        out["value_gross_euro"] = labeled_summary["gross"]
+        if labeled_summary.get("vat_percent"):
+            out["value_vat_percent"] = labeled_summary["vat_percent"]
+        out["tax_exchange"] = False
+        flags.append("amounts_from_labeled_summary")
+        out["validation_flags"] = sorted(set(flags))
+        out["currency"] = cur
+        return out
+
+    reverse_charge = (
+        bool(out.get("tax_exchange"))
+        or detect_reverse_charge(blob)
+        or detect_zero_vat_net_invoice(blob)
+    )
 
     if reverse_charge:
         out = _apply_reverse_charge_amounts(out)
@@ -531,6 +578,20 @@ def reconcile_invoice_amount_fields(
     vat = parse_money_decimal(out.get("value_vat_euro"))
     vat_pct = parse_money_decimal(out.get("value_vat_percent"))
     if gross is not None and net is not None and vat is not None and not amounts_vat_consistent(gross, net, vat, vat_percent=vat_pct):
+        if (
+            vat > Decimal("0")
+            and gross is not None
+            and net is not None
+            and abs(net - gross) <= Decimal("0.03")
+        ):
+            fixed_net = (gross - vat).quantize(Decimal("0.01"))
+            if fixed_net > Decimal("0") and amounts_vat_consistent(gross, fixed_net, vat, vat_percent=vat_pct):
+                out["value_net_euro"] = _quantize_money(fixed_net)
+                out["tax_exchange"] = False
+                flags.append("amounts_reconciled_net_from_gross_minus_vat")
+                out["validation_flags"] = sorted(set(flags))
+                out["currency"] = cur
+                return out
         if vat == Decimal("0") or (vat_pct is not None and vat_pct == Decimal("0")):
             out = _apply_reverse_charge_amounts(out)
             flags.append("amounts_reconciled_reverse_charge_zero_vat")
@@ -539,6 +600,13 @@ def reconcile_invoice_amount_fields(
 
     if flags:
         out["validation_flags"] = sorted(set(flags))
+    gross = parse_money_decimal(out.get("value_gross_euro"))
+    net = parse_money_decimal(out.get("value_net_euro"))
+    vat = parse_money_decimal(out.get("value_vat_euro"))
+    if vat is not None and vat > Decimal("0"):
+        out["tax_exchange"] = False
+    elif gross is not None and net is not None and vat is not None and vat == Decimal("0"):
+        out["tax_exchange"] = bool(out.get("tax_exchange"))
     out["currency"] = cur
     return out
 

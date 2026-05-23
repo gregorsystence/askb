@@ -9,17 +9,25 @@ from app.services.matchers.types import Decision
 from app.tools.reclassify.targets import ReclassifyTarget
 
 DOC_TYPE_CODES = {
+    "a1",
     "a1_certificate",
     "stapler_certificate",
+    "forklift_license",
     "lift_certificate",
+    "lift_platform_license",
     "welder_certificate",
+    "welder_pass",
+    "insurance",
     "insurance_certificate",
     "tax_certificate",
     "subschein",
+    "su_scheine",
     "certificate",
     "pass",
     "nachweis",
     "first_aid_certificate",
+    "trade_registration",
+    "other_proof",
 }
 
 FIELD_SCHEMA: list[dict[str, Any]] = [
@@ -52,23 +60,38 @@ def persist_stage(
     prematch_entity_id: str | None,
     prematch_label: str | None,
 ) -> dict[str, Any]:
-    from app.services.email_stage import apply_stage_item_action, update_stage_item
+    from app.services.email_stage import apply_stage_item_action, update_stage_attachment, update_stage_item
 
     item = target.stage_item
     att = target.stage_attachment
     if item is None:
         raise ValueError("stage_target_required")
 
-    update_stage_item(
-        db,
-        item_id=item.id,
-        patch={
-            "classification_type": document_type_code,
-            "entity_kind": entity_kind or item.entity_kind,
-            "prematch_entity_id": prematch_entity_id,
-            "prematch_label": prematch_label,
-        },
-    )
+    entity_patch: dict[str, Any] = {}
+    if entity_kind:
+        entity_patch["entity_kind"] = entity_kind
+    if prematch_entity_id is not None:
+        entity_patch["prematch_entity_id"] = prematch_entity_id
+    if prematch_label is not None:
+        entity_patch["prematch_label"] = prematch_label
+    if entity_patch:
+        update_stage_item(db, item_id=item.id, patch=entity_patch)
+
+    if att is not None:
+        update_stage_attachment(
+            db,
+            attachment_id=att.id,
+            patch={"extracted_classification": document_type_code},
+        )
+    else:
+        update_stage_item(
+            db,
+            item_id=item.id,
+            patch={
+                "classification_type": document_type_code,
+                **entity_patch,
+            },
+        )
     fields = {**dict(decision.accepted_fields or {}), **dict(user_fields or {})}
     if att is not None:
         apply_stage_item_action(

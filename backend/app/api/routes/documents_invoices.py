@@ -17,9 +17,12 @@ from app.core.config import get_settings
 from app.core.db import get_db
 from app.models.document import Document
 from app.models.document_invoice import DocumentInvoice
+from app.models.document_invoice_wrong import DocumentInvoiceWrong
 from app.models.mandant import Mandant
 from app.models.user import User
 from app.services import document_invoices
+from app.services import document_invoices_wrong
+from app.services import invoice_commit_resolution
 from app.services import document_file_resolver as file_resolver
 from app.services.buchhaltungsbutler import BuchhaltungsButlerError
 from app.services.invoice_file_storage import apply_path_fields_from_file
@@ -142,6 +145,10 @@ def _serialize_document_invoice(
         "mailbox": row.mailbox,
         "message_id_o365": row.message_id_o365,
         "notes": row.notes,
+        "invoice_correct": bool(row.invoice_correct),
+        "invoice_correct_reason": row.invoice_correct_reason,
+        "invoice_correct_source": row.invoice_correct_source,
+        "invoice_correct_updated_at": row.invoice_correct_updated_at.isoformat() if row.invoice_correct_updated_at else None,
     }
 
 
@@ -187,6 +194,7 @@ def list_invoice_rows_route(
     classification_status: str | None = None,
     bb_sync_status: str | None = None,
     is_booked: bool | None = None,
+    invoice_correct: bool | None = None,
     limit: int = Query(default=200, ge=1, le=1000),
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
@@ -210,10 +218,98 @@ def list_invoice_rows_route(
         classification_status=classification_status,
         bb_sync_status=bb_sync_status,
         is_booked=is_booked,
+        invoice_correct=invoice_correct,
         limit=limit,
     )
     docs_by_id = _docs_by_id(db, rows)
     return [_serialize_document_invoice(db, row, document_row=docs_by_id.get(row.document_id)) for row in rows]
+
+
+def _serialize_wrong_invoice(db: Session, row: DocumentInvoiceWrong) -> dict[str, Any]:
+    payload = _serialize_document_invoice(db, row)  # type: ignore[arg-type]
+    payload["storage_data_table"] = "documents_invoices_wrong"
+    return payload
+
+
+@router.get("/wrong", summary="List wrong/superseded invoice rows")
+def list_wrong_invoice_rows_route(
+    sender_type: str | None = None,
+    sender_reference_id: str | None = None,
+    invoice_correct: bool | None = None,
+    limit: int = Query(default=200, ge=1, le=1000),
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict[str, Any]]:
+    rows = document_invoices_wrong.list_wrong_invoice_rows(
+        db,
+        sender_type=sender_type,
+        sender_reference_id=sender_reference_id,
+        invoice_correct=invoice_correct,
+        limit=limit,
+    )
+    return [_serialize_wrong_invoice(db, row) for row in rows]
+
+
+@router.patch("/{invoice_id}/invoice-correct", summary="Set invoice_correct flag")
+def patch_invoice_correct_route(
+    invoice_id: UUID,
+    payload: dict[str, Any],
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    row = document_invoices.get_invoice_by_id(db, invoice_id=invoice_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Invoice metadata not found")
+    invoice_correct = bool(payload.get("invoice_correct", False))
+    reason = str(payload.get("invoice_correct_reason") or ("manual" if not invoice_correct else "")).strip() or None
+    source = str(payload.get("invoice_correct_source") or "manual").strip() or "manual"
+    document_invoices_wrong.set_invoice_correctness(
+        db,
+        row=row,
+        invoice_correct=invoice_correct,
+        reason=reason,
+        source=source,
+    )
+    db.commit()
+    db.refresh(row)
+    doc = db.get(Document, row.document_id) if row.document_id else None
+    return _serialize_document_invoice(db, row, document_row=doc)
+
+
+@router.post("/{invoice_id}/recompute-correctness", summary="Re-run invoice_correct checks")
+def recompute_invoice_correctness_route(
+    invoice_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    row = invoice_commit_resolution.recompute_invoice_correctness(db, invoice_id=invoice_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Invoice metadata not found")
+    db.commit()
+    db.refresh(row)
+    doc = db.get(Document, row.document_id) if row.document_id else None
+    return _serialize_document_invoice(db, row, document_row=doc)
+
+
+@router.post("/{invoice_id}/move-to-wrong", summary="Move invoice row to wrong archive")
+def move_invoice_to_wrong_route(
+    invoice_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict[str, Any]:
+    row = document_invoices.get_invoice_by_id(db, invoice_id=invoice_id)
+    if row is None:
+        raise HTTPException(status_code=404, detail="Invoice metadata not found")
+    wrong = document_invoices_wrong.move_invoice_to_wrong(
+        db,
+        invoice_row=row,
+        reason="manual",
+        source="manual",
+    )
+    if wrong is None:
+        raise HTTPException(status_code=409, detail="move_to_wrong_blocked_booked_or_bb")
+    db.commit()
+    return _serialize_wrong_invoice(db, wrong)
 
 
 @router.get("/consistency", summary="Diagnose invoice DB/file consistency")

@@ -128,9 +128,9 @@ def build_document_dto(att: MailStageAttachment, *, item: MailStageItem) -> Docu
         accepted_fields=dict(features.get("accepted_fields") or {}),
         rejected_fields=dict(features.get("rejected_fields") or {}),
         rejection_reasons={k: list(v) for k, v in (features.get("rejection_reasons") or {}).items()},
-        blocking_reasons=list(features.get("blocking_reasons") or []),
+        blocking_reasons=[],
         validation_flags=list(features.get("validation_flags") or features.get("analysis_flags") or []),
-        required_missing=list(features.get("required_missing") or []),
+        required_missing=[],
         nodes=_node_list(features),
         llm_used=bool(features.get("llm_used") or features.get("classification_source") == "llm_proposal_fallback"),
         llm_revalidated=bool(features.get("llm_revalidated")),
@@ -147,6 +147,7 @@ def build_invoice_dto(att: MailStageAttachment, *, item: MailStageItem) -> Invoi
     if classification not in _INVOICE_DOC_TYPES:
         return None
     invoice_preview = dict(features.get("invoice_preview_cached") or {})
+    dup_preview = dict(invoice_preview.get("invoice_duplicate_preview") or features.get("invoice_duplicate_preview") or {})
     finalize_contract = dict(invoice_preview.get("finalize_contract") or {})
     accepted = dict(finalize_contract.get("accepted_fields") or {})
     prefill = dict(invoice_preview.get("prefill") or {})
@@ -177,6 +178,13 @@ def build_invoice_dto(att: MailStageAttachment, *, item: MailStageItem) -> Invoi
         recipient_country=_safe_str(accepted.get("recipient_country")),
         storage_data_table="documents_invoices",
         finalize_contract_complete=bool(finalize_contract.get("finalize_contract_complete")),
+        is_correction=dup_preview.get("is_correction") if dup_preview.get("is_correction") is not None else None,
+        duplicate_group_id=_safe_str(dup_preview.get("duplicate_group_id")),
+        resolution_role=_safe_str(dup_preview.get("resolution_role")),
+        resolution_score=_safe_float(dup_preview.get("resolution_score")),
+        resolution_reasons=list(dup_preview.get("resolution_reasons") or []),
+        invoice_correct=dup_preview.get("invoice_correct") if "invoice_correct" in dup_preview else None,
+        invoice_correct_reasons=list(dup_preview.get("invoice_correct_reasons") or []),
     )
 
 

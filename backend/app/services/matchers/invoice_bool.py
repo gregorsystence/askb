@@ -101,7 +101,9 @@ _DEFAULT_INVOICE_NR_PATTERNS = [
     r"\brechnung(?:\s+(?:nr\.?|nummer))?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     r"\brechnungsnummer\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     r"\binvoice(?:\s*(?:no\.?|number|nr\.?))?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
-    r"\bfaktura(?:\s+(?:nr\.?|numer))?\s*[:#\-/]?\s*(?:/\s*)?\n?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
+    r"\bfaktura(?:\s+(?:nr\.?|numer))?\s*[:#\-/]?\s*((?:FV\s*)?[0-9]{1,4}[./-][0-9]{1,2}(?:[./-][0-9]{1,4})?)",
+    r"\brechnung(?:\s+(?:nummer|nr\.?))?\s*[:#\-/]?\s*((?:FV\s*)?[0-9]{1,4}[./-][0-9]{1,2}(?:[./-][0-9]{1,4})?)",
+    r"\bfv\s*([0-9]{1,4}[./-][0-9]{1,2}(?:[./-][0-9]{1,4})?)",
     r"\b(?:numer\s+faktury|nr\s+faktury)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
 ]
 
@@ -1093,6 +1095,517 @@ def resolve_validated_mandant_recipient(
     return mandant, mandant_recipient_db_fields(mandant), meta
 
 
+def contractor_sender_db_fields(contractor: Any) -> dict[str, Any]:
+    return {
+        "sender_name": contractor.contractor_name,
+        "sender_firstname": contractor.contractor_first_name,
+        "sender_company": contractor.contractor_company or contractor.contractor_name,
+        "sender_street": contractor.contractor_street,
+        "sender_hausnr": contractor.contractor_house_number,
+        "sender_plz": contractor.contractor_postal_code,
+        "sender_city": contractor.contractor_city,
+        "sender_country": contractor.contractor_country or "Polen",
+        "sender_email": contractor.contractor_email,
+    }
+
+
+def _contractor_name_tokens_from_filename(filename_hint: str | None) -> tuple[str | None, str | None]:
+    stem = str(filename_hint or "").rsplit(".", 1)[0]
+    parts = [p for p in stem.replace("-", "_").split("_") if p]
+    if len(parts) < 2:
+        return None, None
+    first = parts[0].strip()
+    last = parts[1].strip()
+    if first.upper() in {"RG", "NR", "FV", "FS", "FR"}:
+        return None, None
+    return last, first
+
+
+def find_best_contractor_by_invoice_text(
+    db: Session,
+    *,
+    invoice_text: str,
+    ocr_party: dict[str, Any] | None = None,
+    filename_hint: str | None = None,
+) -> tuple[Any | None, dict[str, Any]]:
+    from app.models.contractor import Contractor
+
+    ocr_party = dict(ocr_party or {})
+    seller_blob = " ".join(
+        filter(
+            None,
+            [
+                str(ocr_party.get("sender_company") or ""),
+                str(ocr_party.get("sender_name") or ""),
+                str(ocr_party.get("sender_firstname") or ""),
+            ],
+        )
+    ).lower()
+    if not seller_blob.strip() and filename_hint:
+        last, first = _contractor_name_tokens_from_filename(filename_hint)
+        if last and first:
+            seller_blob = f"{first} {last}".lower()
+    blob_norm = _normalize_name_token(invoice_text)
+    if not seller_blob.strip() and not blob_norm:
+        return None, {"score": 0, "reasons": [], "validated": False}
+
+    contractors = db.execute(select(Contractor).where(Contractor.deleted_at.is_(None))).scalars().all()
+    best: Any | None = None
+    best_score = 0
+    best_reasons: list[str] = []
+    file_last, file_first = _contractor_name_tokens_from_filename(filename_hint)
+
+    for contractor in contractors:
+        score = 0
+        reasons: list[str] = []
+        name = str(contractor.contractor_name or "").strip()
+        first = str(contractor.contractor_first_name or "").strip()
+        name_norm = _normalize_name_token(name)
+        first_norm = _normalize_name_token(first)
+        if name_norm and name_norm in _normalize_name_token(seller_blob):
+            score += 5
+            reasons.append("sender_company_in_party")
+        if name.lower() in seller_blob:
+            score += 4
+            reasons.append("sender_name_in_party")
+        if name_norm and blob_norm and name_norm in blob_norm:
+            score += 4
+            reasons.append("contractor_name_in_invoice_text")
+        if first_norm and first_norm in blob_norm:
+            score += 2
+            reasons.append("contractor_first_name_in_text")
+        if file_last and file_first and name.lower() == file_last.lower() and first.lower() == file_first.lower():
+            score += 8
+            reasons.append("filename_exact_match")
+        nip = str(contractor.contractor_tax_id_pl_nip or "").strip()
+        if nip and nip.replace("-", "") in invoice_text.replace("-", ""):
+            score += 10
+            reasons.append("nip_in_invoice_text")
+        if score > best_score:
+            best_score = score
+            best = contractor
+            best_reasons = reasons
+
+    if not best or best_score < 4:
+        return None, {"score": best_score, "reasons": best_reasons, "validated": False}
+    return best, {"score": best_score, "reasons": best_reasons, "validated": True}
+
+
+def resolve_validated_contractor_sender(
+    db: Session,
+    *,
+    invoice_text: str,
+    ocr_party: dict[str, Any] | None = None,
+    filename_hint: str | None = None,
+) -> tuple[Any | None, dict[str, Any], dict[str, Any]]:
+    contractor, meta = find_best_contractor_by_invoice_text(
+        db,
+        invoice_text=invoice_text,
+        ocr_party=ocr_party,
+        filename_hint=filename_hint,
+    )
+    if contractor is None:
+        return None, {}, meta
+    sender_db = contractor_sender_db_fields(contractor)
+    sender_db, flags = validate_party_fields_against_text(sender_db, invoice_text, role="sender")
+    meta = dict(meta)
+    meta["validation_flags"] = flags
+    return contractor, sender_db, meta
+
+
+def mandant_sender_db_fields(mandant: Any) -> dict[str, Any]:
+    return {
+        "sender_company": mandant.company_name,
+        "sender_street": mandant.street,
+        "sender_hausnr": mandant.house_number,
+        "sender_plz": mandant.postal_code,
+        "sender_city": mandant.city,
+        "sender_country": mandant.country or "Deutschland",
+    }
+
+
+def customer_recipient_db_fields(customer: Any) -> dict[str, Any]:
+    return {
+        "recipient_company": customer.company_name,
+        "recipient_street": customer.street,
+        "recipient_hausnr": customer.house_number,
+        "recipient_plz": customer.postal_code,
+        "recipient_city": customer.city,
+        "recipient_country": customer.country or "Deutschland",
+    }
+
+
+def _field_token_in_invoice_text(invoice_text: str, value: str | None) -> bool:
+    token = _normalize_name_token(value)
+    blob = _normalize_name_token(invoice_text)
+    if not token or not blob:
+        return False
+    if token in blob:
+        return True
+    if len(token) >= 4:
+        overlap = _company_match_tokens(value) & set(re.findall(r"[a-z0-9]{3,}", blob))
+        return bool(overlap)
+    return False
+
+
+def validate_party_fields_against_text(
+    party_fields: dict[str, Any],
+    invoice_text: str,
+    *,
+    role: str,
+) -> tuple[dict[str, Any], list[str]]:
+    """Flag DB party fields missing from invoice text; DB master values stay authoritative."""
+    prefix = "sender_" if str(role or "").strip().lower() == "sender" else "recipient_"
+    out = dict(party_fields or {})
+    flags: list[str] = []
+    checks = ("company", "street", "hausnr", "plz", "city")
+    for label in checks:
+        key = f"{prefix}{label}"
+        val = str(out.get(key) or "").strip()
+        if not val:
+            continue
+        if _field_token_in_invoice_text(invoice_text, val):
+            continue
+        flags.append(f"{key}_not_in_text")
+    for person_key in (f"{prefix}name", f"{prefix}firstname"):
+        val = str(out.get(person_key) or "").strip()
+        if not val:
+            continue
+        if not _field_token_in_invoice_text(invoice_text, val):
+            flags.append(f"{person_key}_not_in_text")
+    return out, flags
+
+
+def find_best_customer_by_invoice_text(
+    db: Session,
+    *,
+    invoice_text: str,
+    ocr_party: dict[str, Any] | None = None,
+) -> tuple[Any | None, dict[str, Any]]:
+    """Score customers against invoice document text (mirror of mandant recipient match)."""
+    from app.models.customer import Customer
+    from app.models.customer_contact import CustomerContact
+
+    ocr_party = dict(ocr_party or {})
+    ocr_company_raw = str(ocr_party.get("recipient_company") or "").strip()
+    if looks_like_recipient_label_garbage(ocr_company_raw):
+        ocr_party["recipient_company"] = None
+    customers = db.execute(select(Customer).where(Customer.deleted_at.is_(None))).scalars().all()
+    if not customers:
+        return None, {"score": 0, "reasons": [], "validated": False}
+    contacts = db.execute(select(CustomerContact).where(CustomerContact.deleted_at.is_(None))).scalars().all()
+    contacts_by_customer: dict[str, list[CustomerContact]] = {}
+    for contact in contacts:
+        cid = str(contact.customer_id or "").strip()
+        if cid:
+            contacts_by_customer.setdefault(cid, []).append(contact)
+
+    text_blob = str(invoice_text or "").strip()
+    blob_norm = _normalize_name_token(text_blob)
+    if not blob_norm:
+        return None, {"score": 0, "reasons": [], "validated": False}
+
+    ocr_company = str(ocr_party.get("recipient_company") or "").strip()
+    recipient_company_norm = _normalize_name_token(ocr_company)
+
+    candidates: list[tuple[Any, int, bool, list[str]]] = []
+    for customer in customers:
+        score = 0
+        anchor = False
+        reasons: list[str] = []
+        company_norm = _normalize_name_token(customer.company_name)
+        if company_norm and company_norm in blob_norm:
+            score += 5
+            anchor = True
+            reasons.append("company_in_invoice_text")
+        if company_norm and recipient_company_norm and company_norm == recipient_company_norm:
+            score += 4
+            anchor = True
+            reasons.append("ocr_recipient_company_exact")
+        street_norm = _normalize_name_token(customer.street)
+        if street_norm and street_norm in blob_norm:
+            score += 2
+            anchor = True
+            reasons.append("street_in_invoice_text")
+        plz = str(customer.postal_code or "").strip()
+        if plz and _normalize_name_token(plz) in blob_norm:
+            score += 2
+            anchor = True
+            reasons.append("postal_code_in_invoice_text")
+        city_norm = _normalize_name_token(customer.city)
+        if city_norm and city_norm in blob_norm:
+            score += 1
+            reasons.append("city_in_invoice_text")
+
+        for contact in contacts_by_customer.get(str(customer.id), []):
+            last_norm = _normalize_name_token(contact.last_name)
+            first_norm = _normalize_name_token(contact.first_name)
+            full_norm = f"{first_norm}{last_norm}" if first_norm and last_norm else last_norm
+            if full_norm and full_norm in blob_norm:
+                score += 2
+                anchor = True
+                reasons.append("contact_name_in_invoice_text")
+                break
+
+        if not anchor or score < 4:
+            continue
+        candidates.append((customer, score, anchor, reasons))
+
+    if not candidates:
+        return None, {"score": 0, "reasons": ["no_customer_text_match"], "validated": False}
+
+    candidates.sort(key=lambda row: (-row[1], -len(row[3]), str(row[0].company_name or "")))
+    best_customer, best_score, _, best_reasons = candidates[0]
+    meta: dict[str, Any] = {
+        "score": best_score,
+        "reasons": best_reasons,
+        "validated": True,
+        "source": "invoice_text_db_match",
+    }
+    if len(candidates) > 1 and candidates[1][1] == best_score:
+        meta["ambiguous"] = True
+        meta["runner_up"] = str(candidates[1][0].company_name or "")
+    return best_customer, meta
+
+
+def _load_customer_from_identity_candidate(db: Session, candidate: dict[str, Any]) -> Any | None:
+    from uuid import UUID
+
+    from app.models.customer import Customer
+    from app.models.customer_contact import CustomerContact
+
+    kind = str(candidate.get("kind") or "").strip()
+    entity_id = str(candidate.get("entity_id") or "").strip()
+    if not entity_id:
+        return None
+    try:
+        entity_uuid = UUID(entity_id)
+    except (ValueError, TypeError):
+        return None
+    if kind == "kunde":
+        customer = db.get(Customer, entity_uuid)
+        if customer is not None and customer.deleted_at is None:
+            return customer
+        return None
+    if kind == "kundenkontakt":
+        contact = db.get(CustomerContact, entity_uuid)
+        if contact is None or contact.deleted_at is None or not contact.customer_id:
+            return None
+        customer = db.get(Customer, contact.customer_id)
+        if customer is not None and customer.deleted_at is None:
+            return customer
+    return None
+
+
+def resolve_mandant_sender_by_email(
+    db: Session,
+    *,
+    mailbox: str | None,
+    sender_email: str | None,
+    invoice_text: str | None = None,
+) -> tuple[Any | None, dict[str, Any], dict[str, Any]]:
+    """Resolve mandant as invoice sender for outgoing invoices (email-first, text fallback)."""
+    from uuid import UUID
+
+    from app.models.mandant import Mandant
+    from app.models.mandant_contact import MandantContact
+    from app.services.matchers.email_bool import extract_email_domain, is_internal_mailbox_email, resolve_identity_candidates
+
+    emails: list[str] = []
+    for raw in (sender_email, mailbox):
+        low = str(raw or "").strip().lower()
+        if low and low not in emails:
+            emails.append(low)
+
+    for email in emails:
+        if not is_internal_mailbox_email(email, mailbox):
+            continue
+        contact = db.execute(
+            select(MandantContact).where(
+                MandantContact.deleted_at.is_(None),
+                MandantContact.active.is_(True),
+                MandantContact.email.is_not(None),
+                MandantContact.email.ilike(email),
+            )
+        ).scalar_one_or_none()
+        if contact is not None and contact.mandant_id:
+            mandant = db.get(Mandant, contact.mandant_id)
+            if mandant is not None and mandant.deleted_at is None:
+                return mandant, mandant_sender_db_fields(mandant), {
+                    "source": "mandant_contact_email",
+                    "email": email,
+                    "validated": True,
+                }
+
+    for email in emails:
+        domain = extract_email_domain(email)
+        if not domain:
+            continue
+        mandants = db.execute(
+            select(Mandant).where(
+                Mandant.deleted_at.is_(None),
+                Mandant.email_domain.is_not(None),
+                Mandant.email_domain.ilike(domain),
+            )
+        ).scalars().all()
+        if len(mandants) == 1:
+            mandant = mandants[0]
+            return mandant, mandant_sender_db_fields(mandant), {
+                "source": "mandant_email_domain",
+                "domain": domain,
+                "validated": True,
+            }
+
+    lookup_email = next((e for e in emails if is_internal_mailbox_email(e, mailbox)), None)
+    if lookup_email:
+        candidates = resolve_identity_candidates(
+            db,
+            sender_email=lookup_email,
+            sender_name=None,
+            subject=None,
+            body_preview=None,
+            signature_text=None,
+            attachment_names=[],
+            mailbox=mailbox,
+            direction="sent",
+        )
+        mandant_candidates = [c for c in candidates if str(c.get("kind") or "") in {"mandant", "mandantkontakt"}]
+        if mandant_candidates:
+            best = mandant_candidates[0]
+            mandant = None
+            if str(best.get("kind") or "") == "mandant":
+                try:
+                    mandant = db.get(Mandant, UUID(str(best.get("entity_id"))))
+                except (ValueError, TypeError):
+                    mandant = None
+            elif str(best.get("kind") or "") == "mandantkontakt":
+                contact = db.get(MandantContact, UUID(str(best.get("entity_id"))))
+                if contact is not None and contact.mandant_id:
+                    mandant = db.get(Mandant, contact.mandant_id)
+            if mandant is not None and mandant.deleted_at is None:
+                return mandant, mandant_sender_db_fields(mandant), {
+                    "source": str(best.get("source") or "identity_mandant"),
+                    "reason": str(best.get("reason") or ""),
+                    "validated": True,
+                }
+
+    if invoice_text:
+        mandant, meta = find_best_mandant_by_invoice_text(db, invoice_text=invoice_text)
+        if mandant is not None:
+            return mandant, mandant_sender_db_fields(mandant), meta
+    return None, {}, {"source": "none", "validated": False}
+
+
+def resolve_validated_customer_recipient(
+    db: Session,
+    *,
+    invoice_text: str,
+    counterparty_emails: list[str] | None = None,
+    mailbox: str | None = None,
+    ocr_party: dict[str, Any] | None = None,
+) -> tuple[Any | None, dict[str, Any], dict[str, Any]]:
+    """Resolve customer as invoice recipient for outgoing invoices (email-first, text fallback)."""
+    from app.services.matchers.email_bool import resolve_identity_candidates
+
+    counterparty = [str(e or "").strip().lower() for e in (counterparty_emails or []) if str(e or "").strip()]
+    lookup_email = counterparty[0] if counterparty else None
+    if lookup_email:
+        candidates = resolve_identity_candidates(
+            db,
+            sender_email=lookup_email,
+            sender_name=None,
+            subject=None,
+            body_preview=None,
+            signature_text=None,
+            attachment_names=[],
+            recipient_hints=counterparty,
+            mailbox=mailbox,
+            direction="sent",
+        )
+        customer_candidates = [c for c in candidates if str(c.get("kind") or "") in {"kunde", "kundenkontakt"}]
+        exact = [c for c in customer_candidates if str(c.get("source") or "") == "exact_email"]
+        pick_pool = exact or customer_candidates
+        if pick_pool:
+            best = pick_pool[0]
+            customer = _load_customer_from_identity_candidate(db, best)
+            if customer is not None:
+                return customer, customer_recipient_db_fields(customer), {
+                    "source": str(best.get("source") or "identity_customer"),
+                    "reason": str(best.get("reason") or ""),
+                    "validated": True,
+                    "score": float(best.get("score") or 0.0),
+                }
+
+    customer, meta = find_best_customer_by_invoice_text(db, invoice_text=invoice_text, ocr_party=ocr_party)
+    if customer is None:
+        return None, {}, meta
+    return customer, customer_recipient_db_fields(customer), meta
+
+
+def resolve_invoice_parties(
+    db: Session,
+    *,
+    item: Any,
+    invoice_text: str,
+    invoice_type: str,
+    ocr_party: dict[str, Any] | None = None,
+    matching_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Orchestrate party resolution for incoming vs outgoing invoice preview/commit."""
+    ctx = dict(matching_context or {})
+    direction = str(ctx.get("direction") or "").strip().lower()
+    resolved_type = str(invoice_type or "").strip().lower()
+    if resolved_type != "outgoing" and direction == "sent":
+        resolved_type = "outgoing"
+
+    if resolved_type == "outgoing":
+        mandant, sender_db, mandant_meta = resolve_mandant_sender_by_email(
+            db,
+            mailbox=getattr(item, "mailbox", None),
+            sender_email=getattr(item, "sender_email", None),
+            invoice_text=invoice_text,
+        )
+        sender_db, sender_flags = validate_party_fields_against_text(sender_db, invoice_text, role="sender")
+        customer, recipient_db, customer_meta = resolve_validated_customer_recipient(
+            db,
+            invoice_text=invoice_text,
+            counterparty_emails=list(ctx.get("counterparty_emails") or []),
+            mailbox=getattr(item, "mailbox", None),
+            ocr_party=ocr_party,
+        )
+        recipient_db, recipient_flags = validate_party_fields_against_text(recipient_db, invoice_text, role="recipient")
+        return {
+            "invoice_type": "outgoing",
+            "mandant": mandant,
+            "customer": customer,
+            "matched_mandant": mandant,
+            "sender_fields": sender_db,
+            "recipient_fields": recipient_db,
+            "mandant_id": str(mandant.id) if mandant is not None else None,
+            "customer_id": str(customer.id) if customer is not None else None,
+            "mandant_match_meta": mandant_meta,
+            "customer_match_meta": customer_meta,
+            "validation_flags": sender_flags + recipient_flags,
+        }
+
+    mandant, recipient_db, meta = resolve_validated_mandant_recipient(
+        db,
+        invoice_text=invoice_text,
+        ocr_party=ocr_party,
+    )
+    recipient_db, recipient_flags = validate_party_fields_against_text(recipient_db, invoice_text, role="recipient")
+    return {
+        "invoice_type": "incoming",
+        "mandant": mandant,
+        "matched_mandant": mandant,
+        "sender_fields": {},
+        "recipient_fields": recipient_db,
+        "mandant_id": str(mandant.id) if mandant is not None else None,
+        "mandant_match_meta": meta,
+        "validation_flags": recipient_flags,
+    }
+
+
 def resolve_subcontractor_contractor_id(
     db: Session,
     *,
@@ -1386,8 +1899,15 @@ def load_entity_master_prefill(
     return {}
 
 
+def validate_decision(decision: Decision, *, doc_type_code: str | None = None) -> tuple[Decision, list[str]]:
+    from app.services.matchers.heuristic_engine import FieldEngine
+
+    return FieldEngine.validate_decision(decision, doc_type_code=str(doc_type_code or decision.doc_type_code or ""))
+
+
 __all__ = [
     "evaluate",
+    "validate_decision",
     "extract_best_invoice_amount",
     "extract_invoice_amount_breakdown",
     "extract_invoice_date_with_evidence",
@@ -1402,5 +1922,12 @@ __all__ = [
     "resolve_subcontractor_contractor_id",
     "resolve_validated_mandant_recipient",
     "mandant_recipient_db_fields",
+    "mandant_sender_db_fields",
+    "customer_recipient_db_fields",
     "find_best_mandant_by_invoice_text",
+    "find_best_customer_by_invoice_text",
+    "validate_party_fields_against_text",
+    "resolve_mandant_sender_by_email",
+    "resolve_validated_customer_recipient",
+    "resolve_invoice_parties",
 ]

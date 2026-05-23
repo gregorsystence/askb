@@ -4,7 +4,7 @@ from __future__ import annotations
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class ReclassificationRequest(BaseModel):
@@ -15,6 +15,25 @@ class ReclassificationRequest(BaseModel):
     prematch_entity_id: UUID | None = None
     prematch_label: str | None = None
     fields: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("prematch_entity_id", mode="before")
+    @classmethod
+    def _empty_prematch_entity_id_to_none(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("prematch_label", mode="before")
+    @classmethod
+    def _empty_prematch_label_to_none(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return value
 
 
 class ReclassificationBatchRequest(BaseModel):

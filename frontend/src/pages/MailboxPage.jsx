@@ -7,6 +7,7 @@ import {
   buildMailboxBodyHtml,
   resolveSignatureContact,
 } from '../lib/emailSignature'
+import { MailBodyView } from '../tools/email/MailBodyView'
 import {
   filterAttachmentClassificationDocumentTypes,
   filterMailTypeDocumentTypes,
@@ -505,7 +506,14 @@ export function MailboxPage() {
 
               <div className="rounded border border-border-glow/40 bg-bg-base/20 p-3">
                 <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Nachrichtentext</p>
-                <pre className="mt-2 whitespace-pre-wrap font-sans text-sm text-text-primary">{detail.body_text || 'Kein Text vorhanden.'}</pre>
+                <MailBodyView
+                  body_html={detail.body_html}
+                  body_text={detail.body_text}
+                  plainClassName="mt-2 text-sm"
+                  className="mt-2"
+                  iframeMinHeight={200}
+                  iframeMaxHeight={480}
+                />
               </div>
 
               {!!detail.attachments?.length && (

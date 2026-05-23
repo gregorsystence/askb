@@ -186,6 +186,13 @@ export const invoicesApi = {
     api.put(`/documents-invoices/by-document/${documentId}`, payload).then((r) => r.data),
   pushByDocumentId: (documentId, payload = {}) =>
     api.post(`/documents-invoices/by-document/${documentId}/push`, payload).then((r) => r.data),
+  patchInvoiceCorrect: (invoiceId, payload) =>
+    api.patch(`/documents-invoices/${invoiceId}/invoice-correct`, payload).then((r) => r.data),
+  recomputeCorrectness: (invoiceId) =>
+    api.post(`/documents-invoices/${invoiceId}/recompute-correctness`).then((r) => r.data),
+  moveToWrong: (invoiceId) =>
+    api.post(`/documents-invoices/${invoiceId}/move-to-wrong`).then((r) => r.data),
+  listWrong: (params = {}) => api.get('/documents-invoices/wrong', { params }).then((r) => r.data),
 }
 
 export const importApi = {
@@ -342,7 +349,8 @@ export const emailStageApi = {
   patchItem: (id, payload) => api.patch(`/mail-stage/items/${id}`, payload).then((r) => r.data),
   patchAttachment: (attachmentId, payload) =>
     api.patch(`/mail-stage/attachments/${attachmentId}`, payload).then((r) => r.data),
-  listAttachments: (id) => api.get(`/mail-stage/items/${id}/attachments`, { timeout: 60000 }).then((r) => r.data),
+  listAttachments: (id, params = {}) =>
+    api.get(`/mail-stage/items/${id}/attachments`, { params: { lite: true, ...params }, timeout: 60000 }).then((r) => r.data),
   getClassificationBundle: (id) =>
     api.get(`/mail-stage/items/${id}/classification-bundle`, { timeout: 60000 }).then((r) => r.data),
   crossResearch: (id) => api.get(`/mail-stage/items/${id}/research`).then((r) => r.data),
@@ -394,6 +402,8 @@ export const emailStageApi = {
   },
   upsertAttachmentInvoice: (attachmentId, payload) =>
     api.put(`/mail-stage/attachments/${attachmentId}/invoice`, payload).then((r) => r.data),
+  upsertAttachmentInvoiceAttachment: (attachmentId, payload) =>
+    api.put(`/mail-stage/attachments/${attachmentId}/invoice-attachment`, payload).then((r) => r.data),
   spreadsheetPreview: (attachmentId) =>
     api.get(`/mail-stage/attachments/${attachmentId}/spreadsheet-preview`).then((r) => r.data),
   timesheetDomainConcept: () => api.get('/mail-stage/timesheet-domain-concept').then((r) => r.data),

@@ -247,6 +247,7 @@ def list_invoice_rows(
     is_booked: bool | None = None,
     classification_status: str | None = None,
     sender_reference_id: str | None = None,
+    invoice_correct: bool | None = None,
     limit: int = 200,
 ) -> list[DocumentInvoice]:
     stmt = select(DocumentInvoice).where(DocumentInvoice.deleted_at.is_(None)).order_by(DocumentInvoice.created_at.desc())
@@ -278,6 +279,8 @@ def list_invoice_rows(
         stmt = stmt.where(DocumentInvoice.is_booked == bool(is_booked))
     if classification_status:
         stmt = stmt.where(DocumentInvoice.classification_status == classification_status)
+    if invoice_correct is not None:
+        stmt = stmt.where(DocumentInvoice.invoice_correct == bool(invoice_correct))
     if sender_reference_id:
         stmt = stmt.where(DocumentInvoice.sender_reference_id == sender_reference_id)
     if sender_firstname or sender_lastname:
@@ -557,7 +560,13 @@ def upsert_invoice_by_storage_payload(
         row.value_gross_euro = _safe_decimal(payload.get("value_gross_euro"))
     if "currency" in payload:
         row.currency = str(payload.get("currency") or "EUR").strip().upper()[:3] or "EUR"
-    row.tax_exchange = bool(payload.get("tax_exchange", row.tax_exchange))
+    if "tax_exchange" in payload:
+        row.tax_exchange = bool(payload.get("tax_exchange", row.tax_exchange))
+    for ic_key in ("invoice_correct", "invoice_correct_reason", "invoice_correct_source"):
+        if ic_key in payload:
+            setattr(row, ic_key, payload.get(ic_key))
+    if "invoice_correct" in payload or payload.get("invoice_correct_reason"):
+        row.invoice_correct_updated_at = datetime.now(UTC)
     policy_contract = evaluate_policy(
         context=InvoiceInputContext(
             document_id=str(row.document_id) if row.document_id else None,
@@ -1111,6 +1120,8 @@ def push_invoice_to_buchhaltungsbutler(
         raise ValueError("Document not found")
     if row.classification_status != "finalized":
         raise ValueError("invoice_not_finalized")
+    if not bool(getattr(row, "invoice_correct", True)):
+        raise ValueError(f"invoice_not_correct::{row.invoice_correct_reason or 'invoice_incorrect'}")
 
     payload = {
         "document_id": str(document_id),

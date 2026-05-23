@@ -96,13 +96,19 @@ function moneyColumnLabel(base, currency = 'EUR') {
   return `${base} ${code}`
 }
 
-function InvoiceRowActionsBar({ row, onReclassify, onRemoveFromList, onRemoveComplete, pending }) {
+function InvoiceRowActionsBar({ row, onReclassify, onRemoveFromList, onRemoveComplete, onToggleIncorrect, pending }) {
   const actions = [
     {
       id: 'reclassify',
       label: 'Reklass.',
       className: 'border-accent-soft/60 text-text-primary hover:bg-accent-soft/10',
       onClick: onReclassify,
+    },
+    {
+      id: 'toggle_correct',
+      label: row.invoice_correct === false ? 'Als korrekt' : 'Als fehlerhaft',
+      className: 'border-warning/50 text-warning hover:bg-warning/10',
+      onClick: onToggleIncorrect || (() => {}),
     },
     {
       id: 'db_only',
@@ -172,6 +178,7 @@ export function DocumentsInvoicesPage() {
   const [invoiceMonth, setInvoiceMonth] = useState('')
   const [senderFirstname, setSenderFirstname] = useState('')
   const [senderLastname, setSenderLastname] = useState('')
+  const [invoiceCorrectFilter, setInvoiceCorrectFilter] = useState('')
   const [mandantId, setMandantId] = useState(() => sessionStorage.getItem(MANDANT_STORAGE_KEY) ?? '')
   const [mandantHydrated, setMandantHydrated] = useState(false)
   const [expandedRowId, setExpandedRowId] = useState(null)
@@ -203,7 +210,7 @@ export function DocumentsInvoicesPage() {
   const selectedMandant = mandants.find((m) => String(m.id) === String(mandantId)) || null
 
   const invoicesQuery = useQuery({
-    queryKey: ['documents-invoices-list', mandantId, senderType, invoiceMonth, senderFirstname, senderLastname],
+    queryKey: ['documents-invoices-list', mandantId, senderType, invoiceMonth, senderFirstname, senderLastname, invoiceCorrectFilter],
     queryFn: () =>
       invoicesApi.list({
         limit: 1000,
@@ -212,6 +219,7 @@ export function DocumentsInvoicesPage() {
         invoice_month: invoiceMonth || undefined,
         sender_firstname: senderFirstname || undefined,
         sender_lastname: senderLastname || undefined,
+        invoice_correct: invoiceCorrectFilter === '' ? undefined : invoiceCorrectFilter === 'true',
       }),
     enabled: mandantHydrated && (Boolean(mandantId) || mandantsQuery.isSuccess),
     placeholderData: keepPreviousData,
@@ -246,6 +254,16 @@ export function DocumentsInvoicesPage() {
       qc.invalidateQueries({ queryKey: ['documents-invoices-list'] })
       setExpandedRowId(null)
     },
+  })
+
+  const patchCorrectMutation = useMutation({
+    mutationFn: ({ row, invoice_correct }) =>
+      invoicesApi.patchInvoiceCorrect(row.id, {
+        invoice_correct,
+        invoice_correct_reason: invoice_correct ? 'manual_override' : 'manual',
+        invoice_correct_source: 'manual',
+      }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['documents-invoices-list'] }),
   })
 
   const consistencyMutation = useMutation({
@@ -356,6 +374,18 @@ export function DocumentsInvoicesPage() {
               <option value="mandant">Mandant (gesendet)</option>
             </select>
           </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Korrektheit</span>
+            <select
+              className="askb-input"
+              value={invoiceCorrectFilter}
+              onChange={(event) => setInvoiceCorrectFilter(event.target.value)}
+            >
+              <option value="">Alle</option>
+              <option value="true">Nur korrekte</option>
+              <option value="false">Nur fehlerhafte</option>
+            </select>
+          </label>
           <label className="flex flex-col gap-1 md:col-span-2">
             <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Suche</span>
             <input
@@ -420,6 +450,7 @@ export function DocumentsInvoicesPage() {
                   <th className="px-2 py-2">Absender-Typ</th>
                   <th className="px-2 py-2">Netto</th>
                   <th className="px-2 py-2">Brutto</th>
+                  <th className="px-2 py-2">Status</th>
                 </tr>
               </thead>
               <tbody>
@@ -456,10 +487,15 @@ export function DocumentsInvoicesPage() {
                         <td className="px-2 py-2 text-text-muted">{SENDER_TYPE_LABELS[row.sender_type] || row.sender_type || '—'}</td>
                         <td className="px-2 py-2 text-text-primary">{formatMoneyDE(row.value_net_euro, row.currency || 'EUR')}</td>
                         <td className="px-2 py-2 text-text-primary">{formatMoneyDE(row.value_gross_euro, row.currency || 'EUR')}</td>
+                        <td className="px-2 py-2">
+                          <span className={row.invoice_correct === false ? 'text-danger' : 'text-emerald-400'}>
+                            {row.invoice_correct === false ? 'Fehlerhaft' : 'OK'}
+                          </span>
+                        </td>
                       </tr>
                       {isExpanded && (
                         <tr className="border-t border-border-glow/30 bg-bg-base/20">
-                          <td colSpan={9} className="px-3 py-3">
+                          <td colSpan={10} className="px-3 py-3">
                             <div className="grid gap-3 xl:grid-cols-[52%_48%]">
                               <div className="rounded border border-border-glow/40 bg-bg-base/30 p-3">
                                 <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Dokumentenviewer</p>
@@ -472,6 +508,12 @@ export function DocumentsInvoicesPage() {
                                   row={row}
                                   pending={deleteMutation.isPending}
                                   onReclassify={() => setReclassifyRow(row)}
+                                  onToggleIncorrect={() =>
+                                    patchCorrectMutation.mutate({
+                                      row,
+                                      invoice_correct: row.invoice_correct === false,
+                                    })
+                                  }
                                   onRemoveFromList={() => {
                                     if (
                                       window.confirm(

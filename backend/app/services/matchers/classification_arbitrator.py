@@ -37,8 +37,12 @@ _ORDER_NR_PATTERN = re.compile(
     r"(?:bestell(?:nummer|nr\.?|[-\s]?nr)|purchase\s+order|order(?:\s+number|\s+no\.?)?|po(?:\s+number|\s+nr\.?)?)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     re.IGNORECASE,
 )
+_FV_INVOICE_PATTERN = re.compile(
+    r"\bfaktura\s+fv\s+\d+\s*/\s*\d{2,4}\b",
+    re.IGNORECASE,
+)
 _INVOICE_NR_PATTERN = re.compile(
-    r"(?:rechnungs(?:nummer|nr\.?|[-\s]?nr)|invoice(?:\s+number|\s+no\.?)?|faktura(?:\s+nr\.?)?)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
+    r"(?:rechnungs(?:nummer|nr\.?|[-\s]?nr)|invoice(?:\s+number|\s+no\.?)?|faktura(?:\s+nr\.?)?|rechnung(?:\s+nummer)?)\s*[:#\-]?\s*((?:FV\s*)?[0-9]{1,4}[./-][0-9]{1,2}(?:[./-][0-9]{1,4})?)",
     re.IGNORECASE,
 )
 _DATE_LINE_PATTERN = re.compile(r"\b(\d{2})[./-](\d{2})[./-](\d{4})\b")
@@ -51,8 +55,23 @@ _BANK_KEYWORDS = ("sparkasse", "volksbank", "deutsche bank", "commerzbank", "san
 _POSITION_KEYWORDS = ("positionsliste", "artikel", "menge", "stück", "pos.", "line item", "quantity")
 
 
+_INVOICE_ATTACHMENT_NAME_PATTERN = re.compile(r"anhang.*rg[-_]?nr|anhang_rg", re.IGNORECASE)
+_INVOICE_ATTACHMENT_TEXT_PATTERN = re.compile(r"anhang\s+zur\s+rechnung", re.IGNORECASE)
+_INVOICE_FILENAME_PATTERN = re.compile(
+    r"(?:abrechnung|rechnung|korrektur|invoice|faktura)",
+    re.IGNORECASE,
+)
+
+
 def _blob(*parts: str | None) -> str:
     return " ".join(str(p or "").strip() for p in parts if str(p or "").strip()).lower()
+
+
+def _looks_like_invoice_attachment(*, text: str, attachment_names: list[str] | None = None) -> bool:
+    names = " ".join(str(name or "") for name in (attachment_names or []) if str(name or "").strip())
+    if names and _INVOICE_ATTACHMENT_NAME_PATTERN.search(names):
+        return True
+    return bool(_INVOICE_ATTACHMENT_TEXT_PATTERN.search(text))
 
 
 def _has_any(text: str, labels: tuple[str, ...]) -> bool:
@@ -94,15 +113,31 @@ def _invoice_signal_winner(
     text: str,
     *,
     sender: str | None = None,
+    attachment_names: list[str] | None = None,
+    mail_direction: str | None = None,
 ) -> tuple[str | None, list[str]]:
     """Strong invoice signals win before bank/order heuristics (linear priority)."""
     reasons: list[str] = []
-    invoice_label = _has_any(text, _INVOICE_LABELS) or bool(_FS_INVOICE_PATTERN.search(text))
+    if _looks_like_invoice_attachment(text=text, attachment_names=attachment_names):
+        return None, reasons
+    attachment_name_blob = " ".join(attachment_names or []).lower()
+    if (
+        str(mail_direction or "").strip().lower() == "sent"
+        and attachment_names
+        and len(attachment_names) >= 2
+        and sum(1 for n in attachment_names if "rg-nr" in str(n).lower() or "rgnr" in str(n).lower()) >= 2
+    ):
+        reasons.append("invoice_signal_batch_su_forward")
+        return "subcontractor_invoice", reasons
+    invoice_label = _has_any(text, _INVOICE_LABELS) or bool(_FS_INVOICE_PATTERN.search(text)) or bool(_FV_INVOICE_PATTERN.search(text))
     invoice_number = bool(_INVOICE_NR_PATTERN.search(text) or _FS_INVOICE_PATTERN.search(text))
     invoice_cluster = _invoice_amount_cluster(text)
     polish_invoice_party = _has_any(text, ("sprzedawca", "nabywca", "nip"))
     if not invoice_label or not (invoice_number or invoice_cluster or polish_invoice_party):
         return None, reasons
+    if str(mail_direction or "").strip().lower() == "sent":
+        reasons.append("invoice_signal_outgoing")
+        return "ausgangsrechnung", reasons
     if "subunternehmer" in text or "faktura" in text or ".pl" in (sender or "").lower():
         reasons.append("invoice_signal_subcontractor")
         return "subcontractor_invoice", reasons
@@ -122,12 +157,37 @@ def arbitrate_doc_type_signals(
     attachment_names: list[str] | None = None,
     document_text: str | None = None,
     heuristic_code: str | None = None,
+    mail_direction: str | None = None,
 ) -> tuple[str | None, list[str]]:
     """Return winning doc_type from signals, or None to keep heuristic."""
     text = _blob(subject, sender, document_text, " ".join(attachment_names or []))
     reasons: list[str] = []
 
-    invoice_code, invoice_reasons = _invoice_signal_winner(text, sender=sender)
+    if _looks_like_invoice_attachment(text=text, attachment_names=attachment_names):
+        reasons.append("invoice_attachment_signal_locked")
+        return "invoice_attachment", reasons
+
+    if attachment_names:
+        for name in attachment_names:
+            low_name = str(name or "").lower()
+            if _INVOICE_FILENAME_PATTERN.search(low_name):
+                invoice_label = _has_any(text, _INVOICE_LABELS) or "rechnung" in text or "abrechnung" in text
+                if invoice_label or _invoice_amount_cluster(text):
+                    reasons.append("invoice_filename_signal")
+                    if "subunternehmer" in text or ".pl" in (sender or "").lower():
+                        return "subcontractor_invoice", reasons
+                    return "supplier_invoice", reasons
+            if "rg-nr" in low_name or "rgnr" in low_name or re.search(r"\brg[_-]", low_name):
+                if _INVOICE_NR_PATTERN.search(text) or _invoice_amount_cluster(text):
+                    reasons.append("rg_filename_invoice_signal")
+                    return "subcontractor_invoice", reasons
+
+    invoice_code, invoice_reasons = _invoice_signal_winner(
+        text,
+        sender=sender,
+        attachment_names=attachment_names,
+        mail_direction=mail_direction,
+    )
     if invoice_code:
         reasons.extend(invoice_reasons)
         return invoice_code, reasons

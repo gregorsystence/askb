@@ -31,6 +31,8 @@ from app.models.user import User
 from app.schemas.email_stage import (
     EmailStageAttachmentAnalyzeRequest,
     EmailStageAttachmentAnalyzeResponse,
+    EmailStageAttachmentPrefillRequest,
+    EmailStageAttachmentPrefillResponse,
     EmailStageAttachmentPatchRequest,
     EmailStageBatchConfirmRequest,
     EmailStageBatchConfirmResponse,
@@ -89,6 +91,7 @@ from app.schemas.email_stage import (
     EmailStageManualMergeResponse,
 )
 from app.services.invoice_amount_extract import reconcile_invoice_amount_fields
+from app.services.matchers.email_bool import INVOICE_CLASSIFICATIONS, effective_doc_type_code
 from app.services.email_stage import (
     analyze_stage_attachment,
     apply_stage_item_action,
@@ -101,6 +104,7 @@ from app.services.email_stage import (
     get_cron_state,
     patch_cron_state,
     process_pending_attachment_enrichment,
+    prefill_stage_attachment,
     repair_stage_items_missing_attachments,
     run_bulk_reclassification,
     soft_reset_stage_items,
@@ -112,6 +116,8 @@ from app.services.email_stage import (
     build_run_live_log,
     build_attachment_invoice_preview,
     build_attachment_document_preview,
+    _invoice_preview_cache_is_stale,
+    _rebuild_invoice_preview_cache,
     cancel_running_runs,
     get_latest_running_run,
     list_running_runs,
@@ -138,6 +144,7 @@ from app.services.email_stage import (
     scan_mailbox_stage1,
     confirm_stage_item,
     upsert_invoice_for_stage_attachment,
+    upsert_invoice_attachment_for_stage_attachment,
     update_run_status,
     update_stage_item,
     update_stage_attachment,
@@ -334,6 +341,7 @@ def _build_stage_attachment_list_payload(
     *,
     item: MailStageItem,
     attachment: MailStageAttachment,
+    lite: bool = False,
 ) -> dict[str, Any]:
     r = attachment
     payload = EmailStageAttachmentRead.model_validate(r).model_dump()
@@ -364,30 +372,80 @@ def _build_stage_attachment_list_payload(
     cached_document = dict(features.get("document_preview_cached") or {})
     invoice_preview = cached_invoice
     document_preview = cached_document
-    if r.ocr_status == "done" and not invoice_preview:
-        try:
-            invoice_preview = build_attachment_invoice_preview(item, r, allow_llm_fallback=False)
-        except Exception as exc:
-            logger.exception(
-                "attachment_invoice_preview_failed item_id=%s attachment_id=%s err=%s",
-                item.id,
-                r.id,
-                exc,
-            )
-            flags.append(f"preview_enrich_failed:{type(exc).__name__}")
-            invoice_preview = {"prefill": {}, "field_meta": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
-    if r.ocr_status == "done" and not document_preview:
-        try:
-            document_preview = build_attachment_document_preview(item, r)
-        except Exception as exc:
-            logger.exception(
-                "attachment_document_preview_failed item_id=%s attachment_id=%s err=%s",
-                item.id,
-                r.id,
-                exc,
-            )
-            flags.append(f"preview_enrich_failed:{type(exc).__name__}")
-            document_preview = {"prefill": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
+    text_original = str(features.get("invoices_text_original") or r.ocr_text or "").strip()
+    stage_code = effective_doc_type_code(
+        str(features.get("classification_hint") or r.extracted_classification or item.classification_type or "").strip()
+    )
+    invoice_like = stage_code in INVOICE_CLASSIFICATIONS or any(
+        token in str(r.attachment_name or "").lower() for token in ("rechnung", "invoice", "faktura", "fv")
+    )
+    preview_cache_stale = bool(
+        r.ocr_status == "done"
+        and invoice_like
+        and _invoice_preview_cache_is_stale(
+            cached=cached_invoice,
+            text_original=text_original,
+            invoice_like=True,
+        )
+    )
+    if not lite:
+        if preview_cache_stale:
+            try:
+                invoice_preview, document_preview = _rebuild_invoice_preview_cache(item, r)
+                features = dict(r.extracted_features or {})
+                features["invoice_preview_cached"] = invoice_preview
+                features["document_preview_cached"] = document_preview
+                repair_flags = list(features.get("analysis_flags") or [])
+                if "invoice_preview_cache_repaired" not in repair_flags:
+                    repair_flags.append("invoice_preview_cache_repaired")
+                features["analysis_flags"] = repair_flags[-20:]
+                r.extracted_features = features
+                db.add(r)
+                db.flush()
+                try:
+                    from app.services.matchers.email_bool import recompute_item_matching
+
+                    recompute_item_matching(db, item)
+                except Exception as exc:
+                    logger.exception(
+                        "attachment_invoice_preview_recompute_failed item_id=%s attachment_id=%s err=%s",
+                        item.id,
+                        r.id,
+                        exc,
+                    )
+                preview_cache_stale = False
+            except Exception as exc:
+                logger.exception(
+                    "attachment_invoice_preview_repair_failed item_id=%s attachment_id=%s err=%s",
+                    item.id,
+                    r.id,
+                    exc,
+                )
+                flags.append(f"preview_repair_failed:{type(exc).__name__}")
+        if r.ocr_status == "done" and not invoice_preview:
+            try:
+                invoice_preview = build_attachment_invoice_preview(item, r, allow_llm_fallback=False)
+            except Exception as exc:
+                logger.exception(
+                    "attachment_invoice_preview_failed item_id=%s attachment_id=%s err=%s",
+                    item.id,
+                    r.id,
+                    exc,
+                )
+                flags.append(f"preview_enrich_failed:{type(exc).__name__}")
+                invoice_preview = {"prefill": {}, "field_meta": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
+        if r.ocr_status == "done" and not document_preview:
+            try:
+                document_preview = build_attachment_document_preview(item, r)
+            except Exception as exc:
+                logger.exception(
+                    "attachment_document_preview_failed item_id=%s attachment_id=%s err=%s",
+                    item.id,
+                    r.id,
+                    exc,
+                )
+                flags.append(f"preview_enrich_failed:{type(exc).__name__}")
+                document_preview = {"prefill": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
     payload["analysis_flags"] = flags
     payload["invoice_prefill"] = invoice_preview.get("prefill")
     payload["invoice_field_meta"] = invoice_preview.get("field_meta") or {}
@@ -411,6 +469,7 @@ def _build_stage_attachment_list_payload(
     payload["document_fillable_fields"] = document_preview.get("fillable_fields") or []
     payload["document_fillable_count"] = int(document_preview.get("fillable_count") or 0)
     payload["document_fillable_total"] = int(document_preview.get("fillable_total") or 0)
+    payload["preview_cache_stale"] = preview_cache_stale
     existing_doc_id = str(payload.get("existing_document_id") or "").strip()
     if existing_doc_id:
         try:
@@ -1017,6 +1076,7 @@ def classification_bundle(
 @router.get("/items/{item_id}/attachments", response_model=list[EmailStageAttachmentRead], summary="List staged attachments")
 def list_attachments(
     item_id: UUID,
+    lite: bool = True,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> list[EmailStageAttachmentRead]:
@@ -1032,7 +1092,7 @@ def list_attachments(
     out: list[EmailStageAttachmentRead] = []
     for r in rows:
         try:
-            payload = _build_stage_attachment_list_payload(db, item=item, attachment=r)
+            payload = _build_stage_attachment_list_payload(db, item=item, attachment=r, lite=lite)
         except Exception as exc:
             logger.exception(
                 "stage_attachment_list_enrich_failed item_id=%s attachment_id=%s err=%s",
@@ -1247,6 +1307,36 @@ def analyze_attachment(
     return EmailStageAttachmentAnalyzeResponse(**out)
 
 
+@router.post(
+    "/attachments/{attachment_id}/prefill",
+    response_model=EmailStageAttachmentPrefillResponse,
+    summary="Prefill attachment form fields via HeuristicEngine",
+)
+def prefill_attachment(
+    attachment_id: UUID,
+    payload: EmailStageAttachmentPrefillRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageAttachmentPrefillResponse:
+    try:
+        out = prefill_stage_attachment(
+            db,
+            attachment_id=attachment_id,
+            document_type_code=payload.document_type_code,
+            entity_kind=payload.entity_kind,
+            prematch_entity_id=payload.prematch_entity_id,
+            prematch_label=payload.prematch_label,
+            user_fields=payload.fields,
+            force_refresh=payload.force_refresh,
+        )
+    except ValueError as exc:
+        if str(exc) == "Attachment not found":
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.commit()
+    return EmailStageAttachmentPrefillResponse(**out)
+
+
 @router.post("/reclassification/run", response_model=EmailStageBulkReclassificationResponse, summary="Run bulk OCR+reclassification for stage attachments")
 def run_reclassification(
     payload: EmailStageBulkReclassificationRequest,
@@ -1437,6 +1527,23 @@ def attachment_spreadsheet_preview(
         return build_spreadsheet_preview(file_path)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.put("/attachments/{attachment_id}/invoice-attachment", summary="Upsert invoice attachment metadata for staged attachment")
+def upsert_attachment_invoice_attachment(
+    attachment_id: UUID,
+    payload: dict,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return upsert_invoice_attachment_for_stage_attachment(
+            db,
+            attachment_id=attachment_id,
+            payload=payload or {},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.put("/attachments/{attachment_id}/invoice", summary="Upsert invoice metadata for staged attachment")
