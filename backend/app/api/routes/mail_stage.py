@@ -116,6 +116,7 @@ from app.services.email_stage import (
     build_run_live_log,
     build_attachment_invoice_preview,
     build_attachment_document_preview,
+    _invoice_fillable_counts_from_features,
     _invoice_preview_cache_is_stale,
     _rebuild_invoice_preview_cache,
     cancel_running_runs,
@@ -452,6 +453,10 @@ def _build_stage_attachment_list_payload(
     payload["invoice_fillable_fields"] = invoice_preview.get("fillable_fields") or []
     payload["invoice_fillable_count"] = int(invoice_preview.get("fillable_count") or 0)
     payload["invoice_fillable_total"] = int(invoice_preview.get("fillable_total") or 0)
+    if invoice_like:
+        derived_count, derived_total = _invoice_fillable_counts_from_features(features)
+        payload["invoice_fillable_count"] = max(int(payload["invoice_fillable_count"]), derived_count)
+        payload["invoice_fillable_total"] = max(int(payload["invoice_fillable_total"]), derived_total)
     payload["language_detected"] = invoice_preview.get("language_detected") or features.get("language_detected")
     payload["doc_type_confidence"] = (
         float(invoice_preview.get("doc_type_confidence"))
@@ -1070,6 +1075,13 @@ def classification_bundle(
     bundle = build_classification_bundle(db, item=item, attachments=attachments)
     payload = bundle.model_dump(mode="json")
     payload["matching_reasons"] = dict(item.matching_reasons or {})
+    from app.services.matchers.email_bool import build_mail_matching_preview
+    from app.services.mail_stage_matching import build_attachment_matching_preview
+
+    payload["mail_matching_preview"] = build_mail_matching_preview(db, item=item)
+    payload["attachment_matching_previews"] = [
+        build_attachment_matching_preview(db, item=item, attachment=att) for att in attachments
+    ]
     return payload
 
 
@@ -1247,10 +1259,12 @@ def commit_batch(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> EmailStageBatchCommitResponse:
-    out = batch_commit_stage_items(
+    from app.forms.orchestrator import execute_commit_batch
+
+    out = execute_commit_batch(
         db,
-        item_ids=payload.item_ids,
-        batch_size=payload.batch_size,
+        item_ids=[str(i) for i in payload.item_ids],
+        enrichments_approved_by_item=payload.enrichments_approved_by_item,
     )
     return EmailStageBatchCommitResponse(ok=True, **out)
 

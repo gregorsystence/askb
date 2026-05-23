@@ -842,6 +842,24 @@ def _build_identity_entity_records(db: Session) -> list[dict[str, Any]]:
         if domain:
             mandant_contact_domains[mid].add(domain)
 
+    entity_email_map: dict[tuple[str, str], list[str]] = {}
+    try:
+        from app.models.entity_email import EntityEmail
+
+        for row in db.execute(
+            select(EntityEmail).where(
+                EntityEmail.deleted_at.is_(None),
+                EntityEmail.use_for_matching.is_(True),
+            )
+        ).scalars().all():
+            key = (str(row.owner_kind or "").strip().lower(), str(row.owner_id))
+            entity_email_map.setdefault(key, []).append(str(row.email or "").strip().lower())
+    except Exception:
+        entity_email_map = {}
+
+    def _entity_emails(kind: str, entity_id: str) -> list[str]:
+        return list(dict.fromkeys(entity_email_map.get((kind, entity_id), [])))
+
     records: list[dict[str, Any]] = []
     pattern_map = load_entity_email_patterns(db)
     for c in contractor_rows:
@@ -850,6 +868,7 @@ def _build_identity_entity_records(db: Session) -> list[dict[str, Any]]:
             for email in [c.contractor_email, c.contractor_email_alt_1, c.contractor_email_alt_2]
             if str(email or "").strip()
         ]
+        exact_emails = list(dict.fromkeys(exact_emails + _entity_emails("subunternehmer", str(c.id))))
         domains = collect_entity_domains(email_domain=None, emails=exact_emails)
         domains.update(contractor_contact_domains.get(str(c.id), set()))
         records.append(
@@ -1013,13 +1032,14 @@ def _build_identity_entity_records(db: Session) -> list[dict[str, Any]]:
             emails=[],
         )
         domains.update(mandant_contact_domains.get(str(m.id), set()))
+        exact_emails = _entity_emails("mandant", str(m.id))
         records.append(
             {
                 "kind": "mandant",
                 "entity_id": str(m.id),
                 "label": m.company_name,
                 "keys": [m.company_name, m.company_name_normalized, m.street, m.postal_code, m.city, m.country],
-                "exact_emails": [],
+                "exact_emails": exact_emails,
                 "domains": domains,
                 "require_domain_for_token": True,
                 "reason_token": "identity_token_mandant",
@@ -1458,6 +1478,8 @@ def _apply_identity_pick_to_stage_item(
     if selected_kind == "mandantkontakt":
         reasons["mandant_contact_id"] = str(best.get("entity_id") or "")
     if selected_kind in contact_parent_map:
+        reasons["prematch_contact_id"] = str(best.get("entity_id") or "")
+        reasons["prematch_contact_label"] = str(best.get("label") or "").strip() or None
         parent_kind, _ = contact_parent_map[selected_kind]
         parent_id = str(best.get("parent_entity_id") or "").strip()
         if not parent_id:
@@ -1486,6 +1508,10 @@ def _apply_identity_pick_to_stage_item(
         item.entity_kind = str(best.get("kind") or "unknown")
         item.prematch_entity_id = str(best.get("entity_id") or "").strip() or None
         item.prematch_label = str(best.get("label") or "").strip() or None
+        if selected_kind == "subunternehmer" and item.prematch_entity_id:
+            reasons["prematch_contact_id"] = str(item.prematch_entity_id)
+            reasons["prematch_contact_label"] = str(item.prematch_label or "").strip() or None
+            reasons["prematch_contact_inherited_from_entity"] = True
     item.prematch_confidence = score
     item.prematch_reason = reason_override or str(best.get("reason") or "identity_resolved")
     item.matching_status = "matched" if item.prematch_entity_id else "needs_review"
@@ -1888,6 +1914,41 @@ def classify_mail_heuristic(
         if inferred:
             return inferred
     return code or "other"
+
+
+def classify_mail_heuristic_with_shadow(
+    db: Session,
+    *,
+    subject: str | None,
+    sender: str | None,
+    body_preview: str | None,
+    attachment_names: list[str],
+    document_text: str | None = None,
+) -> str:
+    """Legacy classify + HM-07 shadow log (legacy authoritative)."""
+    from app.services.matchers.rule_engine_shadow import apply_matching_rules_shadow
+
+    legacy = classify_mail_heuristic(
+        subject,
+        sender,
+        body_preview,
+        attachment_names,
+        document_text=document_text,
+        db=db,
+    )
+    context = {
+        "subject": subject or "",
+        "sender_email": sender or "",
+        "body_preview": body_preview or "",
+        "attachment_names": attachment_names,
+        "scope": "mail",
+    }
+    apply_matching_rules_shadow(
+        db,
+        context=context,
+        legacy_decision={"doc_type_code": legacy},
+    )
+    return legacy
 
 
 def build_email_first_stage_cache(
@@ -2293,7 +2354,10 @@ def detect_batch_invoice_forward(
     if direction == "sent" and internal_sender and invoice_like >= 2:
         reasons.append("batch_forward_sent_internal")
         batch = True
-    if len(filename_keys) >= 2:
+    # Same supplier with multiple invoice numbers (e.g. Faktura 52 + 53) is not batch-forward.
+    if len(filename_keys) >= 2 and (
+        len(su_entity_ids) >= 2 or (direction == "sent" and internal_sender)
+    ):
         reasons.append("batch_forward_multi_su_filenames")
         batch = True
     if len(su_entity_ids) >= 2:
@@ -2422,6 +2486,44 @@ def resolve_message_classification(
     return ("other_proof" if heuristic == "other" else heuristic), "fallback"
 
 
+def resolve_message_classification_with_shadow(
+    db: Session,
+    *,
+    subject: str | None,
+    sender_email: str | None,
+    sender_name: str | None,
+    body_preview: str | None,
+    attachment_names: list[str],
+    locked_entity_kind: str | None = None,
+) -> tuple[str, str]:
+    """Legacy resolve_message_classification + HM-07 shadow log (legacy authoritative)."""
+    from app.services.matchers.rule_engine_shadow import apply_matching_rules_shadow
+
+    legacy_code, legacy_source = resolve_message_classification(
+        db,
+        subject=subject,
+        sender_email=sender_email,
+        sender_name=sender_name,
+        body_preview=body_preview,
+        attachment_names=attachment_names,
+        locked_entity_kind=locked_entity_kind,
+    )
+    context = {
+        "subject": subject or "",
+        "sender_email": sender_email or "",
+        "body_preview": body_preview or "",
+        "attachment_names": list(attachment_names or []),
+        "locked_entity_kind": locked_entity_kind or "",
+        "scope": "mail",
+    }
+    apply_matching_rules_shadow(
+        db,
+        context=context,
+        legacy_decision={"doc_type_code": legacy_code, "source": legacy_source},
+    )
+    return legacy_code, legacy_source
+
+
 def invoice_priority_hint(subject: str | None, sender: str | None) -> int:
     hay = " ".join([subject or "", sender or ""]).lower()
     score = 0
@@ -2457,6 +2559,9 @@ def apply_classification_entity_lock(
 ) -> None:
     reasons = dict(item.matching_reasons or {})
     if reasons.get("manual_override"):
+        return
+    if identity_state == "resolved" and item.prematch_entity_id:
+        # Resolved DB identity must never be wiped by OCR doc-type entity guess.
         return
     identity_source = str(reasons.get("identity_source") or "").strip().lower()
     if identity_state == "resolved" and identity_source == "exact_email":
@@ -2844,14 +2949,9 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
     if batch_forward:
         merged_reasons["batch_invoice_forward"] = True
         merged_reasons["batch_invoice_forward_reasons"] = batch_reasons
-        item.entity_kind = "unknown"
-        item.prematch_entity_id = None
-        item.prematch_label = None
-        item.prematch_confidence = None
-        item.prematch_reason = None
-        item.matching_status = "needs_review"
         reasons.append("batch_invoice_forward")
         priority_hits.append("batch_invoice_forward")
+        # Never wipe a resolved DB identity — batch-forward is informational only.
     if class_conflict_detail:
         merged_reasons["attachment_class_distribution"] = class_conflict_detail
     item.matching_reasons = merged_reasons
@@ -2906,3 +3006,208 @@ def evaluate_mail(ctx: MailContext, db: Session, item: MailStageItem) -> MailDec
         matching_quality=item.matching_quality,
         matching_reasons=dict(item.matching_reasons or {}),
     )
+
+
+def _prematch_contact_type(entity_kind: str | None) -> str | None:
+    kind = str(entity_kind or "").strip().lower()
+    mapping = {
+        "subunternehmer": "subunternehmerkontakt",
+        "lieferant": "lieferantenkontakt",
+        "mandant": "mandantenkontakt",
+        "kunde": "kundenkontakt",
+    }
+    return mapping.get(kind)
+
+
+_CONTACT_INHERIT_ENTITY_KINDS = frozenset({"subunternehmer"})
+
+
+def _resolve_prematch_contact(
+    *,
+    entity_kind: str,
+    prematch_entity_id: Any,
+    prematch_entity_label: str | None,
+    reasons: dict[str, Any],
+) -> tuple[str | None, str | None, bool]:
+    contact_id = reasons.get("prematch_contact_id") or reasons.get("mandant_contact_id")
+    contact_label = reasons.get("prematch_contact_label")
+    inherited = bool(reasons.get("prematch_contact_inherited_from_entity"))
+    if contact_id:
+        return str(contact_id), contact_label, inherited
+    if (
+        entity_kind in _CONTACT_INHERIT_ENTITY_KINDS
+        and str(prematch_entity_id or "").strip()
+    ):
+        return (
+            str(prematch_entity_id),
+            prematch_entity_label,
+            True,
+        )
+    return None, contact_label, False
+
+
+def coerce_mail_storage_classification(
+    db: Session,
+    code: str | None,
+    *,
+    source: str = "",
+) -> tuple[str, str]:
+    """Map any classification to a documents_email-routed code for mail-level display."""
+    from app.services.doc_type_registry import resolve_storage_data_table
+
+    normalized = effective_doc_type_code(str(code or "").strip())
+    if not normalized:
+        return "other_proof", source or "empty"
+    table = resolve_storage_data_table(db, normalized)
+    if table == "documents_email":
+        return normalized, source or "email_storage"
+    bucket_map = {
+        "subcontractor_invoice": "email_rechnungen",
+        "supplier_invoice": "email_rechnungen",
+        "subcontractor_timesheet": "email_stundenabrechnung",
+        "customer_timesheet": "email_stundenabrechnung",
+        "purchase_order": "email_bestellungen",
+        "contract": "email_organisation",
+        "bank_statement": "email_organisation",
+    }
+    mapped = bucket_map.get(normalized)
+    if mapped:
+        return mapped, f"{source}+mail_bucket:{mapped}" if source else f"mail_bucket:{mapped}"
+    allowed = document_type_codes_for_email_storage(db)
+    if allowed:
+        return allowed[0], f"{source}+email_fallback:{allowed[0]}" if source else f"email_fallback:{allowed[0]}"
+    return normalized, source or "unmapped"
+
+
+def build_mail_matching_preview(db: Session, *, item: Any) -> dict[str, Any]:
+    """Build mail-level 4-stage matching row with per-field traffic-light status."""
+    from app.services.doc_type_registry import resolve_storage_data_table
+
+    entity_kind = str(getattr(item, "entity_kind", "") or "")
+    prematch_entity_id = getattr(item, "prematch_entity_id", None)
+    reasons = dict(getattr(item, "matching_reasons", None) or {})
+    prematch_contact_id, prematch_contact_label, contact_inherited = _resolve_prematch_contact(
+        entity_kind=entity_kind,
+        prematch_entity_id=prematch_entity_id,
+        prematch_entity_label=getattr(item, "prematch_label", None),
+        reasons=reasons,
+    )
+    classification = str(reasons.get("mail_classification") or getattr(item, "classification_type", "") or "")
+    target_table = resolve_storage_data_table(db, classification) if classification else None
+    mail_class_ok = target_table == "documents_email" if classification else False
+    if classification and not mail_class_ok:
+        coerced, _coerce_source = coerce_mail_storage_classification(db, classification)
+        if coerced and coerced != classification:
+            classification = coerced
+            target_table = resolve_storage_data_table(db, classification)
+            mail_class_ok = target_table == "documents_email"
+    if classification and not mail_class_ok:
+        mail_class_ok = classification.startswith("email") or classification in {
+            "emailnewsletter",
+            "emailcustomers",
+            "emailsuppliers",
+            "emailcontractors",
+            "emailteam",
+            "abwesenheitsnotiz",
+            "email_stundenabrechnung",
+            "email_rechnungen",
+            "email_bestellungen",
+            "email_organisation",
+        }
+
+    entity_ok = entity_kind not in {"", "unknown"}
+    prematch_entity_ok = bool(str(prematch_entity_id or "").strip())
+    contact_ok = bool(str(prematch_contact_id or "").strip())
+    contact_status = "match" if contact_ok else "pending"
+
+    field_status = {
+        "entity_kind": "match" if entity_ok else "no_match",
+        "prematch_entity_id": "match" if prematch_entity_ok else "no_match",
+        "prematch_contact_id": contact_status,
+        "mail_classification": "match" if mail_class_ok else ("pending" if not classification else "no_match"),
+    }
+    if reasons.get("contact_create_suggested") and not contact_ok:
+        field_status["prematch_contact_id"] = "no_match"
+    if reasons.get("identity_conflict"):
+        field_status["entity_kind"] = "no_match"
+        field_status["prematch_entity_id"] = "no_match"
+
+    match_gaps: list[str] = []
+    if not entity_ok:
+        match_gaps.append("entity_kind_missing")
+    if not prematch_entity_ok:
+        match_gaps.append("prematch_entity_missing")
+    if reasons.get("contact_create_suggested"):
+        match_gaps.append("contact_create_suggested")
+    if reasons.get("identity_conflict"):
+        match_gaps.append("identity_conflict")
+    if reasons.get("batch_invoice_forward"):
+        match_gaps.append("batch_invoice_forward")
+    if not mail_class_ok and classification:
+        match_gaps.append("mail_classification_invalid")
+    elif not classification:
+        match_gaps.append("mail_classification_missing")
+
+    from app.services.mail_stage_matching import _doc_type_label_de
+
+    mail_class_label = _doc_type_label_de(db, classification) if classification else None
+
+    return {
+        "entity_kind": entity_kind or None,
+        "prematch_entity_id": str(prematch_entity_id) if prematch_entity_id else None,
+        "prematch_entity_label": getattr(item, "prematch_label", None),
+        "prematch_contact_id": str(prematch_contact_id) if prematch_contact_id else None,
+        "prematch_contact_label": prematch_contact_label,
+        "prematch_contact_inherited_from_entity": contact_inherited,
+        "prematch_contact_type": _prematch_contact_type(entity_kind),
+        "mail_classification": classification or None,
+        "mail_classification_label": mail_class_label,
+        "mail_classification_target_table": target_table,
+        "field_status": field_status,
+        "match_gaps": match_gaps,
+        "contact_create_suggested": bool(reasons.get("contact_create_suggested")),
+    }
+
+
+def build_document_matching_summary(
+    db: Session,
+    *,
+    item: MailStageItem,
+    attachments: list[Any],
+) -> dict[str, Any]:
+    """Aggregate attachment-level matching for the document matching bar."""
+    from app.services.mail_stage_matching import build_attachment_matching_preview
+
+    if not attachments:
+        return {"percent": 100, "field_status": {}, "match_gaps": [], "attachment_count": 0}
+    previews = [
+        build_attachment_matching_preview(db, item=item, attachment=att)
+        for att in attachments
+    ]
+    keys = ["entity_kind", "prematch_entity_id", "prematch_contact_id", "document_classification"]
+    if any(
+        "invoice_recipient_mandant_id" in dict(preview.get("field_status") or {})
+        for preview in previews
+    ):
+        keys.append("invoice_recipient_mandant_id")
+    scores: list[float] = []
+    gaps: list[str] = []
+    for preview in previews:
+        fs = dict(preview.get("field_status") or {})
+        for key in keys:
+            st = str(fs.get(key) or "pending").lower()
+            if st == "match":
+                scores.append(1.0)
+            elif st == "pending" and key == "prematch_contact_id":
+                scores.append(0.5)
+            else:
+                scores.append(0.0)
+                if st == "no_match":
+                    gaps.append(f"attachment:{preview.get('attachment_id')}:{key}")
+    percent = int(round((sum(scores) / max(1, len(scores))) * 100))
+    return {
+        "percent": percent,
+        "field_status": previews[0].get("field_status") if len(previews) == 1 else {},
+        "match_gaps": gaps,
+        "attachment_count": len(attachments),
+    }

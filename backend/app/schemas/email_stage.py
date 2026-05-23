@@ -147,6 +147,8 @@ class EmailStageItemRead(BaseModel):
     is_ready_for_stage_list: bool = False
     stage_processing_status: str = "processing"
     stage_ready_reason_codes: list[str] = Field(default_factory=list)
+    mail_matching_preview: dict | None = None
+    document_matching_summary: dict | None = None
     existing_document_id_for_type: str | None = None
     existing_document_valid_until: str | None = None
     created_at: datetime
@@ -310,6 +312,7 @@ class EmailStageItemPatchRequest(BaseModel):
     prematch_confidence: float | None = None
     prematch_reason: str | None = None
     matching_status: str | None = Field(default=None, max_length=32)
+    matching_reasons: dict | None = None
 
 
 class EmailStageAttachmentPatchRequest(BaseModel):
@@ -377,6 +380,7 @@ class EmailStageActionResponse(BaseModel):
 class EmailStageBatchCommitRequest(BaseModel):
     item_ids: list[UUID] = Field(default_factory=list)
     batch_size: int = Field(default=50, ge=1, le=100)
+    enrichments_approved_by_item: dict[str, bool] = Field(default_factory=dict)
 
 
 class EmailStageBatchCommitChunkResult(BaseModel):

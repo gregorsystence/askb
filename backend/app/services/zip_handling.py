@@ -40,7 +40,6 @@ _ALLOWED_ENTRY_EXTENSIONS = {
     ".tif",
     ".tiff",
     ".txt",
-    ".xml",
 }
 
 _MIME_BY_EXT = {

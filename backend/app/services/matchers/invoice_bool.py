@@ -48,6 +48,7 @@ from app.services.invoice_amount_extract import (
 )
 from app.services.money_parse import parse_money_decimal
 
+from app.services.matchers.invoice_party_extract import looks_like_recipient_label_garbage
 from app.services.matchers.types import Decision, InputContext
 
 logger = logging.getLogger(__name__)
@@ -505,54 +506,6 @@ def _is_poland_country(value: str | None) -> bool:
     if not token:
         return False
     return token in _PL_COUNTRY_TOKENS or token.startswith("pol")
-
-
-def looks_like_recipient_label_garbage(value: str | None) -> bool:
-    """OCR party section openers (Käufer/Erwerber/Nabywca) are not company names."""
-    text = str(value or "").strip()
-    if not text:
-        return False
-    low = re.sub(r"\s+", " ", text.lower()).strip(" -:;,.")
-    if not low:
-        return False
-    if low.startswith("/") or low.startswith("("):
-        return True
-    garbage_tokens = (
-        "käufer",
-        "kaeufer",
-        "kaufer",
-        "käufer/-in",
-        "käufer/in",
-        "käufer -in",
-        "käufer und zahler",
-        "käufer und zahler",
-        "kupujacy i platnik",
-        "nabywca",
-        "odbiorca",
-        "erwerber",
-        "verkäufer",
-        "verkaeufer",
-        "empfänger",
-        "empfaenger",
-        "rechnungsempfänger",
-        "rechnungsempfaenger",
-        "leistungsempfänger",
-        "leistungsempfaenger",
-        "auftraggeber",
-        "buyer",
-        "bill to",
-    )
-    if low in garbage_tokens:
-        return True
-    if re.fullmatch(r"[\s/(-]*(?:käufer|kaeufer|kaufer|erwerber|nabywca|odbiorca)[\s/-in]*", low):
-        return True
-    if len(low) <= 48 and any(token in low for token in garbage_tokens):
-        return True
-    if re.search(r"\b(käufer|kaeufer|kaufer|erwerber)\s*[-/]\s*in\b", low):
-        return True
-    if re.search(r"\b(käufer|kaeufer)\s+und\s+(zahler|zahlerin)\b", low):
-        return True
-    return False
 
 
 def _text_has_both_eur_and_pln(text: str | None) -> bool:
@@ -1594,14 +1547,46 @@ def resolve_invoice_parties(
         ocr_party=ocr_party,
     )
     recipient_db, recipient_flags = validate_party_fields_against_text(recipient_db, invoice_text, role="recipient")
+    sender_fields: dict[str, Any] = {}
+    contractor_match_meta: dict[str, Any] = {"score": 0, "reasons": [], "validated": False}
+    entity_kind = str(getattr(item, "entity_kind", "") or "").strip()
+    if entity_kind == "subunternehmer":
+        contractor_id = resolve_subcontractor_contractor_id(
+            db,
+            entity_kind=entity_kind,
+            entity_id=getattr(item, "prematch_entity_id", None),
+        )
+        if contractor_id is not None:
+            from app.models.contractor import Contractor
+
+            contractor = db.get(Contractor, contractor_id)
+            if contractor is not None and contractor.deleted_at is None:
+                sender_fields = contractor_sender_db_fields(contractor)
+                contractor_match_meta = {
+                    "score": 99,
+                    "reasons": ["prematch_contractor_db"],
+                    "validated": True,
+                }
+        if not sender_fields:
+            _matched_contractor, sender_fields, contractor_match_meta = resolve_validated_contractor_sender(
+                db,
+                invoice_text=invoice_text,
+                ocr_party=ocr_party,
+            )
+        if sender_fields:
+            sender_fields, sender_flags = validate_party_fields_against_text(
+                sender_fields, invoice_text, role="sender"
+            )
+            recipient_flags.extend(sender_flags)
     return {
         "invoice_type": "incoming",
         "mandant": mandant,
         "matched_mandant": mandant,
-        "sender_fields": {},
+        "sender_fields": sender_fields,
         "recipient_fields": recipient_db,
         "mandant_id": str(mandant.id) if mandant is not None else None,
         "mandant_match_meta": meta,
+        "contractor_match_meta": contractor_match_meta,
         "validation_flags": recipient_flags,
     }
 
