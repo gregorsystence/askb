@@ -1,0 +1,107 @@
+"""Unified banking accounts CRUD."""
+from __future__ import annotations
+
+import re
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import or_, select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.core.db import get_db
+from app.models.banking_account import BankingAccount
+from app.models.user import User
+from app.schemas.banking_account import BankingAccountCreate, BankingAccountRead, BankingAccountUpdate
+
+router = APIRouter(prefix="/banking-accounts", tags=["banking-accounts"])
+
+
+def _normalize_iban(value: str | None) -> str | None:
+    raw = re.sub(r"\s+", "", str(value or "").strip().upper())
+    return raw or None
+
+
+@router.get("", response_model=list[BankingAccountRead], summary="List banking accounts")
+def list_banking_accounts(
+    owner_kind: str | None = None,
+    owner_id: UUID | None = None,
+    q: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[BankingAccountRead]:
+    stmt = select(BankingAccount).where(BankingAccount.deleted_at.is_(None))
+    if owner_kind:
+        stmt = stmt.where(BankingAccount.owner_kind == owner_kind.strip().lower())
+    if owner_id:
+        stmt = stmt.where(BankingAccount.owner_id == owner_id)
+    if q and q.strip():
+        needle = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                BankingAccount.bankname.ilike(needle),
+                BankingAccount.iban.ilike(needle),
+                BankingAccount.account_holder_name.ilike(needle),
+            )
+        )
+    rows = db.execute(stmt.order_by(BankingAccount.bankname.asc())).scalars().all()
+    return [BankingAccountRead.model_validate(r) for r in rows]
+
+
+@router.post("", response_model=BankingAccountRead, status_code=201, summary="Create banking account")
+def create_banking_account(
+    payload: BankingAccountCreate,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> BankingAccountRead:
+    row = BankingAccount(
+        owner_kind=payload.owner_kind.strip().lower(),
+        owner_id=payload.owner_id,
+        blz=(payload.blz or "").strip() or None,
+        iban=_normalize_iban(payload.iban),
+        bic=(payload.bic or "").strip().upper() or None,
+        bankname=(payload.bankname or "").strip() or None,
+        account_holder_name=(payload.account_holder_name or "").strip() or None,
+        is_active=payload.is_active,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return BankingAccountRead.model_validate(row)
+
+
+@router.put("/{account_id}", response_model=BankingAccountRead, summary="Update banking account")
+def update_banking_account(
+    account_id: UUID,
+    payload: BankingAccountUpdate,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> BankingAccountRead:
+    row = db.get(BankingAccount, account_id)
+    if row is None or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Banking account not found")
+    data = payload.model_dump(exclude_unset=True)
+    if "iban" in data:
+        data["iban"] = _normalize_iban(data.get("iban"))
+    if "bic" in data and data["bic"]:
+        data["bic"] = str(data["bic"]).strip().upper()
+    for key, val in data.items():
+        setattr(row, key, val)
+    db.commit()
+    db.refresh(row)
+    return BankingAccountRead.model_validate(row)
+
+
+@router.delete("/{account_id}", status_code=204, summary="Soft-delete banking account")
+def delete_banking_account(
+    account_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> None:
+    row = db.get(BankingAccount, account_id)
+    if row is None or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Banking account not found")
+    from datetime import UTC, datetime
+
+    row.deleted_at = datetime.now(UTC)
+    db.commit()

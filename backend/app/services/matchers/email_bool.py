@@ -1187,6 +1187,25 @@ def _apply_identity_pick_to_stage_item(
             reasons["identity_parent_entity_id"] = str(item.prematch_entity_id)
     ensure_entity_derived_contact(db, item)
     reasons = dict(item.matching_reasons or reasons)
+    subject_first = str(reasons.get("subject_contact_first_name") or "").strip() or None
+    subject_last = str(reasons.get("subject_contact_last_name") or "").strip() or None
+    if (subject_first or subject_last) and str(item.entity_kind or "") == "subunternehmer":
+        entity_id = str(item.prematch_entity_id or "").strip()
+        if entity_id:
+            from app.services.matchers.identity_fallback import _contact_name_match
+
+            contact_hit = _contact_name_match(
+                db,
+                entity_kind="subunternehmer",
+                entity_id=entity_id,
+                first_name=subject_first,
+                last_name=subject_last,
+            )
+            if contact_hit:
+                reasons["prematch_contact_id"] = str(contact_hit.get("entity_id") or "")
+                reasons["prematch_contact_label"] = str(contact_hit.get("label") or "").strip() or None
+                reasons["prematch_contact_inherited_from_entity"] = False
+                item.matching_reasons = reasons
     item.prematch_confidence = score
     item.prematch_reason = reason_override or str(best.get("reason") or "identity_resolved")
     item.matching_status = "matched" if item.prematch_entity_id else "needs_review"
@@ -1325,6 +1344,20 @@ def apply_identity_first_resolution(
     if candidates:
         best, has_conflict = pick_p1_identity_candidate(candidates)
         if not has_conflict and best:
+            override = _maybe_override_p1_with_subject_entity(
+                db,
+                best=best,
+                subject=subject,
+                attachment_names=list(attachment_names or []),
+                classification_hint=classification_hint,
+                probe_email=probe_email,
+            )
+            if override:
+                best = override
+                reasons["identity_p1_override"] = str(override.get("reason") or "subject_pattern")
+                if override.get("subject_first_name") or override.get("subject_last_name"):
+                    reasons["subject_contact_first_name"] = override.get("subject_first_name")
+                    reasons["subject_contact_last_name"] = override.get("subject_last_name")
             if str(best.get("kind") or "") != "other_contact":
                 return _apply_identity_pick_to_stage_item(
                     db,
@@ -2426,6 +2459,84 @@ def remap_contact_prematch_for_classification(item: MailStageItem, classificatio
                 item.prematch_reason = "identity_supplier_contact_proxy"
 
 
+_ACCOUNTING_PORTAL_EMAIL_MARKERS = (
+    "no-reply@",
+    "noreply@",
+    "subiekt",
+    "biuro",
+    "rachunkow",
+    "faktura@",
+)
+
+
+def _is_accounting_portal_email(email: str | None) -> bool:
+    probe = str(email or "").strip().lower()
+    if not probe:
+        return False
+    return any(marker in probe for marker in _ACCOUNTING_PORTAL_EMAIL_MARKERS)
+
+
+def _p1_entity_id(row: dict[str, Any]) -> str:
+    kind = str(row.get("kind") or "")
+    if kind in P1_CONTACT_KINDS:
+        return str(row.get("parent_entity_id") or row.get("entity_id") or "").strip()
+    return str(row.get("entity_id") or "").strip()
+
+
+def _maybe_override_p1_with_subject_entity(
+    db: Session,
+    *,
+    best: dict[str, Any],
+    subject: str | None,
+    attachment_names: list[str],
+    classification_hint: str | None,
+    probe_email: str | None,
+) -> dict[str, Any] | None:
+    """Buchhaltungsportal: shared sender email must not beat invoice/subject-named SU."""
+    hint = effective_doc_type_code(classification_hint or "")
+    if hint not in _INVOICE_TIMESHEET_CLASSIFICATIONS and hint != "supplier_invoice":
+        return None
+    p1_kind = str(best.get("kind") or "")
+    if p1_kind not in {"subunternehmer", "subunternehmerkontakt", "lieferant", "lieferantenkontakt"}:
+        return None
+    subject_pick = resolve_subject_pattern_prematch(
+        db,
+        subject=subject,
+        attachment_names=list(attachment_names or []),
+        classification=hint,
+    )
+    if not subject_pick:
+        return None
+    current_id = _p1_entity_id(best)
+    picked_id = str(subject_pick.get("entity_id") or "").strip()
+    if not picked_id or picked_id == current_id:
+        return None
+    matched_tokens = int(subject_pick.get("matched_tokens") or 0)
+    portal_email = _is_accounting_portal_email(probe_email)
+    if not portal_email and matched_tokens < 2:
+        return None
+    if portal_email and matched_tokens < 1:
+        return None
+    label = str(subject_pick.get("label") or "").strip()
+    first_name = last_name = None
+    subject_match = re.search(r"\bod\s+(\S+)\s+(\S+)", str(subject or ""), re.IGNORECASE)
+    if subject_match:
+        first_name = subject_match.group(1)
+        last_name = subject_match.group(2)
+    return {
+        "kind": str(subject_pick.get("entity_kind") or "subunternehmer"),
+        "entity_id": picked_id,
+        "label": label,
+        "score": float(subject_pick.get("score") or 0.65),
+        "source": "subject_pattern",
+        "reason": "identity_subject_override_accounting_email",
+        "parent_entity_id": None,
+        "parent_entity_kind": None,
+        "subject_first_name": first_name,
+        "subject_last_name": last_name,
+    }
+
+
 def resolve_subject_pattern_prematch(
     db: Session,
     *,
@@ -2496,6 +2607,7 @@ def resolve_subject_pattern_prematch(
         "score": float(best["score"]),
         "reason": "subject_pattern_prematch",
         "needs_review": float(best["score"]) < 0.55,
+        "matched_tokens": int(best.get("matched_tokens") or 0),
     }
 
 

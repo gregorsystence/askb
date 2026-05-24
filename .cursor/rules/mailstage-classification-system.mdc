@@ -1,0 +1,61 @@
+---
+description: Bindendes Klassifizierungssystem Mail-Stage (Pipeline, Entry Points, Verbote)
+alwaysApply: true
+---
+
+# Mail-Stage Classification System (bindend)
+
+Ergänzt `mailstage-classification-engine-frozen.mdc`, `mailstage-doctype-module-policy.mdc`,
+`mailstage-stage1-session-contract.mdc`, `mailstage-ocr-only-when-no-text.mdc`.
+
+Human reference: `docs/classification_system.md`  
+Fallback inventory: `docs/classification_fallback_inventory.md`
+
+## Pipeline Steps 1–6 (User-Kanon — SHALL NOT change semantics)
+
+1. **Mailread** — `_ingest_single_mail_into_stage` (Graph → stage item)
+2. **Textread** — text-first; OCR/Vision nur `should_run_vision` wenn kein nutzbarer Text
+3. **Classification** — Mail: `resolve_message_classification`; Anhang: `classify_attachment_after_text` → `evaluate_for_doctype`; multi-attachment isoliert
+4. **Bool/Validation** — `validate_classification_candidate`, `arbitrate_doc_type_signals`; LLM gated `LLM_CLASSIFY_CONFIDENCE_GATE=0.75`
+5. **Edge cases** — `identity_edge_resolver`; 100%-Ziel, kein Commit-Müll
+6. **UX/Prefill** — Preview/Form; **kein Commit** in Steps 1–6
+
+## Entry Points (einzige Starts — SHALL NOT umgehen)
+
+| Ebene | Funktion | Datei |
+|-------|----------|-------|
+| Mail classify | `resolve_message_classification` | `email_bool.py` ~2324 |
+| Mail identity | `apply_identity_first_resolution` | `email_bool.py` |
+| Attachment classify | `classify_attachment_after_text` | `classify_attachment.py` ~27 |
+| Attachment pipeline | `HeuristicEngine.run_attachment_classification` | `heuristic_engine.py` |
+| Field extract | `evaluate_for_doctype` | `route.py` |
+| Reclassify | `run_reclassification` | `reclassify/orchestrator.py` |
+
+## Matcher modules (SHALL — doc-type Heuristik nur hier)
+
+`email_bool`, `invoice_bool`, `invoice_attachment_bool`, `subscheine_bool`, `timesheet_bool`,
+`order_bool`, `contract_bool`, `bank_statement_bool`, `generic_doc_bool`,
+`bool_additional_documents_files`, `classification_arbitrator`, `classification_validate`,
+`doc_type_buzzwords`, `identity_edge_resolver`, `heuristic_engine`.
+
+## SHALL NOT
+
+- Parallele Classifier in `email_stage.py`, API routes, Frontend
+- Doc-type Heuristik außerhalb `*_bool.py`
+- OCR/Vision bei vorhandenem Text
+- LLM-Output ohne Bool-Revalidierung persistieren
+- Neue Fallbacks (FB-01…FB-20 in `docs/classification_fallback_inventory.md`)
+- Stage-1 Listen-Gates ändern (`mailstage-stage1-session-contract.mdc`)
+- UX umbauen — nur ergänzen (`mailstage-modularization-standard.mdc`)
+- `_prematch_entity` in `email_stage.py` erweitern — neue Identity-Logik in `email_bool`
+
+## SHALL
+
+- Attachment-scoped decisions; Konflikte markieren, nicht still überschreiben
+- `evaluate_for_doctype` für Feldextraktion; symmetrisch zu `commit_for_doctype`
+- Buzzwords aus `document_value_buzzwords`; neue Regeln bevorzugt DB-driven (`mailstage-db-driven-heuristics.mdc`)
+- Bei Contract-Bruch: STOP → Planungsmodus → User abstimmen
+
+## Regel-Hierarchie bei Konflikt
+
+User Chat-Freigabe → Stage-1 contract → Implementierungs-Grundsätze (Plan BLOCK P) → diese Rule → Masterplan.

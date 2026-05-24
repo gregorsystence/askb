@@ -324,6 +324,15 @@ const USER_EDIT_FIELDS = [
   'matching_status',
 ]
 
+function isStageItemMissingCommitError(message) {
+  const text = String(message || '').trim().toLowerCase()
+  return text === 'stage item not found' || text === 'stage_item_not_found'
+}
+
+function stageItemMissingCommitMessage() {
+  return 'Mail nicht mehr in Stage (bereits committet oder veraltet — Zeile wird ausgeblendet)'
+}
+
 function rowHasAttachments(row) {
   return Number(row?.attachment_count || 0) > 0
 }
@@ -453,13 +462,16 @@ function folderDisplayLabel(row) {
   return row?.source_folder_name || row?.source_folder_path || row?.source_folder_id || '—'
 }
 
-function rowDetectedDocumentLabel(row) {
-  const code = String(row?.classification_type || '').trim()
-  if (!code || code === 'other') return null
-  if (isInvoiceClassification(code, row?.classification_target_table)) {
-    return row?.classification_label_de || 'Rechnung erkannt'
-  }
-  return row?.classification_label_de || code
+function rowDetectedMailClassificationLabel(row, documentTypes = []) {
+  const mailCode = resolveMailClassificationCodeForRow(row, documentTypes)
+  if (!mailCode) return null
+  const label = String(
+    row?.matching_reasons?.mail_classification_label
+    || row?.mail_matching_preview?.mail_classification_label
+    || mailClassificationLabel(documentTypes, mailCode)
+    || '',
+  ).trim()
+  return label && label !== '—' ? label : null
 }
 
 function mergeMatchingReasons(...layers) {
@@ -1642,6 +1654,24 @@ export function EmailImportWizardPage() {
           const message = result?.message ? String(result.message) : ''
           const existingInvoiceId = result?.existing_invoice_id ? String(result.existing_invoice_id) : null
 
+          if (status === 'failed' && isStageItemMissingCommitError(message)) {
+            totalProcessed += 1
+            succeededIds.push(id)
+            setCommitProgress((prev) => {
+              if (!prev) return prev
+              return {
+                ...prev,
+                done: index + 1,
+                items: prev.items.map((item) =>
+                  item.stageItemId === id
+                    ? { ...item, status: 'duplicate_skipped', message: stageItemMissingCommitMessage() }
+                    : item,
+                ),
+              }
+            })
+            continue
+          }
+
           if (status === 'failed') {
             totalFailed += 1
           } else {
@@ -1665,13 +1695,30 @@ export function EmailImportWizardPage() {
             }
           })
         } catch (err) {
-          totalFailed += 1
           const detail = err?.response?.data?.detail
           const message =
             (detail && typeof detail === 'object' && detail.message) ||
             (typeof detail === 'string' ? detail : '') ||
             err?.message ||
             'unbekannt'
+          if (isStageItemMissingCommitError(message)) {
+            totalProcessed += 1
+            succeededIds.push(id)
+            setCommitProgress((prev) => {
+              if (!prev) return prev
+              return {
+                ...prev,
+                done: index + 1,
+                items: prev.items.map((item) =>
+                  item.stageItemId === id
+                    ? { ...item, status: 'duplicate_skipped', message: stageItemMissingCommitMessage() }
+                    : item,
+                ),
+              }
+            })
+            continue
+          }
+          totalFailed += 1
           setCommitProgress((prev) => {
             if (!prev) return prev
             return {
@@ -2970,7 +3017,7 @@ export function EmailImportWizardPage() {
                 const displayMatchPercent = mailMatchPercent
                 const displayMatchQuality = mailMatchPercent >= 90 ? 'green' : mailMatchPercent >= 55 ? 'yellow' : 'red'
                 const documentMatchPercent = resolveRowDocumentMatchPercent(row)
-                const detectedDocLabel = rowDetectedDocumentLabel(row)
+                const detectedDocLabel = rowDetectedMailClassificationLabel(row, documentTypes)
                 const hasAttachments = Boolean(
                   row.has_attachments
                   || Number(row.attachment_count || 0) > 0,

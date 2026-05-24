@@ -35,5 +35,5 @@ export const NAV_ITEMS = [
       { to: '/mailbox', label: 'Verlaeufe' },
     ],
   },
-  { to: '/einstellungen', label: 'Einstellungen', icon: 'settings', children: [{ to: '/einstellungen/pfade', label: 'Pfade' }] },
+  { to: '/einstellungen', label: 'Einstellungen', icon: 'settings', children: [{ to: '/einstellungen/pfade', label: 'Pfade' }, { to: '/einstellungen/heuristik', label: 'Heuristik' }] },
 ]

@@ -23,6 +23,7 @@ const LazyMailboxPage = lazy(() => import('../pages/MailboxPage').then((m) => ({
 const LazySharepointImportWizardPage = lazy(() => import('../pages/SharepointImportWizardPage').then((m) => ({ default: m.SharepointImportWizardPage })))
 const LazyBuchhaltungsbutlerSyncWizardPage = lazy(() => import('../pages/BuchhaltungsbutlerSyncWizardPage').then((m) => ({ default: m.BuchhaltungsbutlerSyncWizardPage })))
 const LazySettingsPathsPage = lazy(() => import('../pages/SettingsPathsPage').then((m) => ({ default: m.SettingsPathsPage })))
+const LazySettingsHeuristicsPage = lazy(() => import('../pages/SettingsHeuristicsPage').then((m) => ({ default: m.SettingsHeuristicsPage })))
 
 function withSuspense(Component) {
   return (
@@ -90,6 +91,7 @@ export const router = createBrowserRouter([
       { path: 'mailbox/thread/:threadKey', element: withSuspense(LazyMailboxPage) },
       { path: 'einstellungen', element: <SettingsPage /> },
       { path: 'einstellungen/pfade', element: withSuspense(LazySettingsPathsPage) },
+      { path: 'einstellungen/heuristik', element: withSuspense(LazySettingsHeuristicsPage) },
     ],
   },
   { path: '*', element: <NotFoundPage /> },

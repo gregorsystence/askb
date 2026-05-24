@@ -150,28 +150,10 @@ def _check_convert_and_save_doc() -> None:
 
 
 def _check_email_pattern_match() -> None:
-    from app.services.matchers.email_bool import sender_matches_domain_pattern, score_entity_records
+    from app.services.matchers.email_bool import sender_matches_domain_pattern
 
     assert sender_matches_domain_pattern("teams.mail.microsoft", "teams.mail.microsoft")
     assert sender_matches_domain_pattern("foo.sharepointonline.com", "sharepointonline.com")
-    scored = score_entity_records(
-        token_blob="",
-        sender_email="billing@teams.mail.microsoft",
-        records=[
-            {
-                "kind": "lieferant",
-                "entity_id": "test-supplier",
-                "label": "Microsoft Deutschland GmbH",
-                "keys": [],
-                "exact_emails": [],
-                "domains": [],
-                "email_patterns": [
-                    {"pattern": "teams.mail.microsoft", "match_mode": "domain_suffix", "priority": 10, "reason_code": "identity_pattern_microsoft"}
-                ],
-            }
-        ],
-    )
-    assert scored and scored[0]["source"] == "pattern"
     print("email_pattern_match_ok")
 
 
@@ -231,36 +213,25 @@ def _check_newsletter_entity_lock() -> None:
 
 def _check_subdomain_domain_match() -> None:
     from app.core.db import SessionLocal
-    from app.services.matchers.email_bool import email_domains_match, resolve_identity_candidates
+    from app.services.matchers.email_bool import email_domains_match
+    from app.services.matchers.identity_fallback import run_identity_fallback
 
     assert email_domains_match("newsletter.bueromarkt-ag.de", "bueromarkt-ag.de") is True
     assert email_domains_match("bueromarkt-ag.de", "newsletter.bueromarkt-ag.de") is True
     assert email_domains_match("teams.mail.microsoft.com", "microsoft.com") is True
     db = SessionLocal()
     try:
-        cands = resolve_identity_candidates(
+        fb = run_identity_fallback(
             db,
-            sender_email="info@newsletter.bueromarkt-ag.de",
+            probe_email="info@newsletter.bueromarkt-ag.de",
             sender_name="Böttcher AG",
             subject="Newsletter",
             body_preview="",
             signature_text="",
             attachment_names=[],
-            has_attachments=False,
         )
-        assert cands and cands[0]["kind"] == "lieferant" and cands[0]["source"] == "domain"
-        ms_cands = resolve_identity_candidates(
-            db,
-            sender_email="billing@teams.mail.microsoft",
-            sender_name="Microsoft",
-            subject="Invoice",
-            body_preview="",
-            signature_text="",
-            attachment_names=[],
-            has_attachments=False,
-        )
-        assert ms_cands and ms_cands[0]["kind"] == "lieferant", ms_cands
-        assert ms_cands[0]["source"] in {"pattern", "domain"}, ms_cands[0]
+        assert fb and fb.candidates and fb.candidates[0]["kind"] == "lieferant"
+        assert fb.matchtype.startswith("domain")
     finally:
         db.close()
     print("subdomain_domain_match_ok")

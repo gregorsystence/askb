@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 from app.services.matchers.types import Decision
 from app.tools.reclassify.targets import ReclassifyTarget
 
+from app.forms.invoice_data import FIELDS as _INVOICE_FORM_FIELDS
+
 DOC_TYPE_CODES = {
     "supplier_invoice",
     "subcontractor_invoice",
@@ -18,15 +20,7 @@ DOC_TYPE_CODES = {
 }
 
 FIELD_SCHEMA: list[dict[str, Any]] = [
-    {"key": "invoice_nr", "label": "Rechnungsnummer", "type": "text"},
-    {"key": "invoice_date", "label": "Rechnungsdatum", "type": "date"},
-    {"key": "sender_company", "label": "Absender Firma", "type": "text"},
-    {"key": "sender_name", "label": "Absender Name", "type": "text"},
-    {"key": "sender_email", "label": "Absender E-Mail", "type": "text"},
-    {"key": "value_net_euro", "label": "Netto", "type": "money"},
-    {"key": "value_gross_euro", "label": "Brutto", "type": "money"},
-    {"key": "value_vat_euro", "label": "MwSt", "type": "money"},
-    {"key": "currency", "label": "Währung", "type": "text"},
+    {"key": f.key, "label": f.label_de, "type": f.type} for f in _INVOICE_FORM_FIELDS
 ]
 
 

@@ -27,6 +27,7 @@ export function SupplierListCard({
   onSaveContact,
   onCancelContactEdit,
   contactSavePending,
+  onOpenBankModal,
 }) {
   const isEditingSupplier = editingSupplier
   const isEditingContact = Boolean(editingContact)
@@ -137,6 +138,15 @@ export function SupplierListCard({
                 >
                   Abbrechen
                 </button>
+                {onOpenBankModal ? (
+                  <button
+                    type="button"
+                    className="rounded border border-accent-soft/60 px-3 py-1.5 text-[10px] uppercase tracking-[0.16em] text-text-primary"
+                    onClick={onOpenBankModal}
+                  >
+                    Bankverbindung
+                  </button>
+                ) : null}
               </div>
             </div>
           )}

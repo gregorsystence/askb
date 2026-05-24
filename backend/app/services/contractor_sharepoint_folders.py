@@ -15,6 +15,7 @@ from app.models._base import OwnerKind
 from app.models.contractor import Contractor
 from app.models.document import Document, DocumentType
 from app.services.document_import import _build_target_filename
+from app.services.document_storage_path_registry import get_sharepoint_url
 from app.services.sharepoint import SharePointClient, SharePointError
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,10 @@ def sharepoint_folder_name_for_contractor(contractor: Contractor) -> str:
 def ensure_contractor_sharepoint_folder(contractor: Contractor) -> tuple[str, str, str]:
     """Ensure Nachunternehmer subfolder exists; returns (drive_id, folder_item_id, folder_name)."""
     client = SharePointClient()
-    root_url = str(settings.sharepoint_import_default_url or "").strip()
+    root_url = (
+        get_sharepoint_url(None, ort="sharepoint_import_default")
+        or str(settings.sharepoint_import_default_url or "").strip()
+    )
     if not root_url:
         raise SharePointError("sharepoint_import_default_url missing")
     root = client.resolve_shared_folder(root_url)

@@ -54,6 +54,11 @@ export function resolveMailMatchingContactId(row, contactOptions = []) {
   return contactId
 }
 
+function isCompletePreviewFieldStatus(fieldStatus) {
+  if (!fieldStatus || typeof fieldStatus !== 'object') return false
+  return MAIL_MATCH_KEYS.every((key) => fieldStatus[key] === 'match')
+}
+
 /** Derive traffic-light status from current row values (not stale live-log preview). */
 export function deriveMailMatchingFieldStatus(
   row,
@@ -67,6 +72,15 @@ export function deriveMailMatchingFieldStatus(
   const prematchEntityId = String(row?.prematch_entity_id || '').trim()
   const matchingStatus = String(row?.matching_status || '').trim()
 
+  if (
+    matchingStatus === 'matched'
+    && isCompletePreviewFieldStatus(preview.field_status)
+    && !reasons.identity_conflict
+    && !preview.identity_conflict
+  ) {
+    return { ...preview.field_status }
+  }
+
   const contactId = resolveMailMatchingContactId(row, contactOptions)
   const contactInherited = Boolean(
     reasons.prematch_contact_inherited_from_entity
@@ -79,6 +93,16 @@ export function deriveMailMatchingFieldStatus(
   const entityOk = Boolean(entityKind && entityKind !== 'unknown')
   const prematchOk = Boolean(prematchEntityId)
   const contactOk = Boolean(contactId)
+
+  if (matchingStatus === 'matched' && entityOk && prematchOk && mailClass && mailClassOk) {
+    return {
+      entity_kind: 'match',
+      prematch_entity_id: 'match',
+      prematch_contact_id: 'match',
+      mail_classification: 'match',
+    }
+  }
+
   const allSelectsFilled = entityOk && prematchOk && contactOk && Boolean(mailClass) && mailClassOk
 
   if (allSelectsFilled) {

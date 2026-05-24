@@ -38,6 +38,7 @@ export function DocumentFormRenderer({
         const isMoney = moneyFields.has(key)
         const isPercent = percentFields.has(key)
         const isBoolean = booleanFields.has(key) || key === 'tax_exchange'
+        const selectOptions = Array.isArray(meta.options) ? meta.options : null
         const label = module.labelForField?.(key, { currency: invoiceCurrency })
           || module.fieldDefs[key]?.label
           || key
@@ -64,6 +65,20 @@ export function DocumentFormRenderer({
                 <option value="">—</option>
                 <option value="true">true</option>
                 <option value="false">false</option>
+              </select>
+            ) : selectOptions?.length ? (
+              <select
+                className="askb-input"
+                disabled={readOnly}
+                value={String(value ?? '')}
+                onChange={(e) => onChange?.(key, e.target.value)}
+              >
+                <option value="">—</option>
+                {selectOptions.map((opt) => (
+                  <option key={String(opt.value)} value={String(opt.value)}>
+                    {opt.label || opt.value}
+                  </option>
+                ))}
               </select>
             ) : (
               <input

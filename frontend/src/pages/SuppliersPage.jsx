@@ -5,6 +5,7 @@ import { ConfirmDeleteDialog } from '../features/entities/ConfirmDeleteDialog'
 import { buildDeleteDialogCopy, ENTITY_DELETE_CONFIG } from '../features/entities/entityDeleteConfig'
 import { SupplierContactEditor, SupplierForm } from '../features/suppliers/SupplierContactEditor'
 import { SupplierListCard } from '../features/suppliers/SupplierListCard'
+import { BankingAccountModal } from '../components/banking/BankingAccountModal'
 import {
   buildSupplierContactPayload,
   buildSupplierPayload,
@@ -29,6 +30,7 @@ export function SuppliersPage() {
   const [contactForm, setContactForm] = useState(emptySupplierContactForm)
   const [deleteTarget, setDeleteTarget] = useState(null)
   const [notice, setNotice] = useState('')
+  const [bankModalOwnerId, setBankModalOwnerId] = useState(null)
 
   const suppliersQuery = useQuery({
     queryKey: ['suppliers', q, sort],
@@ -306,6 +308,7 @@ export function SuppliersPage() {
                 onSaveContact={saveContact}
                 onCancelContactEdit={closeContactEditor}
                 contactSavePending={contactSavePending}
+                onOpenBankModal={() => setBankModalOwnerId(rowId)}
               />
             )
           })}
@@ -314,6 +317,14 @@ export function SuppliersPage() {
       </section>
 
       {notice && <p className="text-xs text-text-muted">{notice}</p>}
+
+      {bankModalOwnerId ? (
+        <BankingAccountModal
+          ownerKind="lieferant"
+          ownerId={bankModalOwnerId}
+          onClose={() => setBankModalOwnerId(null)}
+        />
+      ) : null}
 
       <ConfirmDeleteDialog
         open={Boolean(deleteTarget)}

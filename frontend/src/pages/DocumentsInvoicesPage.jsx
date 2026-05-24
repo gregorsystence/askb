@@ -6,6 +6,7 @@ import { EmailLink } from '../components/EmailLink'
 import { formatMoneyDE, parseMoneyDE } from '../lib/currencyFormat'
 import { InlineEditField, createFieldParsers, useInlineFieldEdit } from '../features/inline-edit'
 import { DocumentViewSwitcher, looksPolishOriginal } from '../features/document-viewer/DocumentViewSwitcher'
+import { buildInvoiceEditableFields } from '../forms/invoice_form'
 
 const MANDANT_STORAGE_KEY = 'askb.invoices.mandantId'
 
@@ -535,7 +536,7 @@ export function DocumentsInvoicesPage() {
                                 />
                                 <p className="mt-3 text-[10px] uppercase tracking-[0.16em] text-text-muted">Rechnungswerte</p>
                                 <div className="mt-2 grid gap-2 md:grid-cols-2">
-                                  {buildEditableFields(row).map((field) => renderInvoiceField(row, field))}
+                                  {buildInvoiceEditableFields(row).map((field) => renderInvoiceField(row, field))}
                                 </div>
                               </div>
                             </div>
@@ -576,41 +577,4 @@ export function DocumentsInvoicesPage() {
       />
     </div>
   )
-}
-
-function buildEditableFields(row) {
-  const cur = row?.currency || 'EUR'
-  const mandantLocked = Boolean(row?.mandant_id)
-  return [
-    { key: 'invoice_nr', label: 'Rechnungsnummer' },
-    { key: 'invoice_date', label: 'Rechnungsdatum' },
-    { key: 'invoice_type', label: 'Richtung', readOnly: true },
-    { key: 'document_stored_name', label: 'Speicherdateiname', readOnly: true },
-    { key: 'document_file_name', label: 'Upload-Dateiname', readOnly: true },
-    { key: 'mandant_name', label: 'Mandant', readOnly: true },
-    { key: 'currency', label: 'Währung', readOnly: true },
-    { key: 'sender_type', label: 'Absendertyp' },
-    { key: 'sender_firstname', label: 'Absender Vorname' },
-    { key: 'sender_name', label: 'Absender Nachname' },
-    { key: 'sender_company', label: 'Absender Firma' },
-    { key: 'sender_email', label: 'Absender E-Mail' },
-    { key: 'sender_street', label: 'Absender Straße' },
-    { key: 'sender_hausnr', label: 'Absender Hausnr.' },
-    { key: 'sender_plz', label: 'Absender PLZ' },
-    { key: 'sender_city', label: 'Absender Ort' },
-    { key: 'sender_country', label: 'Absender Land' },
-    { key: 'recipient_company', label: mandantLocked ? 'Empfänger Firma (Mandant)' : 'Empfänger Firma', readOnly: mandantLocked },
-    { key: 'recipient_firstname', label: 'Empfänger Vorname', readOnly: mandantLocked },
-    { key: 'recipient_name', label: 'Empfänger Nachname', readOnly: mandantLocked },
-    { key: 'recipient_street', label: 'Empfänger Straße', readOnly: mandantLocked },
-    { key: 'recipient_hausnr', label: 'Empfänger Hausnr.', readOnly: mandantLocked },
-    { key: 'recipient_plz', label: 'Empfänger PLZ', readOnly: mandantLocked },
-    { key: 'recipient_city', label: 'Empfänger Ort', readOnly: mandantLocked },
-    { key: 'recipient_country', label: 'Empfänger Land', readOnly: mandantLocked },
-    { key: 'value_net_euro', label: `Netto ${cur}` },
-    { key: 'value_vat_euro', label: `USt ${cur}` },
-    { key: 'value_vat_percent', label: 'USt %' },
-    { key: 'value_gross_euro', label: `Brutto ${cur}` },
-    { key: 'tax_exchange', label: 'Reverse Charge (true/false)' },
-  ]
 }

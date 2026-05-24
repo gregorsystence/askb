@@ -5,7 +5,9 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api.routes import auth as auth_routes
+from app.api.routes import banking_accounts as banking_accounts_routes
 from app.api.routes import buchhaltungsbutler_sync as buchhaltungsbutler_sync_routes
+from app.api.routes import buzzwords as buzzwords_routes
 from app.api.routes import contacts as contacts_routes
 from app.api.routes import customer_contacts as customer_contacts_routes
 from app.api.routes import customers as customers_routes
@@ -16,11 +18,15 @@ from app.api.routes import documents_invoices as documents_invoices_routes
 from app.api.routes import documents_invoices_attachments as documents_invoices_attachments_routes
 from app.api.routes import documents_typed_storage as documents_typed_storage_routes
 from app.api.routes import email_stage as email_stage_routes
+from app.api.routes import entity_emails as entity_emails_routes
+from app.api.routes import forms as forms_routes
 from app.api.routes import mail_stage as mail_stage_routes
+from app.api.routes import matching_rules as matching_rules_routes
 from app.api.routes import health as health_routes
 from app.api.routes import mandant_banks as mandant_banks_routes
 from app.api.routes import mandant_contacts as mandant_contacts_routes
 from app.api.routes import mandants as mandants_routes
+from app.api.routes import document_storage_paths as document_storage_paths_routes
 from app.api.routes import storage_paths as storage_paths_routes
 from app.api.routes import supplier_contacts as supplier_contacts_routes
 from app.tools.imageeditor import routes as imageeditor_routes
@@ -75,7 +81,13 @@ app.include_router(email_tool_routes.router, prefix="/api/v1")
 app.include_router(imageeditor_routes.router, prefix="/api/v1")
 app.include_router(contacts_routes.router, prefix="/api/v1")
 app.include_router(storage_paths_routes.router, prefix="/api/v1")
+app.include_router(document_storage_paths_routes.router, prefix="/api/v1")
 app.include_router(email_stage_routes.router, prefix="/api/v1")
+app.include_router(forms_routes.router, prefix="/api/v1")
+app.include_router(banking_accounts_routes.router, prefix="/api/v1")
+app.include_router(buzzwords_routes.router, prefix="/api/v1")
+app.include_router(matching_rules_routes.router, prefix="/api/v1")
+app.include_router(entity_emails_routes.router, prefix="/api/v1")
 app.include_router(mail_stage_routes.router, prefix="/api/v1")
 app.include_router(reclassify_routes.router, prefix="/api/v1")
 app.include_router(buchhaltungsbutler_sync_routes.router, prefix="/api/v1")

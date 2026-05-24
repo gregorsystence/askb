@@ -24,12 +24,21 @@ def _normalize_invoice_nr(value: str | None) -> str:
     return re.sub(r"\s+", "", str(value or "").strip().lower())
 
 
-def storage_roots() -> dict[str, Path]:
-    root = Path(get_settings().documents_storage_root).parent
+def storage_roots(db: Session | None = None) -> dict[str, Path]:
+    from app.services.document_storage_path_registry import (
+        get_document_storage_path_config,
+        resolve_path_template,
+    )
+
+    def _root_for(ort: str) -> Path:
+        cfg = get_document_storage_path_config(db, ort=ort)
+        template = cfg.local_path_template if cfg else ""
+        return Path(resolve_path_template(template))
+
     return {
-        "rechnungseingang": root / "rechnungseingang",
-        "committed_documents": root / "committed" / "documents",
-        "contractors": Path(get_settings().documents_storage_root),
+        "rechnungseingang": _root_for("rechnungseingang_root"),
+        "committed_documents": _root_for("committed_documents_base"),
+        "contractors": _root_for("contractors_root"),
     }
 
 

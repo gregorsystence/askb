@@ -1,6 +1,6 @@
-import { invoiceIncomingFormModule } from './invoiceIncomingForm'
+import { invoiceIncomingFormModule } from '../../forms/invoice_form'
+import { subscheinFormModule } from '../../forms/schein_form'
 import { invoiceAttachmentFormModule } from './invoiceAttachmentForm'
-import { subscheinFormModule } from './subscheinForm'
 import {
   bankStatementFormModule,
   contractFormModule,

@@ -1,0 +1,52 @@
+---
+description: Modularisierungsstandard für Forms, Matcher, Commit — alle Neuimplementierungen
+alwaysApply: true
+---
+
+# Mail-Stage Modularization Standard (bindend)
+
+Ergänzt `mailstage-modular-entrypoints.mdc`, `mailstage-doctype-module-policy.mdc`.  
+Human reference: `docs/modularization_standard.md`
+
+## UX-Grundsatz (SHALL)
+
+- UX **nur ergänzen** (neue Panels, Ampeln, Badges, Modals)
+- Bestehende Tabelle, Expand, Inline-Editoren, `userEditsById`, pinned row order **1:1 beibehalten**
+- Kein Layout-Umbau ohne explizite User-Freigabe
+
+## Modul-Schichten (SHALL)
+
+| Schicht | Backend | Frontend | Vertrag |
+|---------|---------|----------|---------|
+| Forms | `backend/app/forms/{code}_data.py` | `frontend/src/forms/{code}_form.ts` | `FORM_CODE`, `FIELDS`, `validate`, `build_prefill`, `build_submit_plan` |
+| Matcher | `matchers/{type}_bool.py` | — | `evaluate(ctx) -> Decision` |
+| Form API | `api/routes/forms.py` | `useFormPrefill`, `useFormSubmit` | schema/prefill/validate/submit |
+| Commit | `matchers/commit_{type}.py` | — | via `commit_for_doctype` |
+| Orchestrator | `forms/orchestrator.py` | — | Step7 batch + commit bundle |
+
+## Registrierung (jede Neuerung — SHALL)
+
+1. `backend/app/forms/registry.py` + `frontend/src/forms/registry.ts` (gleicher `form_code`)
+2. `route.py` → `evaluate_for_doctype`
+3. `commit_route.py` → handler
+4. `document_types.storage_data_table` in DB seed/migration
+5. Smoke unter `backend/scripts/form_parity_smoke.py` oder domain smoke
+
+## Form-Renderer (SHALL)
+
+- Weiterhin `DocumentFormRenderer.jsx` — Felder aus registry, kein neues Grid-System
+- Email-Importer, Reclassify, DocumentsInvoices, SharePoint: **gleicher** `form_code`
+
+## SHALL NOT
+
+- Inline field lists in Pages (`STRICT_FINALIZE_FIELDS`, `buildEditableFields`)
+- Duplicate heuristics across flows
+- Logik in `email_stage.py` die in Bool/Form gehört
+- Neues doc-type ohne Matcher + Form + storage_data_table
+- `frontend/src/tools/reclassify/forms/*` reintroduzieren
+- Vendor/Lieferant Hardcodes in Orchestrierung
+
+## SHALL
+
+- Backend schema keys = Frontend keys (form parity smoke)
+- Legacy field names mappen beim Import (`schein_number` → `document_number`) ohne UX-Änderung

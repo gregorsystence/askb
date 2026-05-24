@@ -31,7 +31,7 @@ class DocumentBankStatement(Base, TimestampMixin, SoftDeleteMixin):
     mandant_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
     bank_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("mandant_banken.id", ondelete="SET NULL"),
+        ForeignKey("banking_accounts.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
     )

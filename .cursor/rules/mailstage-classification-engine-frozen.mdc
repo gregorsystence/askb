@@ -37,4 +37,22 @@ Commit runs through **modular submit engine** (`commit_route.commit_for_doctype`
 - Route all doc-type commits through `commit_for_doctype` (symmetry with `evaluate_for_doctype`)
 - `_sync_invoice_documents_from_stage_item` may delegate to `commit_invoice.py` only
 
+## Related rules (BLOCK R)
+
+- `.cursor/rules/mailstage-classification-system.mdc`
+- `.cursor/rules/mailstage-commit-system.mdc`
+- `.cursor/rules/mailstage-modularization-standard.mdc`
+- `.cursor/rules/mailstage-db-driven-heuristics.mdc`
+- Fallback inventory: `docs/classification_fallback_inventory.md` (FB-01…FB-20, BL-01…BL-08)
+- Traceability: `docs/email_importer_masterplan_traceability.md`
+- Heuristic migration: `docs/heuristic_migration_inventory.md` (BLOCK H — no code delete until parity)
+
 Golden PDFs: Kieronski, Drozdowski, Systence, Kowalski, Walczak.
+
+## Related rules (no contradiction)
+
+- `mailstage-classification-system.mdc` — entry points, pipeline, matcher placement
+- `mailstage-commit-system.mdc` — commit engine separate from Steps 1–6
+- `mailstage-modularization-standard.mdc` — forms registry, UX extend-only
+- `mailstage-db-driven-heuristics.mdc` — buzzwords / matching_rules SoT
+- `docs/classification_fallback_inventory.md` — FB/BL inventory (do not extend)

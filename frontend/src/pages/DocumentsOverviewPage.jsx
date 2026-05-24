@@ -200,11 +200,6 @@ function ExpandedOverviewPanel({ row }) {
             <MetaField key={label} label={label} value={value} />
           ))}
         </div>
-        {row.detail_route ? (
-          <Link className="mt-4 inline-block text-xs text-accent-soft underline" to={row.detail_route}>
-            Detailseite öffnen
-          </Link>
-        ) : null}
       </div>
     </div>
   )
@@ -489,20 +484,9 @@ export function DocumentsOverviewPage() {
                         <td className="px-2 py-2.5 text-sm text-text-muted">{formatDate(row.created_at)}</td>
                         <td className="px-2 py-2.5">{fileStatusBadge(row)}</td>
                         <td className="px-2 py-2.5">
-                          {row.detail_route ? (
-                            <Link
-                              className="text-accent-soft underline"
-                              to={row.detail_route}
-                              onClick={(event) => event.stopPropagation()}
-                            >
-                              Öffnen
-                            </Link>
-                          ) : (
-                            '—'
-                          )}
                           <button
                             type="button"
-                            className="ml-2 rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
+                            className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary hover:bg-accent-soft/10"
                             onClick={(event) => {
                               event.stopPropagation()
                               setReclassifyRow(row)

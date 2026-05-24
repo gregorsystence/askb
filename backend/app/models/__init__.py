@@ -34,6 +34,7 @@ from app.models.mail_storage import MailStorage, MailStorageAttachment
 from app.models.mandant import Mandant
 from app.models.mandant_bank import MandantBank
 from app.models.mandant_contact import MandantContact
+from app.models.other_contact import OtherContact
 from app.models.refresh_token import RefreshToken
 from app.models.review_task import ReviewTask
 from app.models.subcontractor_invoice_entry import SubcontractorInvoiceEntry

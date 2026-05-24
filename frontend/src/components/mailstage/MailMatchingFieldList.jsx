@@ -44,6 +44,23 @@ export function MailMatchingFieldList({ preview, scope = 'mail' }) {
       {preview.contact_create_suggested ? (
         <p className="mt-2 text-xs text-amber-300">Kontakt anlegen vorgeschlagen</p>
       ) : null}
+      {Array.isArray(preview.enrichment_forms) && preview.enrichment_forms.length > 0 ? (
+        <div className="mt-2 space-y-1">
+          <p className="text-[10px] uppercase tracking-[0.14em] text-text-muted">Daten prüfen / anlegen</p>
+          {preview.enrichment_forms.map((form, idx) => (
+            <p key={`${form.form_code}-${idx}`} className="text-xs text-amber-200">
+              Formular: {form.form_code}
+              {form.status ? ` (${form.status})` : ''}
+            </p>
+          ))}
+        </div>
+      ) : null}
+      {preview.matchtype ? (
+        <p className="mt-1 text-[10px] text-text-faint">Matchtyp: {preview.matchtype}</p>
+      ) : null}
+      {preview.matching_not_relevant ? (
+        <p className="mt-1 text-xs text-text-muted">Matching nicht relevant (Newsletter/Werbung)</p>
+      ) : null}
     </div>
   )
 }

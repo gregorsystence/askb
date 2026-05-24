@@ -342,7 +342,8 @@ export const emailStageApi = {
     api
       .post('/mail-stage/scan', payload, { timeout: 180000 })
       .then((r) => r.data),
-  startRun: (payload = {}) => api.post('/mail-stage/runs/start', payload).then((r) => r.data),
+  startRun: (payload = {}) =>
+    api.post('/mail-stage/runs/start', payload, { timeout: 30000 }).then((r) => r.data),
   queueStats: () => api.get('/mail-stage/queue/stats').then((r) => r.data),
   activeRun: () => api.get('/mail-stage/runs/active').then((r) => r.data),
   getRun: (runId) => api.get(`/mail-stage/runs/${runId}`).then((r) => r.data),
@@ -353,7 +354,7 @@ export const emailStageApi = {
     api.post(`/mail-stage/runs/${runId}/resume`, {}, { params }).then((r) => r.data),
   cancelRun: (runId) => api.post(`/mail-stage/runs/${runId}/cancel`, {}).then((r) => r.data),
   cancelRunningRuns: (payload = {}) =>
-    api.post('/mail-stage/runs/cancel-running', payload, { timeout: 60000 }).then((r) => r.data),
+    api.post('/mail-stage/runs/cancel-running', payload, { timeout: 15000 }).then((r) => r.data),
   listItems: (params = {}) => api.get('/mail-stage/items', { params }).then((r) => r.data),
   listArchive: (params = {}) => api.get('/mail-stage/archive', { params }).then((r) => r.data),
   mailboxFolders: (params = {}) => api.get('/mail-stage/mailbox/folders', { params }).then((r) => r.data),

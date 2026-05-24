@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { contractorsApi, documentsApi, importApi } from '../../lib/api'
 import { ContractorEditDrawer } from '../contractor/ContractorEditDrawer'
+import { DocumentFormRenderer } from '../../features/document-forms/DocumentFormRenderer'
+import { subscheinFormModule } from '../../forms/schein_form'
+import { MatchTrafficLight } from '../mailstage/MatchTrafficLight'
 
 function groupCandidates(candidates) {
   const groups = new Map()
@@ -496,13 +499,24 @@ function CandidateCard({
   const [typeCode, setTypeCode] = useState(extracted.document_type_code || '')
   const [issueDate, setIssueDate] = useState(extracted.issue_date || '')
   const [expiry, setExpiry] = useState(extracted.expiry_date || '')
-  const [schein, setSchein] = useState(extracted.schein_number || '')
+  const [schein, setSchein] = useState(extracted.schein_number || extracted.document_number || '')
+  const [scheinFormValues, setScheinFormValues] = useState({
+    document_number: extracted.schein_number || extracted.document_number || '',
+    entity_id: derived.entity_id || extracted.entity_id || '',
+    contact_id: derived.contact_id || extracted.contact_id || '',
+  })
 
   useEffect(() => {
     setTypeCode(extracted.document_type_code || '')
     setIssueDate(extracted.issue_date || '')
-    setExpiry(extracted.expiry_date || '')
-    setSchein(extracted.schein_number || '')
+    setExpiry(extracted.expiry_date || extracted.valid_until || '')
+    const docNum = extracted.schein_number || extracted.document_number || ''
+    setSchein(docNum)
+    setScheinFormValues({
+      document_number: docNum,
+      entity_id: derived.entity_id || extracted.entity_id || '',
+      contact_id: derived.contact_id || extracted.contact_id || '',
+    })
   }, [
     candidate.id,
     extracted.document_type_code,
@@ -619,12 +633,28 @@ function CandidateCard({
               onChange={(e) => setExpiry(e.target.value)}
             />
           </Field>
-          <Field label="Scheinnummer">
-            <input
-              className="askb-input py-1.5 text-xs"
-              value={schein}
-              onChange={(e) => setSchein(e.target.value)}
+          <Field label="Scheinnummer (document_number)">
+            <DocumentFormRenderer
+              module={subscheinFormModule}
+              values={scheinFormValues}
+              visibleKeys={['document_number', 'entity_id', 'contact_id']}
+              fieldMeta={{
+                entity_id: { validation_state: scheinFormValues.entity_id ? 'filled' : 'empty' },
+                contact_id: { validation_state: scheinFormValues.contact_id ? 'filled' : 'empty' },
+              }}
+              onChange={(key, value) => {
+                setScheinFormValues((prev) => ({ ...prev, [key]: value }))
+                if (key === 'document_number') setSchein(String(value || ''))
+              }}
             />
+            <div className="mt-2 flex gap-4 text-xs">
+              <span className="flex items-center gap-1">
+                Entität <MatchTrafficLight status={scheinFormValues.entity_id ? 'match' : 'no_match'} />
+              </span>
+              <span className="flex items-center gap-1">
+                Kontakt <MatchTrafficLight status={scheinFormValues.contact_id ? 'match' : 'no_match'} />
+              </span>
+            </div>
           </Field>
           <div className="flex flex-wrap gap-2">
             <span className="text-[10px] uppercase tracking-[0.18em] text-text-faint">
@@ -648,7 +678,10 @@ function CandidateCard({
                   document_type_code: typeCode,
                   issue_date: issueDate || null,
                   expiry_date: expiry || null,
-                  schein_number: schein || null,
+                  document_number: scheinFormValues.document_number || schein || null,
+                  schein_number: scheinFormValues.document_number || schein || null,
+                  entity_id: scheinFormValues.entity_id || null,
+                  contact_id: scheinFormValues.contact_id || null,
                   review_status: 'validated',
                 })
               }
@@ -663,7 +696,10 @@ function CandidateCard({
                   document_type_code: typeCode,
                   issue_date: issueDate || null,
                   expiry_date: expiry || null,
-                  schein_number: schein || null,
+                  document_number: scheinFormValues.document_number || schein || null,
+                  schein_number: scheinFormValues.document_number || schein || null,
+                  entity_id: scheinFormValues.entity_id || null,
+                  contact_id: scheinFormValues.contact_id || null,
                   review_status: 'classified',
                 })
               }

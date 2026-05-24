@@ -143,11 +143,39 @@ def test_grabecki_exact_email_p1() -> None:
     db.close()
 
 
+def test_subiekt123_bogdan_subject_override() -> None:
+    db = _session()
+    subject = "Dokument FS 7/2026 od Bogdan Baran WIKPLAST"
+    item = _blank_item(
+        sender_email="no-reply@subiekt123.pl",
+        sender_name="Subiekt 123",
+        subject=subject,
+        attachment_names=["FS_7_2026.pdf"],
+    )
+    result = apply_identity_first_resolution(
+        db,
+        item=item,
+        sender_email=item.sender_email,
+        sender_name=item.sender_name,
+        subject=subject,
+        body_preview="",
+        signature_text=None,
+        attachment_names=["FS_7_2026.pdf"],
+    )
+    assert result["state"] == "resolved"
+    assert "Baran" in str(item.prematch_label or "")
+    assert str(item.prematch_entity_id) != "a962ce22-5ec5-4b9c-beea-b2a2f3d4596b"
+    contact_label = str(item.matching_reasons.get("prematch_contact_label") or "")
+    assert "Bogdan" in contact_label or "Baran" in contact_label
+    db.close()
+
+
 def main() -> None:
     test_gargala_resolves_without_conflict()
     test_biuro_em_duplicate_bindings_detected()
     test_biuro_em_wiatr_fallback_suggestion()
     test_biuro_em_paralusz_fallback_resolves()
+    test_subiekt123_bogdan_subject_override()
     test_negative_direct_sender_inactive()
     test_goia_exact_email_p1()
     test_grabecki_exact_email_p1()

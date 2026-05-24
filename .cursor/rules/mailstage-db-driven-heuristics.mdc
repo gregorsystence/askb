@@ -1,0 +1,46 @@
+---
+description: DB-driven Heuristik — Buzzwords, matching_rules, keine wachsenden Hardcodes
+alwaysApply: true
+---
+
+# Mail-Stage DB-Driven Heuristics (bindend)
+
+Human reference: `docs/db_driven_heuristics.md`  
+Admin UI (Plan S11): `/einstellungen/heuristik`
+
+## DB Source of Truth (SHALL)
+
+| Tabelle | Zweck |
+|---------|-------|
+| `document_types` | code, label, `storage_data_table` |
+| `document_value_buzzwords` | field_key, pattern, weight |
+| `matching_rules` (neu) | conditions/actions JSON, priority, source |
+| `entity_emails` (neu) | Firm emails für Matching |
+| `banking_accounts` (neu) | IBAN/BIC für Matching + Step 7 |
+
+## Ausführungsreihenfolge Regeln (SHALL — frozen bis BLOCK H Parity)
+
+**Bis HM-06 grün + User-Checkpoint gilt exakt diese Kette (SHALL NOT umsortieren):**
+
+1. Bestehende DB-Buzzwords — `match_doc_type_from_buzzwords` (Ist-Pfad unverändert)
+2. Hardcoded `term_catalog` — `email_bool._match_document_type_terms` ~1707–1764 (bleibt aktiv)
+3. Hardcoded `_classify_message_fallback` — FB-01 ~1767–1874 (bleibt aktiv)
+4. `validate_classification_candidate` + `arbitrate_doc_type_signals` (bleibt aktiv)
+5. LLM gated — `heuristic_engine._needs_llm_classify` conf ≥ **0.75**
+6. **`rule_engine.apply_matching_rules`** — **NUR Shadow/Dual-Run** bis Parity; danach **NACH** Schritt 4, **VOR** LLM; **nie vor Schritt 1–4** ohne Freigabe
+
+**Migration (BLOCK H):** Jeder Hardcode-Pfad wird **zusätzlich** in DB gespiegelt — **SHALL NOT** Code entfernen bis `heuristic_parity_smoke.py` 100% Match.
+
+## Lernen aus Korrekturen (SHALL — Ziel S9)
+
+`POST /matching-rules/learn-from-correction` — priority ≥ 300 (nach Legacy-Spiegel 100–299).
+
+## SHALL NOT
+
+- Neue Heuristik nur im Code ohne DB-Eintrag + Admin-Pfad (langfristig)
+- `_classify_message_fallback` / `term_catalog` löschen vor HM-06 grün
+- `rule_engine` **vor** Legacy-Kette setzen
+- Buzzword invalid regex silent skip erweitern (FB-10)
+- LLM als Default statt DB/Bool
+- `generic_doc_bool` für produktive neue doc-types (FB-09)
+- Vendor-spezifische Hardcodes in `email_stage.py` / routes / frontend

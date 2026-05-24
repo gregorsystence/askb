@@ -376,6 +376,54 @@ def main() -> None:
         if not guard_path.is_file():
             violations["contract_checks_failed"].append("classification_read_pdf_guard_missing")
 
+        # R0 rules + docs (mailstage masterplan)
+        for rel in (
+            ".cursor/rules/mailstage-classification-system.mdc",
+            ".cursor/rules/mailstage-commit-system.mdc",
+            ".cursor/rules/mailstage-modularization-standard.mdc",
+            ".cursor/rules/mailstage-db-driven-heuristics.mdc",
+            "docs/classification_fallback_inventory.md",
+            "docs/classification_system.md",
+            "docs/commit_system.md",
+            "docs/modularization_standard.md",
+            "docs/db_driven_heuristics.md",
+            "docs/email_importer_masterplan_traceability.md",
+            "docs/heuristic_migration_inventory.md",
+        ):
+            if not (root / rel).is_file():
+                violations["contract_checks_failed"].append(f"r0_doc_or_rule_missing:{rel}")
+
+        stage1_smoke = root / "backend/scripts/stage1_complete_before_display_smoke.py"
+        if not stage1_smoke.is_file():
+            violations["contract_checks_failed"].append("stage1_complete_before_display_smoke_missing")
+
+        form_parity_smoke = root / "backend/scripts/form_parity_smoke.py"
+        if not form_parity_smoke.is_file():
+            violations["contract_checks_failed"].append("form_parity_smoke_missing")
+
+        heuristic_parity_smoke = root / "backend/scripts/heuristic_parity_smoke.py"
+        if not heuristic_parity_smoke.is_file():
+            violations["contract_checks_failed"].append("heuristic_parity_smoke_missing")
+
+        audit_seeds = root / "backend/scripts/audit_heuristic_seeds.py"
+        if not audit_seeds.is_file():
+            violations["contract_checks_failed"].append("audit_heuristic_seeds_missing")
+
+        # P-04 UX extend-only: EmailImportWizard must keep mapLiveItemToStageRow + table structure
+        if "mapLiveItemToStageRow" not in fe_src:
+            violations["contract_checks_failed"].append("p04_wizard_mapper_missing")
+        if "MailMatchingFieldList" not in fe_src and "StageItemDetailPanel" in fe_src:
+            detail_src = (root / "frontend/src/pages/email_import/StageItemDetailPanel.jsx").read_text(encoding="utf-8")
+            if "MailMatchingFieldList" not in detail_src:
+                violations["contract_checks_failed"].append("p04_matching_panel_missing")
+
+        # Modularization: forms package when present must expose registry
+        forms_registry = root / "backend/app/forms/registry.py"
+        if forms_registry.is_file():
+            fr_src = forms_registry.read_text(encoding="utf-8")
+            if "get_form_module" not in fr_src:
+                violations["contract_checks_failed"].append("forms_registry_missing_get_form_module")
+
         summary = {
             "generated_at": datetime.now(UTC).isoformat(),
             "scanned": len(rows),

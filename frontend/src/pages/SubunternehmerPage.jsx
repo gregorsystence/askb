@@ -4,6 +4,7 @@ import { Card } from '../components/ui/Card'
 import { EmailLink } from '../components/EmailLink'
 import { PencilIcon } from '../features/suppliers/PencilIcon'
 import { contractorContactsApi, contractorsApi, documentsApi } from '../lib/api'
+import { BankingAccountModal } from '../components/banking/BankingAccountModal'
 import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
 
 function StatusBadge({ active }) {
@@ -62,6 +63,11 @@ function readableError(error) {
   if (detail && typeof detail === 'object') return JSON.stringify(detail)
   if (detail) return String(detail)
   return error?.message || 'Unbekannter Fehler'
+}
+
+function contractorDisplayName(contractor) {
+  const label = [contractor?.contractor_first_name, contractor?.contractor_name].filter(Boolean).join(' ')
+  return label || '—'
 }
 
 const CONTRACTOR_EDIT_FIELDS = [
@@ -613,8 +619,9 @@ export function SubunternehmerPage() {
   const [openRows, setOpenRows] = useState({})
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [gapModalContractor, setGapModalContractor] = useState(null)
+  const [bankModalContractorId, setBankModalContractorId] = useState(null)
   const [filters, setFilters] = useState({
-    name: '',
+    lastName: '',
     firstName: '',
     phone: '',
     email: '',
@@ -646,12 +653,12 @@ export function SubunternehmerPage() {
         (filters.status === 'active' && c.contractor_active) ||
         (filters.status === 'inactive' && !c.contractor_active)
 
-      const nameOk = (c.contractor_name || '')
-        .toLowerCase()
-        .includes(filters.name.trim().toLowerCase())
-      const firstNameOk = (c.contractor_first_name || '')
-        .toLowerCase()
-        .includes(filters.firstName.trim().toLowerCase())
+      const lastNameFilter = filters.lastName.trim().toLowerCase()
+      const firstNameFilter = filters.firstName.trim().toLowerCase()
+      const lastNameOk =
+        !lastNameFilter || (c.contractor_name || '').toLowerCase().includes(lastNameFilter)
+      const firstNameOk =
+        !firstNameFilter || (c.contractor_first_name || '').toLowerCase().includes(firstNameFilter)
       const phoneOk = (c.contractor_phone || '')
         .toLowerCase()
         .includes(filters.phone.trim().toLowerCase())
@@ -659,7 +666,7 @@ export function SubunternehmerPage() {
         .toLowerCase()
         .includes(filters.email.trim().toLowerCase())
 
-      return statusOk && nameOk && firstNameOk && phoneOk && emailOk
+      return statusOk && lastNameOk && firstNameOk && phoneOk && emailOk
     })
   }, [data, filters])
 
@@ -749,11 +756,10 @@ export function SubunternehmerPage() {
 
           <section className="askb-card p-0">
             <div className="overflow-x-auto">
-              <table className="min-w-[1380px] w-full border-collapse text-sm">
+              <table className="min-w-[1280px] w-full border-collapse text-sm">
                 <thead className="bg-bg-elev/60 text-text-muted">
                   <tr className="border-b border-border-glow text-[10px] uppercase tracking-[0.22em]">
-                    <th className="px-3 py-2 text-left">Name</th>
-                    <th className="px-3 py-2 text-left">Vorname</th>
+                    <th className="px-3 py-2 text-left">Vorname Nachname</th>
                     <th className="px-3 py-2 text-left">Telefon</th>
                     <th className="px-3 py-2 text-left">E-Mail</th>
                     <th className="px-3 py-2 text-left">Start</th>
@@ -764,20 +770,20 @@ export function SubunternehmerPage() {
                   </tr>
                   <tr className="border-b border-border-glow bg-bg-base/40">
                     <th className="px-2 py-2">
-                      <input
-                        className="askb-input py-1.5 text-xs"
-                        value={filters.name}
-                        onChange={(e) => updateFilter('name', e.target.value)}
-                        placeholder="Filter Name"
-                      />
-                    </th>
-                    <th className="px-2 py-2">
-                      <input
-                        className="askb-input py-1.5 text-xs"
-                        value={filters.firstName}
-                        onChange={(e) => updateFilter('firstName', e.target.value)}
-                        placeholder="Filter Vorname"
-                      />
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          className="askb-input py-1.5 text-xs"
+                          value={filters.firstName}
+                          onChange={(e) => updateFilter('firstName', e.target.value)}
+                          placeholder="Vorname"
+                        />
+                        <input
+                          className="askb-input py-1.5 text-xs"
+                          value={filters.lastName}
+                          onChange={(e) => updateFilter('lastName', e.target.value)}
+                          placeholder="Nachname"
+                        />
+                      </div>
                     </th>
                     <th className="px-2 py-2">
                       <input
@@ -840,6 +846,7 @@ export function SubunternehmerPage() {
                         activeSaving={toggleActiveMutation.isPending}
                         onSaveField={saveField}
                         docTypeMap={docTypeMap}
+                        onOpenBankModal={() => setBankModalContractorId(item.id)}
                       />
                     )
                   })}
@@ -852,6 +859,14 @@ export function SubunternehmerPage() {
             <Card title="Keine Eintraege">
               <p className="text-sm text-text-muted">Keine Subunternehmer fuer den Filter gefunden.</p>
             </Card>
+          )}
+
+          {bankModalContractorId && (
+            <BankingAccountModal
+              ownerKind="subunternehmer"
+              ownerId={bankModalContractorId}
+              onClose={() => setBankModalContractorId(null)}
+            />
           )}
 
           {gapModalContractor && (
@@ -989,6 +1004,7 @@ function FragmentRows({
   activeSaving,
   onSaveField,
   docTypeMap,
+  onOpenBankModal,
 }) {
   const docsQuery = useQuery({
     queryKey: ['contractor-docs', contractor.id],
@@ -1120,8 +1136,7 @@ function FragmentRows({
         className="cursor-pointer border-b border-border-glow/50 hover:bg-bg-elev/30"
         onClick={onToggle}
       >
-        <td className="px-3 py-2 text-text-primary">{contractor.contractor_name || '—'}</td>
-        <td className="px-3 py-2 text-text-primary">{contractor.contractor_first_name || '—'}</td>
+        <td className="px-3 py-2 text-text-primary">{contractorDisplayName(contractor)}</td>
         <td className="px-3 py-2 text-text-primary">{contractor.contractor_phone || '—'}</td>
         <td className="px-3 py-2">
           <EmailLink email={contractor.contractor_email} stopPropagation />
@@ -1163,7 +1178,7 @@ function FragmentRows({
 
       {isOpen && (
         <tr className="border-b border-border-glow/50 bg-bg-elev/30">
-          <td colSpan={9} className="px-3 py-3">
+          <td colSpan={8} className="px-3 py-3">
             <div className="grid gap-4 xl:grid-cols-[52%_48%]">
               <div className="rounded border border-border-glow bg-bg-base/30 p-2.5">
                 <p className="text-[9px] uppercase tracking-[0.16em] text-text-faint">Scheine & Nachweise</p>
@@ -1272,6 +1287,18 @@ function FragmentRows({
                 <div className="grid gap-1 md:grid-cols-3">
                   {CONTRACTOR_EDIT_FIELDS.map((field) => renderEditableField(field))}
                 </div>
+                {onOpenBankModal ? (
+                  <button
+                    type="button"
+                    className="mt-3 rounded border border-accent-soft/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary"
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      onOpenBankModal()
+                    }}
+                  >
+                    Bankverbindung hinzufügen
+                  </button>
+                ) : null}
                 <ContractorContactsPanel contractorId={contractor.id} onNotice={onNotice} />
                 <ContractorPortraitBlock contractor={contractor} onNotice={onNotice} />
               </div>
@@ -1288,7 +1315,7 @@ function FragmentRows({
         initialDocumentTypeCode={docTypeMap.get(String(reclassifyDoc?.document_type_id || ''))?.code || ''}
         initialEntityKind="subunternehmer"
         initialPrematchEntityId={contractor.id}
-        initialPrematchLabel={`${contractor.contractor_name} ${contractor.contractor_first_name || ''}`.trim()}
+        initialPrematchLabel={[contractor.contractor_first_name, contractor.contractor_name].filter(Boolean).join(' ')}
         onApplied={() => docsQuery.refetch()}
       />
     </>

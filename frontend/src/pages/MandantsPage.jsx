@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { mandantBanksApi, mandantContactsApi, mandantsApi } from '../lib/api'
+import { bankingAccountsApi, mandantContactsApi, mandantsApi } from '../lib/api'
+import { BankingAccountModal } from '../components/banking/BankingAccountModal'
+import { EntityEmailsEditor } from '../components/entity/EntityEmailsEditor'
 import { EmailLink } from '../components/EmailLink'
 
 function emptyForm() {
@@ -15,21 +17,6 @@ function emptyForm() {
     notes: '',
     email_domain: '',
   }
-}
-
-function emptyBankForm() {
-  return {
-    bankname: '',
-    blz: '',
-    iban: '',
-    kontonummer: '',
-    adresse: '',
-    bank_aktiv: true,
-  }
-}
-
-function bankSaveLabel(selectedBankId) {
-  return selectedBankId ? 'Bankverbindung speichern' : 'Bankverbindung anlegen'
 }
 
 function emptyContactForm() {
@@ -93,9 +80,8 @@ export function MandantsPage() {
   const [editingId, setEditingId] = useState(null)
   const [form, setForm] = useState(emptyForm)
   const [contactForm, setContactForm] = useState(emptyContactForm)
-  const [bankForm, setBankForm] = useState(emptyBankForm)
   const [selectedContactId, setSelectedContactId] = useState(null)
-  const [selectedBankId, setSelectedBankId] = useState(null)
+  const [bankModalMandantId, setBankModalMandantId] = useState(null)
   const [notice, setNotice] = useState('')
 
   const mandantsQuery = useQuery({
@@ -110,8 +96,9 @@ export function MandantsPage() {
   })
 
   const banksQuery = useQuery({
-    queryKey: ['mandant-banks-all'],
-    queryFn: () => mandantBanksApi.list(),
+    queryKey: ['banking-accounts', 'mandant', editingId],
+    queryFn: () => bankingAccountsApi.list({ owner_kind: 'mandant', owner_id: editingId }),
+    enabled: Boolean(editingId && editingId !== 'new'),
   })
 
   const contactsByMandant = useMemo(() => {
@@ -127,18 +114,7 @@ export function MandantsPage() {
     return map
   }, [contactsQuery.data])
 
-  const banksByMandant = useMemo(() => {
-    const map = new Map()
-    for (const bank of banksQuery.data || []) {
-      const key = String(bank.mandant_id)
-      if (!map.has(key)) map.set(key, [])
-      map.get(key).push(bank)
-    }
-    for (const list of map.values()) {
-      list.sort((a, b) => String(a.bankname || '').localeCompare(String(b.bankname || ''), 'de'))
-    }
-    return map
-  }, [banksQuery.data])
+  const editingBanks = banksQuery.data || []
 
   const editingRow = useMemo(() => {
     if (!editingId || editingId === 'new') return null
@@ -149,17 +125,14 @@ export function MandantsPage() {
     setEditingId(null)
     setForm(emptyForm())
     setContactForm(emptyContactForm())
-    setBankForm(emptyBankForm())
     setSelectedContactId(null)
-    setSelectedBankId(null)
+    setBankModalMandantId(null)
   }
 
   function startEdit(row) {
     setEditingId(row.id)
     setSelectedContactId(null)
-    setSelectedBankId(null)
     setContactForm(emptyContactForm())
-    setBankForm(emptyBankForm())
     setForm({
       company_name: row.company_name || '',
       street: row.street || '',
@@ -177,9 +150,8 @@ export function MandantsPage() {
     setEditingId('new')
     setForm(emptyForm())
     setContactForm(emptyContactForm())
-    setBankForm(emptyBankForm())
     setSelectedContactId(null)
-    setSelectedBankId(null)
+    setBankModalMandantId(null)
   }
 
   const createMutation = useMutation({
@@ -230,28 +202,6 @@ export function MandantsPage() {
       setContactForm(emptyContactForm())
       setSelectedContactId(null)
       qc.invalidateQueries({ queryKey: ['mandant-contacts-all'] })
-    },
-    onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
-  })
-
-  const createBankMutation = useMutation({
-    mutationFn: (payload) => mandantBanksApi.create(payload),
-    onSuccess: () => {
-      setNotice('Bankverbindung angelegt.')
-      setBankForm(emptyBankForm())
-      setSelectedBankId(null)
-      qc.invalidateQueries({ queryKey: ['mandant-banks-all'] })
-    },
-    onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
-  })
-
-  const updateBankMutation = useMutation({
-    mutationFn: ({ id, payload }) => mandantBanksApi.update(id, payload),
-    onSuccess: () => {
-      setNotice('Bankverbindung gespeichert.')
-      setBankForm(emptyBankForm())
-      setSelectedBankId(null)
-      qc.invalidateQueries({ queryKey: ['mandant-banks-all'] })
     },
     onError: (err) => setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`),
   })
@@ -323,44 +273,8 @@ export function MandantsPage() {
     }
   }
 
-  async function saveBank() {
-    if (editingId === 'new') {
-      setNotice('Bitte zuerst den Mandanten anlegen, bevor Bankverbindungen gespeichert werden.')
-      return
-    }
-    const mandantId = editingRow?.id
-    if (!mandantId) {
-      setNotice('Mandant nicht gefunden. Bitte Bearbeitung erneut öffnen.')
-      return
-    }
-    if (!bankForm.bankname.trim()) {
-      setNotice('Bitte Bankname angeben.')
-      return
-    }
-    const payload = {
-      mandant_id: mandantId,
-      bankname: bankForm.bankname.trim(),
-      blz: bankForm.blz.trim() || null,
-      iban: bankForm.iban.trim() || null,
-      kontonummer: bankForm.kontonummer.trim() || null,
-      adresse: bankForm.adresse.trim() || null,
-      bank_aktiv: Boolean(bankForm.bank_aktiv),
-    }
-    try {
-      if (selectedBankId) {
-        await updateBankMutation.mutateAsync({ id: selectedBankId, payload })
-      } else {
-        await createBankMutation.mutateAsync(payload)
-      }
-    } catch (err) {
-      setNotice(`Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
-    }
-  }
-
   const editingContacts = editingRow ? contactsByMandant.get(String(editingRow.id)) || [] : []
-  const editingBanks = editingRow ? banksByMandant.get(String(editingRow.id)) || [] : []
   const contactSavePending = createContactMutation.isPending || updateContactMutation.isPending
-  const bankSavePending = createBankMutation.isPending || updateBankMutation.isPending
   const mandantSavePending = createMutation.isPending || updateMutation.isPending
 
   return (
@@ -525,37 +439,23 @@ export function MandantsPage() {
 
                     <hr className="border-border-glow/40" />
 
+                    <EntityEmailsEditor ownerKind="mandant" ownerId={editingId !== 'new' ? editingId : null} />
+
+                    <hr className="border-border-glow/40" />
+
                     <div>
                       <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Bankverbindungen</p>
-                      <BanksTable
-                        banks={editingBanks}
-                        selectedBankId={selectedBankId}
-                        onRowClick={(bank) => {
-                          setSelectedBankId(bank.id)
-                          setBankForm({
-                            bankname: bank.bankname || '',
-                            blz: bank.blz || '',
-                            iban: bank.iban || '',
-                            kontonummer: bank.kontonummer || '',
-                            adresse: bank.adresse || '',
-                            bank_aktiv: Boolean(bank.bank_aktiv),
-                          })
-                        }}
-                      />
+                      <BanksTable banks={editingBanks} />
+                      {editingId !== 'new' ? (
+                        <button
+                          type="button"
+                          className="mt-3 rounded border border-accent-soft/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary"
+                          onClick={() => setBankModalMandantId(editingId)}
+                        >
+                          Bankverbindung hinzufügen
+                        </button>
+                      ) : null}
                     </div>
-
-                    <BankEditor
-                      bankForm={bankForm}
-                      setBankForm={setBankForm}
-                      selectedBankId={selectedBankId}
-                      onNewBank={() => {
-                        setSelectedBankId(null)
-                        setBankForm(emptyBankForm())
-                      }}
-                      onSave={saveBank}
-                      saveDisabled={!bankForm.bankname.trim() || bankSavePending}
-                      saveLabel={bankSaveLabel(selectedBankId)}
-                    />
                   </div>
                 )}
               </article>
@@ -566,11 +466,23 @@ export function MandantsPage() {
       </section>
 
       {notice && <p className="text-xs text-text-muted">{notice}</p>}
+
+      {bankModalMandantId && (
+        <BankingAccountModal
+          ownerKind="mandant"
+          ownerId={bankModalMandantId}
+          onClose={() => setBankModalMandantId(null)}
+          onSaved={() => {
+            qc.invalidateQueries({ queryKey: ['banking-accounts', 'mandant', bankModalMandantId] })
+            setNotice('Bankverbindung gespeichert.')
+          }}
+        />
+      )}
     </div>
   )
 }
 
-function BanksTable({ banks, onRowClick, selectedBankId = null }) {
+function BanksTable({ banks }) {
   if (!banks.length) {
     return <p className="mt-2 text-xs text-text-muted">Keine Bankverbindungen hinterlegt.</p>
   }
@@ -588,77 +500,15 @@ function BanksTable({ banks, onRowClick, selectedBankId = null }) {
         </thead>
         <tbody>
           {banks.map((bank) => (
-            <tr
-              key={bank.id}
-              className={`border-b border-border-glow/20 text-text-primary ${onRowClick ? 'cursor-pointer hover:bg-bg-base/40' : ''} ${String(selectedBankId) === String(bank.id) ? 'bg-accent-soft/10' : ''}`}
-              onClick={onRowClick ? () => onRowClick(bank) : undefined}
-            >
+            <tr key={bank.id} className="border-b border-border-glow/20 text-text-primary">
               <td className="px-1 py-2 align-top">{bank.bankname || '—'}</td>
               <td className="px-1 py-2 align-top break-all">{bank.iban || '—'}</td>
               <td className="px-1 py-2 align-top">{bank.blz || '—'}</td>
-              <td className="px-1 py-2 align-top">{bank.bank_aktiv ? 'ja' : 'nein'}</td>
+              <td className="px-1 py-2 align-top">{bank.is_active !== false ? 'ja' : 'nein'}</td>
             </tr>
           ))}
         </tbody>
       </table>
-    </div>
-  )
-}
-
-function BankEditor({
-  bankForm,
-  setBankForm,
-  selectedBankId,
-  onNewBank,
-  onSave,
-  saveDisabled,
-  saveLabel,
-}) {
-  return (
-    <div className="rounded border border-border-glow/40 bg-bg-base/20 p-3">
-      <div className="flex flex-wrap gap-2">
-        {selectedBankId && (
-          <button
-            type="button"
-            className="rounded border border-border-glow/60 px-3 py-1 text-[10px] uppercase tracking-[0.16em] text-text-muted"
-            onClick={onNewBank}
-          >
-            Bankverbindung hinzufügen
-          </button>
-        )}
-      </div>
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <FormInput label="Bankname" value={bankForm.bankname} onChange={(v) => setBankForm((p) => ({ ...p, bankname: v }))} />
-        <FormInput label="IBAN" value={bankForm.iban} onChange={(v) => setBankForm((p) => ({ ...p, iban: v }))} />
-        <FormInput label="BLZ" value={bankForm.blz} onChange={(v) => setBankForm((p) => ({ ...p, blz: v }))} />
-        <FormInput label="Kontonummer" value={bankForm.kontonummer} onChange={(v) => setBankForm((p) => ({ ...p, kontonummer: v }))} />
-        <label className="sm:col-span-2 flex flex-col gap-1">
-          <span className="text-xs uppercase tracking-[0.18em] text-text-muted">Adresse</span>
-          <textarea
-            className="askb-input min-h-[70px]"
-            value={bankForm.adresse}
-            onChange={(event) => setBankForm((p) => ({ ...p, adresse: event.target.value }))}
-          />
-        </label>
-        <label className="flex items-center gap-2 text-sm text-text-primary">
-          <input
-            type="checkbox"
-            checked={Boolean(bankForm.bank_aktiv)}
-            onChange={(e) => setBankForm((p) => ({ ...p, bank_aktiv: e.target.checked }))}
-          />
-          Aktiv
-        </label>
-      </div>
-      <div className="mt-4">
-        <button
-          type="button"
-          className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.18em]"
-          disabled={saveDisabled}
-          onClick={onSave}
-        >
-          {saveLabel}
-        </button>
-      </div>
     </div>
   )
 }

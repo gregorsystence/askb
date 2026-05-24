@@ -57,7 +57,11 @@ const MAIL_CLASSIFICATION_BUCKET = {
   purchase_order: 'email_bestellungen',
   contract: 'email_organisation',
   bank_statement: 'email_organisation',
+  other_proof: 'email_organisation',
+  other: 'email_organisation',
 }
+
+const DEFAULT_MAIL_CLASSIFICATION_FALLBACK = 'email_organisation'
 
 const MAIL_CLASSIFICATION_FALLBACK_LABELS = {
   abwesenheitsnotiz: 'Abwesenheitsnotiz',
@@ -79,7 +83,7 @@ export function coerceMailClassificationCode(documentTypes = [], code) {
   const row = (documentTypes || []).find((dt) => String(dt.code || '').trim() === normalized)
   const storage = String(row?.storage_data_table || row?.storage_target_table || '').toLowerCase()
   if (storage === 'documents_email') return normalized
-  return MAIL_CLASSIFICATION_BUCKET[normalized] || ''
+  return MAIL_CLASSIFICATION_BUCKET[normalized] || DEFAULT_MAIL_CLASSIFICATION_FALLBACK
 }
 
 /** Resolve mail-level classification code for selects and ampel (preview → reasons → coerce). */

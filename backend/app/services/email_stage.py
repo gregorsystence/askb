@@ -23,6 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, object_session
 
 from app.core.config import get_settings
+from app.core.db import SessionLocal
 from app.models.contractor import Contractor
 from app.models.contractor_contact import ContractorContact
 from app.models.customer import Customer
@@ -4006,6 +4007,7 @@ def _live_mail_upsert(
     mail_state: str,
     in_stage: bool | None = None,
     stage_item_id: str | None = None,
+    clear_stage_item_id: bool = False,
     stage_match_reason: str | None = None,
 ) -> None:
     state = _ensure_run_live_state(run_id=run_id, mailbox=mailbox)
@@ -4045,7 +4047,9 @@ def _live_mail_upsert(
             mail_row["list_seq"] = state["list_seq_counter"]
         if in_stage is not None:
             mail_row["in_stage"] = bool(in_stage)
-        if stage_item_id is not None:
+        if clear_stage_item_id:
+            mail_row["stage_item_id"] = None
+        elif stage_item_id is not None:
             mail_row["stage_item_id"] = stage_item_id
         if stage_match_reason is not None:
             mail_row["stage_match_reason"] = stage_match_reason
@@ -4376,6 +4380,79 @@ def _active_staging_queue_row_ids(db: Session, *, mailbox: str) -> set[UUID]:
         )
     ).scalars().all()
     return {row for row in rows}
+
+
+def _reset_orphaned_staging_queue_rows(
+    db: Session,
+    *,
+    mailbox: str,
+    max_age_minutes: int = 15,
+) -> int:
+    """Reset queue rows stuck in staging after crash/restart (never delete)."""
+    del db
+    cutoff = datetime.now(UTC) - timedelta(minutes=max(1, int(max_age_minutes)))
+    read_session = SessionLocal()
+    try:
+        active_ids = _active_staging_queue_row_ids(read_session, mailbox=mailbox)
+        rows = read_session.execute(
+            select(MailToClassify.id, MailToClassify.updated_at).where(
+                MailToClassify.mailbox == mailbox,
+                MailToClassify.status == "staging",
+            )
+        ).all()
+    finally:
+        read_session.close()
+
+    reset_ids: list[UUID] = []
+    for row_id, updated_at in rows:
+        if row_id in active_ids:
+            continue
+        if updated_at is not None and updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=UTC)
+        if updated_at is not None and updated_at >= cutoff:
+            continue
+        reset_ids.append(row_id)
+    if not reset_ids:
+        return 0
+
+    write_session = SessionLocal()
+    try:
+        write_session.execute(text("SET LOCAL lock_timeout = '2s'"))
+        result = write_session.execute(
+            text(
+                """
+                UPDATE mail_to_classify AS q
+                SET status = 'pending',
+                    last_error = NULL,
+                    updated_at = NOW()
+                FROM (
+                    SELECT id
+                    FROM mail_to_classify
+                    WHERE mailbox = :mailbox
+                      AND status = 'staging'
+                      AND id = ANY(CAST(:ids AS uuid[]))
+                    FOR UPDATE SKIP LOCKED
+                ) AS locked
+                WHERE q.id = locked.id
+                """
+            ),
+            {"mailbox": mailbox, "ids": reset_ids},
+        )
+        write_session.commit()
+        reset_count = int(result.rowcount or 0)
+    except Exception:
+        write_session.rollback()
+        return 0
+    finally:
+        write_session.close()
+
+    if reset_count:
+        logger.info(
+            "queue-staging-recovery: reset %s orphaned staging rows mailbox=%s",
+            reset_count,
+            mailbox,
+        )
+    return reset_count
 
 
 def _reconcile_queue_against_documents_emails(
@@ -4769,6 +4846,8 @@ def _finalize_stage_run_after_ingest(db: Session, *, run_id: UUID) -> MailStageR
 def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> MailStageRun:
     max_messages = max(1, min(int(top), 200))
     run = get_stage_run(db, run_id)
+    _reset_orphaned_staging_queue_rows(db, mailbox=run.mailbox)
+    db.commit()
     client = GraphMailClient()
     _live_phase_reason(run_id=run.id, mailbox=run.mailbox, reason="queue_ingest_start")
     pending_rows = db.execute(
@@ -4810,7 +4889,7 @@ def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> M
                     received_at=queue_row.received_at.isoformat() if queue_row.received_at else None,
                     mail_state="already_committed",
                     in_stage=False,
-                    stage_item_id=None,
+                    clear_stage_item_id=True,
                     stage_match_reason="documents_email_committed",
                 )
                 continue
@@ -4979,12 +5058,10 @@ def cancel_running_runs(
         is_stale, _ = _run_stale_info(run, stale_after_seconds=stale_after_seconds)
         if stale_only and not is_stale:
             continue
-        run.status = "cancelled"
-        run.finished_at = datetime.now(UTC)
-        run.last_error = reason
-        cancelled.append(str(run.id))
-    if cancelled:
-        db.commit()
+        if _force_cancel_run_row(run.id, reason=reason, mailbox=str(run.mailbox or "")):
+            cancelled.append(str(run.id))
+    if cancelled and mailbox:
+        _force_reset_staging_for_mailbox(mailbox=mailbox)
     return {
         "ok": True,
         "stale_only": stale_only,
@@ -4992,6 +5069,88 @@ def cancel_running_runs(
         "cancelled": len(cancelled),
         "cancelled_run_ids": cancelled,
     }
+
+
+def _force_cancel_run_row(run_id: UUID, *, reason: str, mailbox: str = "") -> bool:
+    """Cancel one run row on a fresh DB session so ingest locks cannot block API requests."""
+    session = SessionLocal()
+    try:
+        session.execute(text("SET LOCAL lock_timeout = '3s'"))
+        result = session.execute(
+            text(
+                """
+                UPDATE mail_stage_runs
+                SET status = 'cancelled',
+                    finished_at = NOW(),
+                    last_error = :reason,
+                    updated_at = NOW()
+                WHERE id = :run_id
+                  AND status IN ('running', 'queued', 'paused')
+                """
+            ),
+            {"run_id": str(run_id), "reason": str(reason or "cancelled")[:2000]},
+        )
+        session.commit()
+        if int(result.rowcount or 0) > 0:
+            resolved_mailbox = str(mailbox or "").strip() or str(
+                session.execute(
+                    select(MailStageRun.mailbox).where(MailStageRun.id == run_id).limit(1)
+                ).scalar_one_or_none()
+                or ""
+            )
+            _live_finish_run(run_id=run_id, mailbox=resolved_mailbox, reason="cancelled")
+            return True
+        return False
+    except Exception:
+        session.rollback()
+        return False
+    finally:
+        session.close()
+
+
+def _force_reset_staging_for_mailbox(*, mailbox: str) -> int:
+    """Reset staging queue rows without blocking on ingest row locks."""
+    session = SessionLocal()
+    try:
+        session.execute(text("SET LOCAL lock_timeout = '2s'"))
+        result = session.execute(
+            text(
+                """
+                UPDATE mail_to_classify AS q
+                SET status = 'pending',
+                    last_error = NULL,
+                    updated_at = NOW()
+                FROM (
+                    SELECT id
+                    FROM mail_to_classify
+                    WHERE mailbox = :mailbox
+                      AND status = 'staging'
+                    FOR UPDATE SKIP LOCKED
+                ) AS locked
+                WHERE q.id = locked.id
+                """
+            ),
+            {"mailbox": mailbox},
+        )
+        session.commit()
+        return int(result.rowcount or 0)
+    except Exception:
+        session.rollback()
+        return 0
+    finally:
+        session.close()
+
+
+def _reset_staging_for_mailbox(db: Session, *, mailbox: str) -> int:
+    del db
+    return _force_reset_staging_for_mailbox(mailbox=mailbox)
+
+
+def _run_cancel_requested(db: Session, *, run_id: UUID) -> bool:
+    status = db.execute(
+        select(MailStageRun.status).where(MailStageRun.id == run_id).limit(1)
+    ).scalar_one_or_none()
+    return str(status or "") in {"paused", "cancelled"}
 
 
 def build_run_live_log(*, run_id: UUID) -> dict[str, Any]:
@@ -5770,6 +5929,12 @@ def _ingest_single_mail_into_stage(
             )
 
         # Step 6: OCR enrichment (text-first rule inside helper)
+        if _run_cancel_requested(db, run_id=run.id):
+            if queue_row is not None:
+                queue_row.status = "pending"
+                queue_row.last_error = None
+            db.commit()
+            return
         if not bool(item.has_attachments) or int(item.attachment_count or 0) == 0:
             _live_mail_check_update(
                 run_id=run.id,
@@ -11734,6 +11899,19 @@ def _commit_stage_item_strict(
     process_pending_sharepoint_order_copies(db, limit=10)
     process_pending_sharepoint_bank_statement_copies(db, limit=10)
     _cleanup_mail_to_classify_on_commit(db, mailbox=item.mailbox, message_id=item.message_id)
+    if item.run_id and item.message_id:
+        _live_mail_upsert(
+            run_id=item.run_id,
+            mailbox=item.mailbox,
+            message_id=item.message_id,
+            subject=item.subject,
+            sender=item.sender_email or item.sender_name,
+            received_at=str(item.received_at or "").strip() or None,
+            mail_state="already_committed",
+            in_stage=False,
+            clear_stage_item_id=True,
+            stage_match_reason="stage_committed",
+        )
     stage_paths = _collect_stage_attachment_paths(db, item_id=item.id)
     _hard_delete_stage_runtime_data(db, item_id=item.id)
     _cleanup_stage_files(stage_paths)

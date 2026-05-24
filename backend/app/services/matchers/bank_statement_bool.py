@@ -8,8 +8,8 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.models.banking_account import BankingAccount
 from app.models.mandant import Mandant
-from app.models.mandant_bank import MandantBank
 from app.services.matchers.types import Decision, InputContext
 
 _STATEMENT_LABELS = (
@@ -119,13 +119,14 @@ def _match_bank(
     iban: str | None,
     text: str,
     mandant_id: UUID | None,
-) -> MandantBank | None:
-    stmt = select(MandantBank).where(
-        MandantBank.deleted_at.is_(None),
-        MandantBank.bank_aktiv.is_(True),
+) -> BankingAccount | None:
+    stmt = select(BankingAccount).where(
+        BankingAccount.deleted_at.is_(None),
+        BankingAccount.is_active.is_(True),
+        BankingAccount.owner_kind == "mandant",
     )
     if mandant_id is not None:
-        stmt = stmt.where(MandantBank.mandant_id == mandant_id)
+        stmt = stmt.where(BankingAccount.owner_id == mandant_id)
     rows = db.execute(stmt).scalars().all()
     if not rows:
         return None

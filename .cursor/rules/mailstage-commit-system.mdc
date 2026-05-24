@@ -1,0 +1,48 @@
+---
+description: Bindendes Commit-System Mail-Stage (separater Engine, Gates, Verbote)
+alwaysApply: true
+---
+
+# Mail-Stage Commit System (bindend)
+
+Human reference: `docs/commit_system.md`  
+Ergänzt `mailstage-classification-system.mdc` (Steps 1–6 enthalten kein Commit).
+
+## Commit ist separater Engine
+
+| Schritt | Funktion | Datei |
+|---------|----------|-------|
+| Route | `commit_for_doctype` | `commit_route.py` ~24 |
+| Invoice | `commit_invoice_document` | `commit_invoice.py` |
+| Scheine | `commit_subscheine_document` | `commit_subscheine.py` |
+| Batch (Ziel) | `execute_commit_bundle` | `forms/orchestrator.py` |
+| Stage delegate | `_sync_invoice_documents_from_stage_item` | `email_stage.py` → delegiert |
+
+## Commit-Ablauf (SHALL)
+
+1. Step-7 enrichments nur wenn `approved` (`add_account_data` / `add_contact_data`)
+2. `FormModule.build_submit_plan` → `CommitStep[]`
+3. Pro Anhang: `commit_for_doctype(decision, target, user_fields)`
+4. Nach Erfolg: hard delete stage runtime rows (`mail_stage_items`, `mail_stage_attachments`)
+
+## Gate BL-01 (SHALL — Änderung nur mit User-Freigabe)
+
+`_commit_gate` (`commit_invoice.py` ~26): Commit nur wenn `finalize_contract_complete` und keine `blocking_reasons`.
+
+Preview **SHALL** exposen: `commit_eligible`, `blocking_reasons`, `edge_case_report`, `missing_for_100_percent`.
+
+## SHALL NOT
+
+- Commit in Classification/Prefill Steps 1–6
+- Party fields aus OCR/LLM als finale Master-Quelle (DB master after match)
+- `commit_for_doctype` bypass
+- Silent `skipped=True` ohne API-Fehler/Notice (BL-04 `commit_route.py` ~58)
+- Neue `commit_eligible=false` Gates ohne User-Freigabe + sichtbare UX
+- Incomplete data committen und auf `invoice_correct=false` verlassen
+- Functional blockers in `batch_commit_stage_items` (siehe `check_mailstage_best_practice_guards.py`)
+
+## SHALL
+
+- Alle doc-type commits über `commit_for_doctype` (Symmetrie zu `evaluate_for_doctype`)
+- Unsupported doc-type: Fehler/Notice an Client, nicht silent skip
+- Batch: Frontend `runSequentialCommit` patch dann commit (`EmailImportWizardPage.jsx`)

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { customerContactsApi, customersApi } from '../lib/api'
+import { BankingAccountModal } from '../components/banking/BankingAccountModal'
 import { EmailLink } from '../components/EmailLink'
 import { PencilIcon } from '../features/suppliers/PencilIcon'
 import { NotesBlock } from './customers/customerNotes'
@@ -49,6 +50,7 @@ export function CustomersPage() {
   const [contactEditForm, setContactEditForm] = useState(null)
   const [expandedContactForms, setExpandedContactForms] = useState({})
   const [showCreateForm, setShowCreateForm] = useState(false)
+  const [bankModalCustomerId, setBankModalCustomerId] = useState(null)
   const [notice, setNotice] = useState('')
 
   const customersQuery = useQuery({
@@ -293,6 +295,13 @@ export function CustomersPage() {
                         >
                           Kundendaten speichern
                         </button>
+                        <button
+                          type="button"
+                          className="mt-2 w-full rounded border border-accent-soft/60 px-3 py-2 text-[10px] uppercase tracking-[0.16em] text-text-primary"
+                          onClick={() => setBankModalCustomerId(row.id)}
+                        >
+                          Bankverbindung
+                        </button>
                       </div>
                     )}
                   </div>
@@ -438,6 +447,14 @@ export function CustomersPage() {
             )
           })}
         </section>
+      )}
+
+      {bankModalCustomerId && (
+        <BankingAccountModal
+          ownerKind="kunde"
+          ownerId={bankModalCustomerId}
+          onClose={() => setBankModalCustomerId(null)}
+        />
       )}
 
       {notice && <p className="text-xs text-text-muted">{notice}</p>}

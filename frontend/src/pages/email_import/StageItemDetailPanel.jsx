@@ -1,6 +1,7 @@
 import { TruncatedMessageId } from './TruncatedMessageId'
 import { InvoicePreviewBlock } from './InvoicePreviewBlock'
 import { MailBodyView } from '../../tools/email/MailBodyView'
+import { MailMatchingFieldList } from '../../components/mailstage/MailMatchingFieldList'
 
 const MATCHING_HIERARCHY_STEPS = [
   { key: 'mail', label: 'Mail' },
@@ -135,6 +136,10 @@ export function StageItemDetailPanel({ row, hierarchyStep, research, classificat
               Doc-Type Terms: {docTerms.code || '—'} ({(docTerms.hits || []).join(', ') || 'no-hits'})
             </p>
           </div>
+
+          {classificationBundle?.mail_matching_preview ? (
+            <MailMatchingFieldList preview={classificationBundle.mail_matching_preview} scope="mail" />
+          ) : null}
 
           {research && (
             <>
