@@ -34,7 +34,7 @@ from app.services.matchers.doc_type_buzzwords import (
 from app.services.matchers.types import MailContext, MailDecision
 from app.services.text_extraction import detect_document_type_with_llm
 
-_IDENTITY_RESOLUTION_VERSION = 3
+_IDENTITY_RESOLUTION_VERSION = 4
 _DOC_TYPE_CODES_CACHE: dict[int, tuple[list[str], list[str]]] = {}
 
 
@@ -1093,12 +1093,46 @@ def choose_identity_candidate(
     attachment_names: list[str] | None = None,
     invoice_entity_kind_hint: str | None = None,
     classification_hint: str | None = None,
+    db: Session | None = None,
+    probe_email: str | None = None,
+    body_preview: str | None = None,
+    attachment_texts: list[str] | None = None,
 ) -> tuple[dict[str, Any] | None, bool]:
     if not candidates:
         return None, False
     exact = [c for c in candidates if str(c.get("source") or "") == "exact_email"]
     if exact:
-        return pick_p1_identity_candidate(exact)
+        best, has_conflict = pick_p1_identity_candidate(exact)
+        if has_conflict:
+            if db is not None:
+                from app.services.matchers.identity_fallback import (
+                    detect_duplicate_email_bindings,
+                    disambiguate_shared_contact_bindings,
+                )
+
+                if detect_duplicate_email_bindings(exact):
+                    disambig = disambiguate_shared_contact_bindings(
+                        db,
+                        bindings=exact,
+                        probe_email=probe_email,
+                        subject=subject,
+                        body_preview=body_preview,
+                        attachment_names=list(attachment_names or []),
+                        attachment_texts=list(attachment_texts or []),
+                        classification_hint=classification_hint,
+                    )
+                    if disambig.apply_eligible and disambig.winner:
+                        return disambig.winner, False
+            resolved = _resolve_classification_identity_conflict(
+                exact,
+                classification_hint=classification_hint,
+                subject=subject,
+                attachment_names=list(attachment_names or []),
+                invoice_entity_kind_hint=invoice_entity_kind_hint,
+            )
+            if resolved:
+                return resolved, False
+        return best, has_conflict
     resolved = _resolve_classification_identity_conflict(
         candidates,
         classification_hint=classification_hint,
@@ -1231,11 +1265,129 @@ def _apply_identity_pick_to_stage_item(
     }
 
 
+def _maybe_apply_subject_entity_on_conflict(
+    db: Session,
+    *,
+    subject: str | None,
+    attachment_names: list[str],
+    classification_hint: str | None,
+    probe_email: str | None,
+) -> dict[str, Any] | None:
+    """Apply subject-named entity when shared-email P1 conflict is otherwise unresolved."""
+    hint = effective_doc_type_code(classification_hint or "")
+    if hint not in _INVOICE_TIMESHEET_CLASSIFICATIONS and hint != "supplier_invoice":
+        return None
+    subject_pick = resolve_subject_pattern_prematch(
+        db,
+        subject=subject,
+        attachment_names=list(attachment_names or []),
+        classification=hint,
+    )
+    if not subject_pick:
+        return None
+    matched_tokens = int(subject_pick.get("matched_tokens") or 0)
+    portal_email = _is_accounting_portal_email(probe_email)
+    if portal_email and matched_tokens < 1:
+        return None
+    if not portal_email and matched_tokens < 2:
+        return None
+    label = str(subject_pick.get("label") or "").strip()
+    first_name = last_name = None
+    subject_match = re.search(r"\bod\s+(\S+)\s+(\S+)", str(subject or ""), re.IGNORECASE)
+    if subject_match:
+        first_name = subject_match.group(1)
+        last_name = subject_match.group(2)
+    return {
+        "kind": str(subject_pick.get("entity_kind") or "subunternehmer"),
+        "entity_id": str(subject_pick.get("entity_id") or "").strip(),
+        "label": label,
+        "score": float(subject_pick.get("score") or 0.65),
+        "source": "subject_pattern",
+        "reason": "identity_subject_override_shared_contact_conflict",
+        "parent_entity_id": None,
+        "parent_entity_kind": None,
+        "subject_first_name": first_name,
+        "subject_last_name": last_name,
+    }
+
+
+def _try_resolve_shared_contact_conflict(
+    db: Session,
+    *,
+    candidates: list[dict[str, Any]],
+    probe_email: str | None,
+    subject: str | None,
+    body_preview: str | None,
+    attachment_names: list[str],
+    attachment_texts: list[str] | None,
+    classification_hint: str | None,
+) -> tuple[dict[str, Any] | None, dict[str, Any]]:
+    """Return (winner_candidate, extra_reasons) when shared-contact conflict can be applied."""
+    from app.services.matchers.identity_fallback import (
+        detect_duplicate_email_bindings,
+        disambiguate_shared_contact_bindings,
+    )
+
+    exact = [c for c in candidates if str(c.get("source") or "") == "exact_email"] or candidates
+    if not detect_duplicate_email_bindings(exact):
+        return None, {}
+
+    disambig = disambiguate_shared_contact_bindings(
+        db,
+        bindings=exact,
+        probe_email=probe_email,
+        subject=subject,
+        body_preview=body_preview,
+        attachment_names=list(attachment_names or []),
+        attachment_texts=list(attachment_texts or []),
+        classification_hint=classification_hint,
+    )
+    extra: dict[str, Any] = {
+        "identity_disambiguation_scores": list(disambig.scored or [])[:8],
+    }
+    if disambig.apply_eligible and disambig.winner:
+        extra["matchtype"] = "shared_contact_disambiguation"
+        extra["identity_disambiguation_applied"] = True
+        extra["identity_disambiguation_tokens"] = list(disambig.matched_tokens or [])
+        return disambig.winner, extra
+
+    subject_override = _maybe_apply_subject_entity_on_conflict(
+        db,
+        subject=subject,
+        attachment_names=list(attachment_names or []),
+        classification_hint=classification_hint,
+        probe_email=probe_email,
+    )
+    if subject_override:
+        extra["matchtype"] = "subject_pattern"
+        extra["identity_disambiguation_applied"] = True
+        extra["identity_p1_override"] = str(subject_override.get("reason") or "subject_pattern")
+        if subject_override.get("subject_first_name") or subject_override.get("subject_last_name"):
+            extra["subject_contact_first_name"] = subject_override.get("subject_first_name")
+            extra["subject_contact_last_name"] = subject_override.get("subject_last_name")
+        return subject_override, extra
+
+    if disambig.winner:
+        extra["identity_disambiguation_suggestion"] = {
+            "entity_kind": str(
+                disambig.winner.get("parent_entity_kind") or disambig.winner.get("kind") or "unknown"
+            ),
+            "entity_id": str(
+                disambig.winner.get("parent_entity_id") or disambig.winner.get("entity_id") or ""
+            )
+            or None,
+            "label": str(disambig.winner.get("label") or "") or None,
+            "confidence": disambig.confidence,
+        }
+    return None, extra
+
+
 def resolve_staged_item_identity_for_commit(
     db: Session,
     item: MailStageItem,
     *,
     attachment_names: list[str] | None = None,
+    attachment_texts: list[str] | None = None,
 ) -> bool:
     """Re-run P1 identity resolution at commit time (never stale cache)."""
     kind = str(item.entity_kind or "").strip()
@@ -1252,6 +1404,7 @@ def resolve_staged_item_identity_for_commit(
         body_preview=item.body_preview,
         signature_text=item.signature_text,
         attachment_names=list(attachment_names or []),
+        attachment_texts=list(attachment_texts or []),
         recipient_hints=recipient_hints,
         mailbox=item.mailbox,
         direction=str(reasons.get("mail_direction") or "") or None,
@@ -1266,6 +1419,7 @@ def retry_identity_after_classification(
     *,
     classification: str,
     attachment_names: list[str] | None = None,
+    attachment_texts: list[str] | None = None,
 ) -> bool:
     """Re-run identity pick once document type is known (fixes pre-classification conflicts)."""
     kind = str(item.entity_kind or "").strip()
@@ -1280,6 +1434,7 @@ def retry_identity_after_classification(
         db,
         item,
         attachment_names=list(attachment_names or []),
+        attachment_texts=list(attachment_texts or []),
     )
     if not resolved:
         item.classification_type = previous_classification
@@ -1296,6 +1451,7 @@ def apply_identity_first_resolution(
     body_preview: str | None,
     signature_text: str | None,
     attachment_names: list[str],
+    attachment_texts: list[str] | None = None,
     recipient_hints: list[str] | None = None,
     mailbox: str | None = None,
     direction: str | None = None,
@@ -1346,6 +1502,20 @@ def apply_identity_first_resolution(
     ]
     reasons["identity_resolution_version"] = _IDENTITY_RESOLUTION_VERSION
 
+    existing_reasons = dict(getattr(item, "matching_reasons", None) or {})
+    if (
+        str(item.matching_status or "") == "matched"
+        and item.prematch_entity_id
+        and existing_reasons.get("identity_disambiguation_applied")
+        and not list(attachment_texts or [])
+    ):
+        return {
+            "state": "resolved",
+            "identity_kind": item.entity_kind,
+            "confidence": float(item.prematch_confidence or 0.0),
+            "reason": str(item.prematch_reason or "identity_disambiguation_preserved"),
+        }
+
     if candidates:
         best, has_conflict = pick_p1_identity_candidate(candidates)
         if not has_conflict and best:
@@ -1389,6 +1559,29 @@ def apply_identity_first_resolution(
                 reasons=reasons,
             )
         if has_conflict:
+            winner, conflict_extra = _try_resolve_shared_contact_conflict(
+                db,
+                candidates=candidates,
+                probe_email=probe_email,
+                subject=subject,
+                body_preview=body_preview,
+                attachment_names=list(attachment_names or []),
+                attachment_texts=list(attachment_texts or []),
+                classification_hint=classification_hint,
+            )
+            reasons.update(conflict_extra)
+            if winner:
+                return _apply_identity_pick_to_stage_item(
+                    db,
+                    item,
+                    winner,
+                    candidates,
+                    reasons=reasons,
+                    reason_override=str(
+                        winner.get("reason") or "identity_shared_contact_disambiguation"
+                    ),
+                )
+
             item.entity_kind = "unknown"
             item.prematch_entity_id = None
             item.prematch_label = None
@@ -1399,7 +1592,7 @@ def apply_identity_first_resolution(
             item.matching_quality = None
             reasons["identity_source"] = "conflict"
             reasons["identity_conflict"] = True
-            reasons["matchtype"] = "p1_conflict"
+            reasons["matchtype"] = reasons.get("matchtype") or "p1_conflict"
             reasons["commit_eligible"] = False
             from app.services.matchers.identity_fallback import fallback_duplicate_email
 
@@ -1410,6 +1603,7 @@ def apply_identity_first_resolution(
                 subject=subject,
                 body_preview=body_preview,
                 attachment_names=list(attachment_names or []),
+                attachment_texts=list(attachment_texts or []),
             )
             if dup_hint:
                 reasons["suggested_entity_kind"] = dup_hint.suggested_entity_kind
@@ -1428,6 +1622,40 @@ def apply_identity_first_resolution(
             item.matching_reasons = reasons
             return {"state": "conflict", "identity_kind": None, "confidence": None, "reason": item.prematch_reason}
 
+    from app.services.matchers.identity_fallback import (
+        domain_identity_apply_pick,
+        resolve_domain_identity_candidates,
+        run_identity_fallback,
+    )
+
+    probe_emails_list: list[str] = []
+    if probe_email:
+        probe_emails_list.append(probe_email)
+    for addr in counterparty_emails or []:
+        if addr:
+            probe_emails_list.append(str(addr))
+    for addr in reasons.get("recipient_addresses") or []:
+        if addr:
+            probe_emails_list.append(str(addr))
+
+    sender_probe = [probe_email] if probe_email else []
+    domain_candidates = resolve_domain_identity_candidates(db, probe_emails=sender_probe)
+    domain_pick = domain_identity_apply_pick(domain_candidates)
+    if not domain_pick:
+        domain_candidates = resolve_domain_identity_candidates(db, probe_emails=probe_emails_list)
+        domain_pick = domain_identity_apply_pick(domain_candidates)
+    reasons["domain_identity_candidates"] = _serialize_identity_candidates(domain_candidates)
+    if domain_pick:
+        reasons["identity_source"] = "domain"
+        return _apply_identity_pick_to_stage_item(
+            db,
+            item,
+            domain_pick,
+            domain_candidates,
+            reasons=reasons,
+            reason_override=str(domain_pick.get("reason") or "identity_domain_match"),
+        )
+
     if looks_email_newsletter(
         subject=subject,
         body_preview=body_preview,
@@ -1435,8 +1663,6 @@ def apply_identity_first_resolution(
         db=db,
     ):
         return _apply_newsletter_not_relevant(item, reasons=reasons, candidates=candidates)
-
-    from app.services.matchers.identity_fallback import run_identity_fallback
 
     fallback = run_identity_fallback(
         db,
@@ -2726,6 +2952,22 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
             invoice_entity_kind_hint = "lieferant"
         elif ocr_class == "subcontractor_invoice":
             invoice_entity_kind_hint = "subunternehmer"
+    attachment_texts = [
+        str(a.ocr_text).strip()
+        for a in attachments
+        if a.ocr_text and str(a.ocr_text).strip()
+    ]
+    prior_matched = (
+        str(item.matching_status or "") == "matched"
+        and bool(item.prematch_entity_id)
+        and bool(dict(item.matching_reasons or {}).get("identity_disambiguation_applied"))
+    )
+    prior_entity_kind = item.entity_kind
+    prior_entity_id = item.prematch_entity_id
+    prior_label = item.prematch_label
+    prior_confidence = item.prematch_confidence
+    prior_reason = item.prematch_reason
+    prior_matching_reasons = dict(item.matching_reasons or {})
     # Priority 3: deterministic identity-first matching (all master/contact tables).
     identity_result = apply_identity_first_resolution(
         db,
@@ -2736,12 +2978,33 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         body_preview=item.body_preview,
         signature_text=item.signature_text,
         attachment_names=[str(a.attachment_name or "") for a in attachments],
+        attachment_texts=attachment_texts,
         recipient_hints=recipient_hints,
         mailbox=item.mailbox,
         direction=mail_direction,
         has_attachments=bool(attachments),
         invoice_entity_kind_hint=invoice_entity_kind_hint,
     )
+    if (
+        prior_matched
+        and identity_result.get("state") == "conflict"
+        and not attachment_texts
+    ):
+        item.entity_kind = prior_entity_kind
+        item.prematch_entity_id = prior_entity_id
+        item.prematch_label = prior_label
+        item.prematch_confidence = prior_confidence
+        item.prematch_reason = prior_reason
+        item.matching_status = "matched"
+        item.matching_score = prior_confidence
+        item.matching_quality = quality_from_score(prior_confidence)
+        item.matching_reasons = prior_matching_reasons
+        identity_result = {
+            "state": "resolved",
+            "identity_kind": prior_entity_kind,
+            "confidence": float(prior_confidence or 0.0),
+            "reason": str(prior_reason or "identity_disambiguation_preserved"),
+        }
     if identity_result.get("state") == "resolved":
         confidence = max(confidence, float(identity_result.get("confidence") or 0.0))
         reasons.append(str(identity_result.get("reason") or "identity_resolved"))
@@ -2760,6 +3023,7 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
             item,
             classification=classification_code,
             attachment_names=[str(a.attachment_name or "") for a in attachments],
+            attachment_texts=attachment_texts,
         ):
             identity_result = {
                 "state": "resolved",

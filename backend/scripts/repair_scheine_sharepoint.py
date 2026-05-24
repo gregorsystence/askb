@@ -45,9 +45,9 @@ def repair_scheine_sharepoint_batch(*, apply: bool, limit: int) -> dict:
                 DocumentType.deleted_at.is_(None),
                 Document.owner_kind == OwnerKind.contractor.value,
                 or_(
-                    DocumentType.storage_data_table == "documents",
+                    DocumentType.storage_data_table.in_(["documents_suscheine", "documents"]),
                     (DocumentType.storage_data_table.is_(None))
-                    & (DocumentType.storage_target_table == "documents"),
+                    & (DocumentType.storage_target_table.in_(["documents_suscheine", "documents"])),
                 ),
             )
             .order_by(Document.created_at.desc())

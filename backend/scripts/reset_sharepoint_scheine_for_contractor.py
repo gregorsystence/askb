@@ -35,8 +35,8 @@ def reset_sharepoint_scheine_for_contractor(db, *, contractor_id: UUID, apply: b
             Document.owner_id == contractor_id,
             Document.import_item_id.is_not(None),
             or_(
-                DocumentType.storage_data_table == "documents",
-                (DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table == "documents"),
+                DocumentType.storage_data_table.in_(["documents_suscheine", "documents"]),
+                (DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table.in_(["documents_suscheine", "documents"])),
             ),
         )
     ).scalars().all()

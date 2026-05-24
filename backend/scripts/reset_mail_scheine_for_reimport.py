@@ -61,8 +61,8 @@ def list_orphan_messages(db) -> list[tuple[str, str]]:
             Document.deleted_at.is_(None),
             DocumentType.deleted_at.is_(None),
             or_(
-                DocumentType.storage_data_table == "documents",
-                (DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table == "documents"),
+                DocumentType.storage_data_table.in_(["documents_suscheine", "documents"]),
+                (DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table.in_(["documents_suscheine", "documents"])),
             ),
             Document.file_path.like("%/raw/email/%"),
         )
@@ -123,8 +123,8 @@ def reset_mail_message(
     if not include_all_document_types:
         doc_stmt = doc_stmt.where(
             or_(
-                DocumentType.storage_data_table == "documents",
-                (DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table == "documents"),
+                DocumentType.storage_data_table.in_(["documents_suscheine", "documents"]),
+                (DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table.in_(["documents_suscheine", "documents"])),
             ),
         )
     docs = db.execute(doc_stmt).scalars().all()

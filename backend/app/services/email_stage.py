@@ -273,6 +273,7 @@ def _recompute_item_classification_aggregate(db: Session, item: MailStageItem) -
     unique_raw = set(raw_codes)
     if len(unique_raw) == 1:
         item.classification_type = raw_codes[0]
+        _maybe_apply_mail_email_type_invoice_override(item, raw_codes)
         return
     scheine_only = all(
         _effective_doc_type_code(code) in SU_SCHEINE_DOC_CODES | {"other_proof", "su_scheine"}
@@ -284,6 +285,26 @@ def _recompute_item_classification_aggregate(db: Session, item: MailStageItem) -
     effective_set = {_effective_doc_type_code(code) for code in raw_codes}
     if len(effective_set) == 1:
         item.classification_type = raw_codes[0]
+    _maybe_apply_mail_email_type_invoice_override(item, raw_codes)
+
+
+def _maybe_apply_mail_email_type_invoice_override(item: MailStageItem, attachment_codes: list[str]) -> None:
+    """When mail was classified as email* but attachment is invoice, promote mail type to invoice."""
+    mail_code = str(item.classification_type or "").strip()
+    if mail_code not in {"emailcustomers", "emailcontractors", "emailsuppliers"}:
+        return
+    reasons = dict(item.matching_reasons or {})
+    if reasons.get("mail_classification_manual") or reasons.get("manual_classification_override"):
+        return
+    invoice_codes = [
+        code
+        for code in attachment_codes
+        if _effective_doc_type_code(code) in {"subcontractor_invoice", "supplier_invoice"}
+    ]
+    if invoice_codes:
+        item.classification_type = invoice_codes[0]
+        reasons["mail_type_attachment_override"] = True
+        item.matching_reasons = reasons
 
 
 def _collect_attachment_document_text(db: Session, item: MailStageItem) -> str | None:
@@ -316,6 +337,11 @@ def _apply_ingest_mail_classification(
     identity_match_basis = reasons_payload.get("identity_match_basis")
     if document_text is None and bool(item.has_attachments):
         document_text = _collect_attachment_document_text(db, item)
+    attachment_texts = [
+        str(a.ocr_text).strip()
+        for a in list_stage_attachments(db, item_id=item.id)
+        if a.ocr_text and str(a.ocr_text).strip()
+    ]
 
     _live_mail_check_update(
         run_id=run.id,
@@ -354,6 +380,7 @@ def _apply_ingest_mail_classification(
         item,
         classification=classification,
         attachment_names=attachment_names,
+        attachment_texts=attachment_texts,
     ):
         identity_result = {
             "state": "resolved",
@@ -6054,6 +6081,34 @@ def _ingest_single_mail_into_stage(
             )
 
         if not has_user_override and ingest_defer_classification:
+            reasons_payload_ocr = dict(item.matching_reasons or {})
+            if (
+                ingest_identity_result.get("state") == "conflict"
+                or reasons_payload_ocr.get("identity_conflict")
+            ):
+                ocr_texts = [
+                    str(a.ocr_text).strip()
+                    for a in list_stage_attachments(db, item.id)
+                    if a.ocr_text and str(a.ocr_text).strip()
+                ]
+                if ocr_texts:
+                    ingest_identity_result = _apply_identity_first_resolution(
+                        db,
+                        item=item,
+                        sender_email=msg.sender_email,
+                        sender_name=msg.sender_name,
+                        subject=msg.subject,
+                        body_preview=stage_item_mail_body_text(item),
+                        signature_text=signature,
+                        attachment_names=attachment_names,
+                        attachment_texts=ocr_texts,
+                        recipient_hints=recipient_hints,
+                        mailbox=run.mailbox,
+                        direction=mail_direction,
+                        has_attachments=bool(non_inline_attachment_meta),
+                    )
+
+        if not has_user_override and ingest_defer_classification:
             _apply_ingest_mail_classification(
                 db,
                 run=run,
@@ -9219,6 +9274,8 @@ def _document_type_label_de(db: Session, *, code: str | None) -> str | None:
 
 
 def _resolve_document_type_storage_table(db: Session, code: str) -> str:
+    from app.services.doc_type_registry import normalize_storage_table
+
     row = db.execute(
         select(DocumentType.storage_data_table, DocumentType.storage_target_table)
         .where(DocumentType.code == code)
@@ -9226,16 +9283,18 @@ def _resolve_document_type_storage_table(db: Session, code: str) -> str:
         .limit(1)
     ).one_or_none()
     if row is None:
-        return "documents"
+        return normalize_storage_table(None)
     storage_data_table, storage_target_table = row
     value = str(storage_data_table or storage_target_table or "").strip().lower()
-    return value or "documents"
+    return normalize_storage_table(value)
 
 
 def _resolve_commit_storage_table(db: Session, code: str, entity_kind: str | None) -> str:
+    from app.services.doc_type_registry import normalize_storage_table
+
     base = _resolve_document_type_storage_table(db, code)
     kind = str(entity_kind or "").strip()
-    if base == "documents" and kind in CUSTOMER_ENTITY_KINDS:
+    if normalize_storage_table(base) == normalize_storage_table("documents") and kind in CUSTOMER_ENTITY_KINDS:
         return "documents_projects"
     return base
 
@@ -9287,7 +9346,9 @@ def _resolve_customer_document_parties(
 def _classification_storage_table(db: Session, classification_code: str | None) -> str:
     code = _effective_doc_type_code(classification_code or "")
     if not code:
-        return "documents"
+        from app.services.doc_type_registry import STORAGE_SUSCHEINE
+
+        return STORAGE_SUSCHEINE
     return _resolve_document_type_storage_table(db, code)
 
 
@@ -10561,7 +10622,9 @@ def _sync_scheine_attachment_from_stage_item(
     owner_id: UUID | None,
 ) -> None:
     storage_table = _resolve_commit_storage_table(db, "other_proof", item.entity_kind)
-    if storage_table != "documents":
+    from app.services.doc_type_registry import is_suscheine_storage_table
+
+    if not is_suscheine_storage_table(storage_table):
         return
     features = dict(att.extracted_features or {})
     hint = str(_attachment_classification_code(att, item) or "").strip()
@@ -10661,7 +10724,9 @@ def _sync_non_invoice_documents_from_stage_item(
     if not doc_type_id:
         return
     storage_table = _resolve_commit_storage_table(db, doc_type_code, item.entity_kind)
-    if storage_table != "documents":
+    from app.services.doc_type_registry import is_other_storage_table, is_suscheine_storage_table
+
+    if not is_suscheine_storage_table(storage_table) and not is_other_storage_table(storage_table):
         return
 
     owner_kind = (

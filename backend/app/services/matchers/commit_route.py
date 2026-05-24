@@ -5,7 +5,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from app.services.doc_type_registry import is_subscheine_code, normalize_doc_type_code
+from app.services.doc_type_registry import STORAGE_OTHER, is_subscheine_code, normalize_doc_type_code, normalize_storage_table, resolve_storage_data_table
 from app.services.matchers.commit_types import CommitResult, CommitScope, CommitTarget
 from app.services.matchers.types import Decision
 
@@ -32,8 +32,17 @@ def commit_for_doctype(
     """Route commit persistence to the doc-type-specific handler."""
     from app.services.matchers.commit_invoice import commit_invoice_document
     from app.services.matchers.commit_subscheine import commit_subscheine_document
+    from app.services.matchers.commit_document_other import commit_document_other
 
     code = normalize_doc_type_code(doc_type_code)
+    if normalize_storage_table(resolve_storage_data_table(db, code)) == STORAGE_OTHER:
+        return commit_document_other(
+            db,
+            doc_type_code=code,
+            decision=decision,
+            target=target,
+            user_fields=user_fields,
+        )
     if code in _INVOICE_CODES:
         return commit_invoice_document(
             db,

@@ -7,6 +7,25 @@ from sqlalchemy.orm import Session
 from app.models.document import DocumentType
 from app.services.text_extraction import ALLOWED_DOC_TYPE_CODES, TYPE_HINTS
 
+STORAGE_SUSCHEINE = "documents_suscheine"
+STORAGE_OTHER = "documents_other"
+LEGACY_STORAGE_DOCUMENTS = "documents"
+
+
+def normalize_storage_table(value: str | None) -> str:
+    raw = str(value or "").strip().lower()
+    if raw in {"", LEGACY_STORAGE_DOCUMENTS}:
+        return STORAGE_SUSCHEINE
+    return raw or STORAGE_SUSCHEINE
+
+
+def is_suscheine_storage_table(value: str | None) -> bool:
+    return normalize_storage_table(value) == STORAGE_SUSCHEINE
+
+
+def is_other_storage_table(value: str | None) -> bool:
+    return normalize_storage_table(value) == STORAGE_OTHER
+
 # DB / heuristic codes -> matcher route codes (subscheine_bool, route.py).
 DOC_TYPE_TO_MATCHER: dict[str, str] = {
     "a1": "a1_certificate",
@@ -95,7 +114,7 @@ def allowed_doc_type_codes() -> tuple[str, ...]:
 def resolve_storage_data_table(db: Session, code: str) -> str:
     canonical = normalize_doc_type_code(code)
     if not canonical:
-        return "documents"
+        return STORAGE_SUSCHEINE
     row = db.execute(
         select(DocumentType.storage_data_table, DocumentType.storage_target_table)
         .where(DocumentType.code == canonical)
@@ -103,19 +122,25 @@ def resolve_storage_data_table(db: Session, code: str) -> str:
         .limit(1)
     ).one_or_none()
     if row is None:
-        return "documents"
+        return STORAGE_SUSCHEINE
     storage_data_table, storage_target_table = row
     value = str(storage_data_table or storage_target_table or "").strip().lower()
-    return value or "documents"
+    return normalize_storage_table(value)
 
 
 __all__ = [
     "DOC_TYPE_ALIASES",
     "DOC_TYPE_TO_MATCHER",
+    "LEGACY_STORAGE_DOCUMENTS",
+    "STORAGE_OTHER",
+    "STORAGE_SUSCHEINE",
     "allowed_doc_type_codes",
+    "is_other_storage_table",
     "is_subscheine_code",
+    "is_suscheine_storage_table",
     "keyword_hints",
     "normalize_doc_type_code",
+    "normalize_storage_table",
     "resolve_matcher_code",
     "resolve_storage_data_table",
 ]

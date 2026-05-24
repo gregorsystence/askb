@@ -89,6 +89,12 @@ class DocumentTypeCode(str, enum.Enum):
     su_scheine = "su_scheine"
     other_proof = "other_proof"
     other = "other"
+    abnahmeprotokoll = "abnahmeprotokoll"
+    projektdaten = "projektdaten"
+    bilder = "bilder"
+    audio_message = "audio_message"
+    mp3 = "mp3"
+    audinachricht = "audinachricht"
 
 
 class DocumentStatus(str, enum.Enum):

@@ -54,7 +54,14 @@ def match_entity_for_reclassification(
         signature_text=None,
         attachment_names=attachment_names,
     )
-    best, conflict = choose_identity_candidate(candidates)
+    best, conflict = choose_identity_candidate(
+        candidates,
+        subject=subject,
+        attachment_names=attachment_names,
+        db=db,
+        probe_email=str(sender_email or "").strip().lower() or None,
+        body_preview=body_preview,
+    )
     if conflict:
         return MatchEntityResult(
             entity_kind=entity_kind_override,

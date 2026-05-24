@@ -74,8 +74,8 @@ def build_full_audit(db) -> dict:
             Document.deleted_at.is_(None),
             DocumentType.deleted_at.is_(None),
             or_(
-                DocumentType.storage_data_table == "documents",
-                (DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table == "documents"),
+                DocumentType.storage_data_table.in_(["documents_suscheine", "documents"]),
+                (DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table.in_(["documents_suscheine", "documents"])),
             ),
         )
     ).all()

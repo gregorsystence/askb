@@ -55,7 +55,7 @@ class DocumentType(Base, TimestampMixin, SoftDeleteMixin):
 
 
 class Document(Base, TimestampMixin, SoftDeleteMixin):
-    __tablename__ = "documents"
+    __tablename__ = "documents_suscheine"
 
     id: Mapped[uuid.UUID] = uuid_pk()
 

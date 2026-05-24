@@ -18,6 +18,7 @@ from app.services.matchers.email_bool import (
 )
 from app.services.matchers.identity_fallback import (
     detect_duplicate_email_bindings,
+    disambiguate_shared_contact_bindings,
     fallback_duplicate_email,
     load_email_entity_bindings,
 )
@@ -86,22 +87,56 @@ def test_biuro_em_wiatr_fallback_suggestion() -> None:
         signature_text=None,
         attachment_names=["Rechnung Wiatr 01-2026.pdf"],
     )
-    assert identity_result["state"] in {"conflict", "review", "none"}
+    assert identity_result["state"] == "resolved", identity_result
+    assert item.entity_kind == "subunternehmer"
+    assert "Wiatr" in str(item.prematch_label or "")
     db.close()
 
 
-def test_biuro_em_paralusz_fallback_resolves() -> None:
+def test_biuro_em_wiatr_with_ocr_text() -> None:
     db = _session()
-    edge = fallback_duplicate_email(
+    item = _blank_item(
+        sender_email="rachunkowe.biuro.em@gmail.com",
+        sender_name="Magdalena Ciak-Sikora",
+        subject="RECHNUNG",
+        attachment_names=["invoice.pdf"],
+    )
+    identity_result = apply_identity_first_resolution(
         db,
-        probe_email="rachunkowe.biuro.em@gmail.com",
-        classification="subcontractor_invoice",
+        item=item,
+        sender_email=item.sender_email,
+        sender_name=item.sender_name,
+        subject=item.subject,
+        body_preview=item.body_preview,
+        signature_text=None,
+        attachment_names=["invoice.pdf"],
+        attachment_texts=["Jakub Wiatr NIP PL6121874787 Rechnung"],
+    )
+    assert identity_result["state"] == "resolved", identity_result
+    assert "Wiatr" in str(item.prematch_label or "")
+    db.close()
+
+
+def test_biuro_em_paralusz_resolves() -> None:
+    db = _session()
+    item = _blank_item(
+        sender_email="rachunkowe.biuro.em@gmail.com",
+        sender_name="Magdalena Ciak-Sikora",
         subject="RECHNUNG PARALUSZ",
-        body_preview="",
         attachment_names=["Rechnung Paralusz 02-2026.pdf"],
     )
-    assert edge is not None
-    assert "Paralusz" in str(edge.suggested_entity_label or edge.candidates[0].get("label") or "")
+    identity_result = apply_identity_first_resolution(
+        db,
+        item=item,
+        sender_email=item.sender_email,
+        sender_name=item.sender_name,
+        subject=item.subject,
+        body_preview=item.body_preview,
+        signature_text=None,
+        attachment_names=["Rechnung Paralusz 02-2026.pdf"],
+    )
+    assert identity_result["state"] == "resolved", identity_result
+    assert "Paralusz" in str(item.prematch_label or "")
     db.close()
 
 
@@ -170,11 +205,130 @@ def test_subiekt123_bogdan_subject_override() -> None:
     db.close()
 
 
+def test_cross_role_classification_filter() -> None:
+    """Fall C: classification_hint limits pool to subunternehmer when invoice type known."""
+    db = _session()
+    bindings = load_email_entity_bindings(db, email="rachunkowe.biuro.em@gmail.com")
+    if len({b.get("parent_entity_id") or b.get("entity_id") for b in bindings}) < 2:
+        db.close()
+        return
+    invoice_pick = disambiguate_shared_contact_bindings(
+        db,
+        bindings=bindings,
+        probe_email="rachunkowe.biuro.em@gmail.com",
+        subject="RECHNUNG WIATR",
+        body_preview="",
+        attachment_names=["Rechnung Wiatr 01-2026.pdf"],
+        classification_hint="subcontractor_invoice",
+    )
+    assert invoice_pick.winner is not None
+    assert str(invoice_pick.winner.get("parent_entity_kind") or invoice_pick.winner.get("kind") or "") in {
+        "subunternehmer",
+        "subunternehmerkontakt",
+    }
+    db.close()
+
+
+def test_danuta_multi_mandant_disambiguation() -> None:
+    """Fall B: shared Steuerbüro email resolves mandant when company name is in subject."""
+    db = _session()
+    bindings = [
+        {
+            "kind": "mandantkontakt",
+            "entity_id": "c1",
+            "parent_entity_kind": "mandant",
+            "parent_entity_id": "m1",
+            "label": "Danuta, Steuer",
+            "identity_match_basis": {
+                "entity": {"kind": "mandant", "id": "m1", "company_name": "ASKB Deutschland GmbH"},
+                "contact": {"first_name": "Danuta", "last_name": "Steuer"},
+            },
+        },
+        {
+            "kind": "mandantkontakt",
+            "entity_id": "c2",
+            "parent_entity_kind": "mandant",
+            "parent_entity_id": "m2",
+            "label": "Danuta, Steuer",
+            "identity_match_basis": {
+                "entity": {"kind": "mandant", "id": "m2", "company_name": "ATA Services GmbH"},
+                "contact": {"first_name": "Danuta", "last_name": "Steuer"},
+            },
+        },
+    ]
+    result = disambiguate_shared_contact_bindings(
+        db,
+        bindings=bindings,
+        probe_email="steuerbuero@example.com",
+        subject="Unterlagen ASKB Deutschland",
+        body_preview="",
+        attachment_names=[],
+    )
+    assert result.apply_eligible, result.scored
+    assert result.winner is not None
+    assert str(result.winner.get("parent_entity_id") or "") == "m1"
+    db.close()
+
+
+def test_baumel_cross_role_classification_filter() -> None:
+    """Fall C: invoice classification keeps subunternehmer binding over mandant contact."""
+    db = _session()
+    bindings = [
+        {
+            "kind": "mandantkontakt",
+            "entity_id": "mc1",
+            "parent_entity_kind": "mandant",
+            "parent_entity_id": "mand1",
+            "label": "Bäumel, Thomas",
+            "identity_match_basis": {
+                "entity": {"kind": "mandant", "id": "mand1", "company_name": "ASKB Deutschland GmbH"},
+                "contact": {"first_name": "Thomas", "last_name": "Bäumel"},
+            },
+        },
+        {
+            "kind": "subunternehmerkontakt",
+            "entity_id": "sc1",
+            "parent_entity_kind": "subunternehmer",
+            "parent_entity_id": "su1",
+            "label": "Bäumel, Thomas",
+            "identity_match_basis": {
+                "entity": {
+                    "kind": "subunternehmer",
+                    "id": "su1",
+                    "contractor_name": "Bäumel",
+                    "contractor_first_name": "Thomas",
+                },
+                "contact": {"first_name": "Thomas", "last_name": "Bäumel"},
+            },
+        },
+    ]
+    result = disambiguate_shared_contact_bindings(
+        db,
+        bindings=bindings,
+        probe_email="thomas.baumel@example.com",
+        subject="Rechnung Bäumel",
+        body_preview="",
+        attachment_names=["Rechnung_Baeumel.pdf"],
+        classification_hint="subcontractor_invoice",
+    )
+    assert result.apply_eligible, result.scored
+    assert result.winner is not None
+    assert str(result.winner.get("parent_entity_kind") or result.winner.get("kind") or "") in {
+        "subunternehmer",
+        "subunternehmerkontakt",
+    }
+    db.close()
+
+
 def main() -> None:
     test_gargala_resolves_without_conflict()
     test_biuro_em_duplicate_bindings_detected()
     test_biuro_em_wiatr_fallback_suggestion()
-    test_biuro_em_paralusz_fallback_resolves()
+    test_biuro_em_wiatr_with_ocr_text()
+    test_biuro_em_paralusz_resolves()
+    test_cross_role_classification_filter()
+    test_danuta_multi_mandant_disambiguation()
+    test_baumel_cross_role_classification_filter()
     test_subiekt123_bogdan_subject_override()
     test_negative_direct_sender_inactive()
     test_goia_exact_email_p1()

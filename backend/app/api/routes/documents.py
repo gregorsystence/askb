@@ -31,6 +31,7 @@ from app.services import email_stage
 from app.services.buchhaltungsbutler import BuchhaltungsButlerError
 from app.services.document_rename_sync import apply_sync, preview_candidates
 from app.services.document_scheine_paths import audit_scheine_paths, classify_document_file_status
+from app.services.doc_type_registry import LEGACY_STORAGE_DOCUMENTS, STORAGE_SUSCHEINE
 from app.services import documents_overview
 
 
@@ -811,8 +812,11 @@ def list_suscheine(
         .join(DocumentType, DocumentType.id == Document.document_type_id)
         .where(Document.deleted_at.is_(None), DocumentType.deleted_at.is_(None))
         .where(
-            (DocumentType.storage_data_table == "documents")
-            | ((DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table == "documents"))
+            (DocumentType.storage_data_table.in_([STORAGE_SUSCHEINE, LEGACY_STORAGE_DOCUMENTS]))
+            | (
+                (DocumentType.storage_data_table.is_(None))
+                & (DocumentType.storage_target_table.in_([STORAGE_SUSCHEINE, LEGACY_STORAGE_DOCUMENTS]))
+            )
         )
         .order_by(Document.created_at.desc())
         .limit(limit)
