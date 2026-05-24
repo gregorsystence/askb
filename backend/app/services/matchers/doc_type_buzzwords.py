@@ -12,6 +12,7 @@ from app.models.document_value_buzzword import DocumentValueBuzzword
 from app.services.doc_type_registry import normalize_doc_type_code
 
 _FIELD_KEY_PREFIX = "doc_type_"
+_REQUIRED_FIELD_PREFIX = "doc_type_required_"
 
 
 def _code_from_field_key(field_key: str) -> str:
@@ -52,6 +53,7 @@ def load_doc_type_buzzword_rows(db: Session) -> tuple[tuple[str, str, str, int, 
             DocumentValueBuzzword.deleted_at.is_(None),
             DocumentValueBuzzword.is_active.is_(True),
             DocumentValueBuzzword.field_key.like(f"{_FIELD_KEY_PREFIX}%"),
+            DocumentValueBuzzword.field_key.notlike(f"{_REQUIRED_FIELD_PREFIX}%"),
         )
         .order_by(DocumentValueBuzzword.priority.desc())
     ).all()
@@ -61,19 +63,36 @@ def load_doc_type_buzzword_rows(db: Session) -> tuple[tuple[str, str, str, int, 
     )
 
 
+def _tokens_from_identity_match_basis(identity_match_basis: dict[str, Any] | None) -> str:
+    if not isinstance(identity_match_basis, dict):
+        return ""
+    parts: list[str] = []
+    for block_key in ("entity", "contact", "parent"):
+        block = identity_match_basis.get(block_key)
+        if not isinstance(block, dict):
+            continue
+        for value in block.values():
+            text = str(value or "").strip()
+            if len(text) >= 3:
+                parts.append(text)
+    return " ".join(parts)
+
+
 def build_classification_text_blob(
     *,
     subject: str | None = None,
     body_preview: str | None = None,
     document_text: str | None = None,
     attachment_names: list[str] | None = None,
+    identity_match_basis: dict[str, Any] | None = None,
 ) -> str:
-    """Single searchable blob: mail subject, body, attachment OCR/text, filenames."""
+    """Single searchable blob: mail subject, body, attachment OCR/text, filenames, identity tokens."""
     parts = [
         str(subject or "").strip(),
         str(body_preview or "").strip(),
         str(document_text or "").strip(),
         " ".join(str(name or "").strip() for name in (attachment_names or []) if str(name or "").strip()),
+        _tokens_from_identity_match_basis(identity_match_basis),
     ]
     return " ".join(part for part in parts if part).strip()[:12000]
 
@@ -96,24 +115,32 @@ def match_doc_type_from_context(
     return code, hits, blob
 
 
-def match_doc_type_from_buzzwords(db: Session | None, text: str) -> tuple[str | None, list[str]]:
+def match_doc_type_scored(db: Session | None, text: str) -> list[tuple[str, float, list[str]]]:
+    """Return doc types ranked by summed buzzword priority weights."""
     blob = str(text or "").strip()
     if not blob or db is None:
-        return None, []
+        return []
     rows = load_doc_type_buzzword_rows(db)
     if not rows:
-        return None, []
+        return []
     _compiled_patterns.cache_clear()
-    hits: list[tuple[str, str, int]] = []
+    scores: dict[str, tuple[float, list[str]]] = {}
     for code, pattern, priority in _compiled_patterns(rows):
         match = pattern.search(blob)
-        if match:
-            hits.append((code, match.group(0), priority))
-    if not hits:
+        if not match:
+            continue
+        term = match.group(0)
+        prev_score, prev_terms = scores.get(code, (0.0, []))
+        scores[code] = (prev_score + float(priority), prev_terms + [term])
+    ranked = sorted(scores.items(), key=lambda item: item[1][0], reverse=True)
+    return [(code, score, terms) for code, (score, terms) in ranked]
+
+
+def match_doc_type_from_buzzwords(db: Session | None, text: str) -> tuple[str | None, list[str]]:
+    ranked = match_doc_type_scored(db, text)
+    if not ranked:
         return None, []
-    hits.sort(key=lambda item: item[2], reverse=True)
-    best_code = hits[0][0]
-    matched_terms = [item[1] for item in hits if item[0] == best_code]
+    best_code, _score, matched_terms = ranked[0]
     return best_code, matched_terms
 
 
@@ -127,4 +154,5 @@ __all__ = [
     "load_doc_type_buzzword_rows",
     "match_doc_type_from_buzzwords",
     "match_doc_type_from_context",
+    "match_doc_type_scored",
 ]

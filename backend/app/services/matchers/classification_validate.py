@@ -2,12 +2,19 @@
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.models.document_value_buzzword import DocumentValueBuzzword
 from app.services.doc_type_registry import normalize_doc_type_code
 
 _STANDALONE_WEAK_TERMS = frozenset({"bescheinigung", "certificate", "schein", "nachweis", "pass"})
 
-# Candidate types that must be supported by domain-specific signals in document text.
+_REQUIRED_FIELD_PREFIX = "doc_type_required_"
+
+# Legacy fallback until DB rows exist (mirrored by migrate_positive_signals_to_buzzwords.py).
 _POSITIVE_SIGNALS: dict[str, tuple[str, ...]] = {
     "a1": (
         r"\ba1\b",
@@ -208,6 +215,59 @@ _INFERENCE_ORDER: tuple[str, ...] = (
 _A1_CODES = frozenset({"a1", "a1_certificate"})
 
 
+def _code_from_required_field_key(field_key: str) -> str:
+    key = str(field_key or "").strip().lower()
+    if not key.startswith(_REQUIRED_FIELD_PREFIX):
+        return ""
+    return normalize_doc_type_code(key[len(_REQUIRED_FIELD_PREFIX) :])
+
+
+def load_required_signal_rows(db: Session) -> tuple[tuple[str, str, bool], ...]:
+    rows = db.execute(
+        select(
+            DocumentValueBuzzword.field_key,
+            DocumentValueBuzzword.pattern,
+            DocumentValueBuzzword.is_regex,
+        )
+        .where(
+            DocumentValueBuzzword.deleted_at.is_(None),
+            DocumentValueBuzzword.is_active.is_(True),
+            DocumentValueBuzzword.field_key.like(f"{_REQUIRED_FIELD_PREFIX}%"),
+        )
+    ).all()
+    return tuple(
+        (str(field_key), str(pattern), bool(is_regex))
+        for field_key, pattern, is_regex in rows
+    )
+
+
+@lru_cache(maxsize=1)
+def _positive_signals_from_rows(rows: tuple[tuple[str, str, bool], ...]) -> dict[str, tuple[str, ...]]:
+    grouped: dict[str, list[str]] = {}
+    for field_key, pattern, _is_regex in rows:
+        code = _code_from_required_field_key(field_key)
+        if not code:
+            continue
+        grouped.setdefault(code, []).append(pattern)
+    return {code: tuple(patterns) for code, patterns in grouped.items()}
+
+
+def positive_signals_for_db(db: Session | None) -> dict[str, tuple[str, ...]]:
+    if db is None:
+        return dict(_POSITIVE_SIGNALS)
+    rows = load_required_signal_rows(db)
+    if not rows:
+        return dict(_POSITIVE_SIGNALS)
+    db_signals = _positive_signals_from_rows(rows)
+    merged = dict(_POSITIVE_SIGNALS)
+    merged.update(db_signals)
+    return merged
+
+
+def clear_required_signal_cache() -> None:
+    _positive_signals_from_rows.cache_clear()
+
+
 def _signal_in_blob(signal: str, blob: str) -> bool:
     sig = str(signal or "").strip()
     if not sig:
@@ -220,9 +280,10 @@ def _signal_in_blob(signal: str, blob: str) -> bool:
     return sig.lower() in blob
 
 
-def _has_positive_signal(code: str, blob: str) -> bool:
+def _has_positive_signal(code: str, blob: str, *, db: Session | None = None) -> bool:
     canonical = normalize_doc_type_code(code)
-    signals = _POSITIVE_SIGNALS.get(canonical)
+    signals_map = positive_signals_for_db(db)
+    signals = signals_map.get(canonical)
     if not signals:
         return True
     return any(_signal_in_blob(signal, blob) for signal in signals)
@@ -275,6 +336,7 @@ def validate_classification_candidate(
     *,
     text: str | None = None,
     matched_terms: list[str] | None = None,
+    db: Session | None = None,
 ) -> tuple[str | None, list[str]]:
     """Apply counter-validation; may replace weak or conflicting classifications."""
     code = normalize_doc_type_code(candidate_code or "")
@@ -329,7 +391,7 @@ def validate_classification_candidate(
             if any(term in blob for term in counter_terms):
                 reasons.append(f"counter_validation:a1->{replacement}")
                 return normalize_doc_type_code(replacement), reasons
-        if blob and not _has_positive_signal("a1", blob):
+        if blob and not _has_positive_signal("a1", blob, db=db):
             inferred = infer_classification_from_text(blob)
             if inferred and inferred != "a1":
                 reasons.append(f"counter_validation:a1_missing_signal->{inferred}")
@@ -337,7 +399,7 @@ def validate_classification_candidate(
             reasons.append("counter_validation:a1_missing_signal")
             return inferred, reasons
 
-    if blob and code in _POSITIVE_SIGNALS and not _has_positive_signal(code, blob):
+    if blob and code in positive_signals_for_db(db) and not _has_positive_signal(code, blob, db=db):
         inferred = infer_classification_from_text(blob)
         if inferred and inferred != code:
             reasons.append(f"counter_validation:{code}_missing_signal->{inferred}")
@@ -352,6 +414,7 @@ def pick_validated_doc_type(
     *,
     text: str | None,
     ordered_candidates: list[tuple[str | None, str, float | None]] | None = None,
+    db: Session | None = None,
 ) -> tuple[str | None, list[str], dict[str, str | list[str]]]:
     """Linear priority: validate each candidate; invoice-like docs prefer invoice types."""
     blob = str(text or "")
@@ -363,7 +426,7 @@ def pick_validated_doc_type(
         if not code or code in seen:
             continue
         seen.add(code)
-        validated_code, validation_reasons = validate_classification_candidate(code, text=blob)
+        validated_code, validation_reasons = validate_classification_candidate(code, text=blob, db=db)
         if not validated_code:
             reasons.extend(validation_reasons)
             continue
@@ -395,7 +458,10 @@ def pick_validated_doc_type(
 
 
 __all__ = [
+    "clear_required_signal_cache",
     "infer_classification_from_text",
+    "load_required_signal_rows",
     "pick_validated_doc_type",
+    "positive_signals_for_db",
     "validate_classification_candidate",
 ]

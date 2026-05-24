@@ -286,6 +286,152 @@ def _recompute_item_classification_aggregate(db: Session, item: MailStageItem) -
         item.classification_type = raw_codes[0]
 
 
+def _collect_attachment_document_text(db: Session, item: MailStageItem) -> str | None:
+    attachments = list_stage_attachments(db, item_id=item.id)
+    return _build_message_text(item, attachments)
+
+
+def _apply_ingest_mail_classification(
+    db: Session,
+    *,
+    run,
+    msg,
+    item: MailStageItem,
+    attachment_names: list[str],
+    recipient_hints: list[str],
+    mail_direction: str,
+    email_first_cache: dict[str, Any],
+    identity_result: dict[str, Any],
+    folder_path: str | None,
+    folder_name: str | None,
+    graph_recipients: list[Any],
+    non_inline_attachment_meta: list[Any],
+    document_text: str | None = None,
+) -> tuple[str, str, dict[str, Any]]:
+    """Run mail-level buzzword classification after P1 identity (and optional textread)."""
+    from app.services.contact_coverage import build_contact_coverage
+    from app.services.matchers.email_bool import coerce_mail_storage_classification
+
+    reasons_payload = dict(item.matching_reasons or {})
+    identity_match_basis = reasons_payload.get("identity_match_basis")
+    if document_text is None and bool(item.has_attachments):
+        document_text = _collect_attachment_document_text(db, item)
+
+    _live_mail_check_update(
+        run_id=run.id,
+        mailbox=run.mailbox,
+        message_id=msg.id,
+        check_name="doc_classification",
+        status="running",
+        percent=50,
+        detail="classifying_message",
+    )
+    classification, cls_source = _resolve_message_classification_with_shadow(
+        db,
+        subject=msg.subject,
+        sender_email=msg.sender_email,
+        sender_name=msg.sender_name,
+        body_preview=stage_item_mail_body_text(item),
+        attachment_names=attachment_names,
+        locked_entity_kind=identity_result.get("identity_kind"),
+        document_text=document_text,
+        identity_match_basis=identity_match_basis if isinstance(identity_match_basis, dict) else None,
+        mail_direction=mail_direction,
+    )
+    mail_class, mail_cls_source = coerce_mail_storage_classification(db, classification, source=cls_source)
+    item.classification_type = classification
+    _live_mail_check_update(
+        run_id=run.id,
+        mailbox=run.mailbox,
+        message_id=msg.id,
+        check_name="mail_classification",
+        status="done",
+        percent=100,
+        detail=f"classification:{classification} ({cls_source})",
+    )
+    if _retry_identity_after_classification(
+        db,
+        item,
+        classification=classification,
+        attachment_names=attachment_names,
+    ):
+        identity_result = {
+            "state": "resolved",
+            "identity_kind": item.entity_kind,
+            "confidence": float(item.prematch_confidence or 0.0),
+            "reason": str(item.prematch_reason or "identity_post_classification_resolve"),
+        }
+    if _effective_doc_type_code(classification) in INVOICE_CLASSIFICATIONS:
+        reasons_payload_pre = dict(item.matching_reasons or {})
+        reasons_payload_pre["mail_level_invoice_lock"] = True
+        item.matching_reasons = reasons_payload_pre
+    _apply_post_classification_matching(
+        db,
+        item=item,
+        classification=classification,
+        identity_result=identity_result,
+        subject=msg.subject,
+        attachment_names=attachment_names,
+    )
+    if identity_result.get("identity_kind") in {"subunternehmer", "lieferant"} and classification in {
+        "subcontractor_invoice",
+        "supplier_invoice",
+    }:
+        classification = (
+            "subcontractor_invoice"
+            if identity_result.get("identity_kind") == "subunternehmer"
+            else "supplier_invoice"
+        )
+        item.classification_type = classification
+        cls_source = f"{cls_source}+identity_lock"
+    _apply_entity_email_doc_type_lock(item, has_attachments=bool(non_inline_attachment_meta))
+    reasons_payload = dict(item.matching_reasons or {})
+    reasons_payload["classification_source"] = cls_source
+    reasons_payload["mail_classification"] = mail_class
+    reasons_payload["mail_classification_source"] = mail_cls_source
+    reasons_payload["email_first_cache"] = email_first_cache
+    reasons_payload["recipient_addresses"] = recipient_hints
+    reasons_payload["mail_direction"] = mail_direction
+    reasons_payload["counterparty_emails"] = _resolve_matching_context(
+        sender_email=msg.sender_email,
+        body_preview=stage_item_mail_body_text(item),
+        mailbox=run.mailbox,
+        source_folder_path=folder_path,
+        source_folder_name=folder_name,
+        graph_recipients=graph_recipients,
+        matching_reasons={
+            "recipient_addresses": recipient_hints,
+            "mail_direction": mail_direction,
+        },
+    ).get("counterparty_emails") or []
+    reasons_payload["contact_coverage"] = build_contact_coverage(
+        db,
+        sender_email=item.sender_email,
+        entity_kind=item.entity_kind,
+        entity_id=item.prematch_entity_id,
+    )
+    item.matching_reasons = reasons_payload
+    _live_mail_check_update(
+        run_id=run.id,
+        mailbox=run.mailbox,
+        message_id=msg.id,
+        check_name="doc_classification",
+        status="done",
+        percent=100,
+        detail=f"classification:{classification} ({cls_source})",
+    )
+    _live_mail_check_update(
+        run_id=run.id,
+        mailbox=run.mailbox,
+        message_id=msg.id,
+        check_name="doc_entity_match",
+        status="done",
+        percent=100,
+        detail=item.prematch_reason or item.matching_status,
+    )
+    return classification, cls_source, identity_result
+
+
 def _finalize_item_classification_after_enrichment(db: Session, item: MailStageItem) -> None:
     """Derive mail-level classification from attachment consensus after OCR enrichment."""
     if _has_manual_override(item) or not bool(item.has_attachments):
@@ -5723,7 +5869,10 @@ def _ingest_single_mail_into_stage(
             body_preview=stage_item_mail_body_text(item),
             attachment_names=attachment_names,
             recipient_hints=recipient_hints,
+            db=db,
         )
+        ingest_defer_classification = False
+        ingest_identity_result: dict[str, Any] = {}
         has_user_override = _has_manual_override(item)
         if has_user_override:
             _live_mail_check_update(
@@ -5789,15 +5938,27 @@ def _ingest_single_mail_into_stage(
             ).get("counterparty_emails") or []
             item.matching_reasons = reasons_payload
         else:
-            _live_mail_check_update(
-                run_id=run.id,
-                mailbox=run.mailbox,
-                message_id=msg.id,
-                check_name="doc_classification",
-                status="running",
-                percent=50,
-                detail="classifying_message",
-            )
+            defer_classification_until_textread = bool(non_inline_attachment_meta)
+            if defer_classification_until_textread:
+                _live_mail_check_update(
+                    run_id=run.id,
+                    mailbox=run.mailbox,
+                    message_id=msg.id,
+                    check_name="doc_classification",
+                    status="running",
+                    percent=40,
+                    detail="deferred_post_textread",
+                )
+            else:
+                _live_mail_check_update(
+                    run_id=run.id,
+                    mailbox=run.mailbox,
+                    message_id=msg.id,
+                    check_name="doc_classification",
+                    status="running",
+                    percent=50,
+                    detail="classifying_message",
+                )
             identity_result = _apply_identity_first_resolution(
                 db,
                 item=item,
@@ -5821,112 +5982,25 @@ def _ingest_single_mail_into_stage(
                 percent=100,
                 detail=str(identity_result.get("reason") or identity_result.get("state") or ""),
             )
-            classification, cls_source = _resolve_message_classification_with_shadow(
-                db,
-                subject=msg.subject,
-                sender_email=msg.sender_email,
-                sender_name=msg.sender_name,
-                body_preview=stage_item_mail_body_text(item),
-                attachment_names=attachment_names,
-                locked_entity_kind=identity_result.get("identity_kind"),
-            )
-            from app.services.matchers.email_bool import coerce_mail_storage_classification
-
-            mail_class, mail_cls_source = coerce_mail_storage_classification(
-                db, classification, source=cls_source
-            )
-            item.classification_type = classification
-            _live_mail_check_update(
-                run_id=run.id,
-                mailbox=run.mailbox,
-                message_id=msg.id,
-                check_name="mail_classification",
-                status="done",
-                percent=100,
-                detail=f"classification:{classification} ({cls_source})",
-            )
-            if _retry_identity_after_classification(
-                db,
-                item,
-                classification=classification,
-                attachment_names=attachment_names,
-            ):
-                identity_result = {
-                    "state": "resolved",
-                    "identity_kind": item.entity_kind,
-                    "confidence": float(item.prematch_confidence or 0.0),
-                    "reason": str(item.prematch_reason or "identity_post_classification_resolve"),
-                }
-            if _effective_doc_type_code(classification) in INVOICE_CLASSIFICATIONS:
-                reasons_payload_pre = dict(item.matching_reasons or {})
-                reasons_payload_pre["mail_level_invoice_lock"] = True
-                item.matching_reasons = reasons_payload_pre
-            _apply_post_classification_matching(
-                db,
-                item=item,
-                classification=classification,
-                identity_result=identity_result,
-                subject=msg.subject,
-                attachment_names=attachment_names,
-            )
-            if identity_result.get("identity_kind") in {"subunternehmer", "lieferant"} and classification in {
-                "subcontractor_invoice",
-                "supplier_invoice",
-            }:
-                classification = (
-                    "subcontractor_invoice"
-                    if identity_result.get("identity_kind") == "subunternehmer"
-                    else "supplier_invoice"
+            ingest_identity_result = identity_result
+            ingest_defer_classification = defer_classification_until_textread
+            if not defer_classification_until_textread:
+                classification, cls_source, identity_result = _apply_ingest_mail_classification(
+                    db,
+                    run=run,
+                    msg=msg,
+                    item=item,
+                    attachment_names=attachment_names,
+                    recipient_hints=recipient_hints,
+                    mail_direction=mail_direction,
+                    email_first_cache=email_first_cache,
+                    identity_result=identity_result,
+                    folder_path=folder_path,
+                    folder_name=folder_name,
+                    graph_recipients=graph_recipients,
+                    non_inline_attachment_meta=non_inline_attachment_meta,
                 )
-                item.classification_type = classification
-                cls_source = f"{cls_source}+identity_lock"
-            _apply_entity_email_doc_type_lock(item, has_attachments=bool(non_inline_attachment_meta))
-            reasons_payload = dict(item.matching_reasons or {})
-            reasons_payload["classification_source"] = cls_source
-            reasons_payload["mail_classification"] = mail_class
-            reasons_payload["mail_classification_source"] = mail_cls_source
-            reasons_payload["email_first_cache"] = email_first_cache
-            reasons_payload["recipient_addresses"] = recipient_hints
-            reasons_payload["mail_direction"] = mail_direction
-            reasons_payload["counterparty_emails"] = _resolve_matching_context(
-                sender_email=msg.sender_email,
-                body_preview=stage_item_mail_body_text(item),
-                mailbox=run.mailbox,
-                source_folder_path=folder_path,
-                source_folder_name=folder_name,
-                graph_recipients=graph_recipients,
-                matching_reasons={
-                    "recipient_addresses": recipient_hints,
-                    "mail_direction": mail_direction,
-                },
-            ).get("counterparty_emails") or []
-            from app.services.contact_coverage import build_contact_coverage
-
-            reasons_payload["contact_coverage"] = build_contact_coverage(
-                db,
-                sender_email=item.sender_email,
-                entity_kind=item.entity_kind,
-                entity_id=item.prematch_entity_id,
-            )
-            item.matching_reasons = reasons_payload
-            _live_mail_check_update(
-                run_id=run.id,
-                mailbox=run.mailbox,
-                message_id=msg.id,
-                check_name="doc_classification",
-                status="done",
-                percent=100,
-                detail=f"classification:{classification} ({cls_source})",
-            )
-            _live_mail_check_update(
-                run_id=run.id,
-                mailbox=run.mailbox,
-                message_id=msg.id,
-                check_name="doc_entity_match",
-                status="done",
-                percent=100,
-                detail=item.prematch_reason or item.matching_status,
-            )
+                ingest_identity_result = identity_result
 
         # Step 6: OCR enrichment (text-first rule inside helper)
         if _run_cancel_requested(db, run_id=run.id):
@@ -5977,6 +6051,23 @@ def _ingest_single_mail_into_stage(
                 status="done",
                 percent=100,
                 detail=enrich_detail,
+            )
+
+        if not has_user_override and ingest_defer_classification:
+            _apply_ingest_mail_classification(
+                db,
+                run=run,
+                msg=msg,
+                item=item,
+                attachment_names=attachment_names,
+                recipient_hints=recipient_hints,
+                mail_direction=mail_direction,
+                email_first_cache=email_first_cache,
+                identity_result=ingest_identity_result,
+                folder_path=folder_path,
+                folder_name=folder_name,
+                graph_recipients=graph_recipients,
+                non_inline_attachment_meta=non_inline_attachment_meta,
             )
 
         _finalize_item_classification_after_enrichment(db, item)

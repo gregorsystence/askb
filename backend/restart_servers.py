@@ -1,122 +1,188 @@
 #!/usr/bin/env python3
-import shutil
+"""ASKB restart — synchronisiert Dev, Produktion, Backend-Service und nginx.
+
+Standard (ohne Flags):
+  - DB-Migrationen (alembic upgrade head)
+  - Backend-Dependencies + systemd Service askb-backend (:8010)
+  - Frontend Production-Build -> /var/www/askb-admin
+  - Frontend Dev-Server Vite (:5195, localhost)
+  - nginx reload
+
+Aufruf:
+  python3 /root/askb/backend/restart_servers.py            # alles
+  python3 /root/askb/backend/restart_servers.py --prod-only
+  python3 /root/askb/backend/restart_servers.py --dev-only
+  python3 /root/server_restart_global.py                   # ASKB + MentioScale + Smoke
+"""
+from __future__ import annotations
+
+import argparse
 import subprocess
+import sys
 from pathlib import Path
 
+SCRIPTS_DIR = Path("/root/scripts")
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+from restart_lib import (  # noqa: E402
+    banner,
+    compare_env_templates,
+    deploy_dir,
+    disable_systemd_service,
+    ensure_node_modules,
+    ensure_python_venv,
+    http_probe,
+    print_port_table,
+    print_url_table,
+    reload_nginx,
+    restart_systemd_service,
+    run,
+    start_detached,
+    stop_pkill_pattern,
+    stop_port,
+    wait_for_port,
+)
 
 BASE_DIR = Path("/root/askb")
 BACKEND_DIR = BASE_DIR / "backend"
 FRONTEND_DIR = BASE_DIR / "frontend"
 
-BACKEND_PORT = "8010"
-FRONTEND_BUILD_DIR = BASE_DIR / "frontend" / "dist"
+BACKEND_PORT = 8010
+DEV_FRONTEND_PORT = 5195
+BACKEND_SERVICE = "askb-backend"
+LEGACY_BACKEND_SERVICE = "askb-api"
+
+FRONTEND_BUILD_DIR = FRONTEND_DIR / "dist"
 FRONTEND_WEB_ROOT = Path("/var/www/askb-admin")
+DEV_LOG = Path("/tmp/askb-frontend-5195.log")
 
 
-def run(cmd: list[str], *, cwd: Path | None = None, check: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=str(cwd) if cwd else None, check=check)
+def migrate_db() -> None:
+    banner("ASKB DB-Migrationen")
+    run([str(BACKEND_DIR / ".venv" / "bin" / "alembic"), "upgrade", "head"], cwd=BACKEND_DIR, check=True)
 
 
-def run_shell(cmd: str, *, cwd: Path | None = None, check: bool = False) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=str(cwd) if cwd else None, shell=True, check=check)
-
-
-def ensure_backend_env() -> None:
-    venv_python = BACKEND_DIR / ".venv" / "bin" / "python"
-    venv_pip = BACKEND_DIR / ".venv" / "bin" / "pip"
-
-    if not venv_python.exists():
-        print("==> Erzeuge Python venv ...")
-        run(["python3", "-m", "venv", ".venv"], cwd=BACKEND_DIR, check=True)
-
-    print("==> Aktualisiere Python Dependencies ...")
-    run([str(venv_pip), "install", "--upgrade", "pip"], cwd=BACKEND_DIR, check=True)
-
-    requirements = BACKEND_DIR / "requirements.txt"
-    if requirements.exists():
-        run([str(venv_pip), "install", "-r", "requirements.txt"], cwd=BACKEND_DIR, check=True)
+def sync_env_templates() -> None:
+    banner("ASKB Env-Templates")
+    paths = [
+        FRONTEND_DIR / ".env.example",
+        FRONTEND_DIR / ".env.production",
+        FRONTEND_DIR / ".env.local",
+    ]
+    warnings = compare_env_templates(paths)
+    if warnings:
+        for line in warnings:
+            print(f"  WARN {line}")
     else:
-        run([str(venv_pip), "install", "fastapi", "uvicorn", "psycopg2-binary", "python-dotenv"], cwd=BACKEND_DIR, check=True)
+        print("  OK   frontend/.env.{example,production,local} sind identisch")
 
 
-def ensure_frontend_env() -> None:
-    package_json = FRONTEND_DIR / "package.json"
-    node_modules = FRONTEND_DIR / "node_modules"
-
-    if not package_json.exists():
-        raise RuntimeError(f"package.json fehlt unter {FRONTEND_DIR}")
-
-    if not node_modules.exists():
-        print("==> npm install ...")
-        run(["npm", "install"], cwd=FRONTEND_DIR, check=True)
-    else:
-        print("==> node_modules vorhanden, npm install wird übersprungen.")
-
-    print("==> Erzeuge Frontend Production Build ...")
-    run(["npm", "run", "build"], cwd=FRONTEND_DIR, check=True)
+def build_and_deploy_prod(*, skip_build: bool = False) -> None:
+    banner("ASKB Produktion — Frontend Build + Deploy")
+    ensure_node_modules(FRONTEND_DIR)
+    if not skip_build:
+        run(["npm", "run", "build"], cwd=FRONTEND_DIR, check=True)
+    deploy_dir(FRONTEND_BUILD_DIR, FRONTEND_WEB_ROOT)
 
 
-def deploy_frontend_build() -> None:
-    if not FRONTEND_BUILD_DIR.exists():
-        raise RuntimeError(f"Frontend-Build fehlt: {FRONTEND_BUILD_DIR}")
-
-    print(f"==> Deploye Frontend nach {FRONTEND_WEB_ROOT} ...")
-    FRONTEND_WEB_ROOT.mkdir(parents=True, exist_ok=True)
-    # Remove existing files first to avoid stale bundles.
-    for child in FRONTEND_WEB_ROOT.iterdir():
-        if child.is_dir():
-            shutil.rmtree(child)
-        else:
-            child.unlink()
-
-    for child in FRONTEND_BUILD_DIR.iterdir():
-        target = FRONTEND_WEB_ROOT / child.name
-        if child.is_dir():
-            shutil.copytree(child, target)
-        else:
-            shutil.copy2(child, target)
-
-    run(["chown", "-R", "www-data:www-data", str(FRONTEND_WEB_ROOT)], check=True)
+def restart_backend() -> None:
+    banner("ASKB Backend — systemd")
+    disable_systemd_service(LEGACY_BACKEND_SERVICE)
+    stop_pkill_pattern("uvicorn app.main:app --reload --host 127.0.0.1 --port 8010")
+    restart_systemd_service(BACKEND_SERVICE)
+    if not wait_for_port(BACKEND_PORT):
+        raise RuntimeError(f"Backend lauscht nicht auf Port {BACKEND_PORT}")
 
 
-def restart_backend_service() -> None:
-    print("==> Stoppe evtl. laufenden Dev-Backend-Prozess ...")
-    run(["pkill", "-f", "uvicorn app.main:app --reload --host 127.0.0.1 --port 8010"])
-
-    print("==> Starte/Restarte systemd Service askb-backend ...")
-    run(["systemctl", "daemon-reload"], check=True)
-    run(["systemctl", "enable", "askb-backend"], check=True)
-    run(["systemctl", "restart", "askb-backend"], check=True)
-
-
-def reload_nginx() -> None:
-    print("==> Prüfe und lade nginx neu ...")
-    run(["nginx", "-t"], check=True)
-    run(["systemctl", "reload", "nginx"], check=True)
-
-
-def main() -> None:
-    print("==> Prüfe Projektstruktur ...")
-
-    if not BACKEND_DIR.exists():
-        raise RuntimeError(f"Backend-Ordner fehlt: {BACKEND_DIR}")
-
-    if not FRONTEND_DIR.exists():
-        raise RuntimeError(f"Frontend-Ordner fehlt: {FRONTEND_DIR}")
-
-    ensure_backend_env()
-    ensure_frontend_env()
-    deploy_frontend_build()
-    restart_backend_service()
-    reload_nginx()
-
-    print("==> Status Zielports:")
-    run_shell(
-        f"ss -tlnp 2>/dev/null | grep -E ':{BACKEND_PORT}|:443|:80' || echo 'Keine Prozesse auf Zielports gefunden'",
-        check=False,
+def restart_dev_frontend() -> None:
+    banner("ASKB Dev — Vite")
+    stop_pkill_pattern(f"{FRONTEND_DIR}/node_modules/.bin/vite")
+    stop_port(DEV_FRONTEND_PORT)
+    ensure_node_modules(FRONTEND_DIR)
+    start_detached(
+        ["npm", "run", "dev", "--", "--host", "127.0.0.1", f"--port", str(DEV_FRONTEND_PORT)],
+        cwd=FRONTEND_DIR,
+        log_path=DEV_LOG,
     )
-    print("==> Fertig. Stabiler Produktionsmodus aktiv.")
+    if not wait_for_port(DEV_FRONTEND_PORT):
+        raise RuntimeError(f"Dev-Frontend lauscht nicht auf Port {DEV_FRONTEND_PORT}")
+    print(f"  Log: {DEV_LOG}")
+
+
+def report() -> None:
+    print_port_table(
+        [
+            ("ASKB Backend (systemd)", BACKEND_PORT, "API + nginx /api/"),
+            ("ASKB Dev Frontend (Vite)", DEV_FRONTEND_PORT, "http://localhost:5195/"),
+            ("nginx HTTPS", 443, "verwaltung.askb.eu"),
+        ]
+    )
+    print_url_table(
+        [
+            ("Backend Health", f"http://127.0.0.1:{BACKEND_PORT}/health"),
+            ("Dev Frontend", f"http://127.0.0.1:{DEV_FRONTEND_PORT}/"),
+            ("Dev API Proxy", f"http://127.0.0.1:{DEV_FRONTEND_PORT}/api/v1/auth/me"),
+            ("Produktion", "https://verwaltung.askb.eu/"),
+            ("Prod API", "https://verwaltung.askb.eu/api/v1/auth/me"),
+        ]
+    )
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="ASKB Dev + Prod Restart")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--all", action="store_true", help="Dev + Prod + Backend (Default)")
+    mode.add_argument("--prod-only", action="store_true", help="Nur Build/Deploy + Backend")
+    mode.add_argument("--dev-only", action="store_true", help="Nur Dev-Vite :5195")
+    parser.add_argument("--skip-migrate", action="store_true", help="Alembic überspringen")
+    parser.add_argument("--skip-build", action="store_true", help="Vorhandenen dist/ deployen")
+    parser.add_argument("--no-nginx", action="store_true", help="nginx reload überspringen")
+    return parser.parse_args()
+
+
+def main() -> int:
+    args = parse_args()
+    do_all = args.all or not (args.prod_only or args.dev_only)
+    do_prod = do_all or args.prod_only
+    do_dev = do_all or args.dev_only
+
+    banner("ASKB Restart")
+    print(f"  Modus: all={do_all} prod={do_prod} dev={do_dev}")
+
+    if not BACKEND_DIR.exists() or not FRONTEND_DIR.exists():
+        raise RuntimeError("ASKB Projektstruktur unvollständig")
+
+    ensure_python_venv(BACKEND_DIR)
+    sync_env_templates()
+
+    if not args.skip_migrate and (do_prod or do_all):
+        migrate_db()
+
+    if do_prod:
+        build_and_deploy_prod(skip_build=args.skip_build)
+        restart_backend()
+    elif do_dev:
+        # Dev-only: Backend muss trotzdem laufen (API-Proxy in Vite).
+        restart_backend()
+
+    if do_dev:
+        restart_dev_frontend()
+
+    if not args.no_nginx and (do_prod or do_all):
+        reload_nginx()
+
+    report()
+    banner("ASKB Restart abgeschlossen")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        raise SystemExit(main())
+    except subprocess.CalledProcessError as exc:
+        print(f"!! Kommando fehlgeschlagen (exit {exc.returncode})")
+        raise SystemExit(exc.returncode) from exc
+    except RuntimeError as exc:
+        print(f"!! {exc}")
+        raise SystemExit(1) from exc

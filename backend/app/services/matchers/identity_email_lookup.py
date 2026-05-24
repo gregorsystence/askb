@@ -1,35 +1,101 @@
 """Prio-1 exact-email SQL lookup for mail identity matching.
 
-Direct ``WHERE lower(email) = probe`` across contact + entity tables.
-Heuristic/token matching in ``email_bool`` is edge-case fallback only.
+Single UNION query across contact + entity email columns.
+Heuristic/token matching in ``email_bool`` / ``identity_fallback`` is edge-case only.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
+from uuid import UUID
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.models.contractor import Contractor
 from app.models.contractor_contact import ContractorContact
 from app.models.customer import Customer
 from app.models.customer_contact import CustomerContact
-from app.models.entity_email import EntityEmail
 from app.models.mandant import Mandant
 from app.models.mandant_contact import MandantContact
 from app.models.other_contact import OtherContact
 from app.models.supplier import Supplier
 from app.models.supplier_contact import SupplierContact
 
-_OWNER_KIND_TO_ENTITY_KIND = {
-    "mandant": "mandant",
-    "kunde": "kunde",
-    "customer": "kunde",
-    "lieferant": "lieferant",
-    "supplier": "lieferant",
-    "subunternehmer": "subunternehmer",
-    "contractor": "subunternehmer",
+_EMAIL_UNION_SQL = text(
+    """
+    WITH u AS (
+        SELECT 'mandant_contacts' AS source_table, id AS row_id, lower(trim(email)) AS email
+        FROM mandant_contacts
+        WHERE deleted_at IS NULL AND email IS NOT NULL AND trim(email) <> ''
+
+        UNION ALL
+        SELECT 'mandant_contacts', id, lower(trim(alias))
+        FROM mandant_contacts, unnest(coalesce(email_aliases, ARRAY[]::varchar[])) AS alias
+        WHERE deleted_at IS NULL AND alias IS NOT NULL AND trim(alias) <> ''
+
+        UNION ALL
+        SELECT 'customer_contacts', id, lower(trim(email))
+        FROM customer_contacts
+        WHERE deleted_at IS NULL AND email IS NOT NULL AND trim(email) <> ''
+
+        UNION ALL
+        SELECT 'contractor_contacts', id, lower(trim(email))
+        FROM contractor_contacts
+        WHERE deleted_at IS NULL AND email IS NOT NULL AND trim(email) <> ''
+
+        UNION ALL
+        SELECT 'supplier_contacts', id, lower(trim(email))
+        FROM supplier_contacts
+        WHERE deleted_at IS NULL AND email IS NOT NULL AND trim(email) <> ''
+
+        UNION ALL
+        SELECT 'customers', id, lower(trim(customer_email))
+        FROM customers
+        WHERE deleted_at IS NULL AND customer_email IS NOT NULL AND trim(customer_email) <> ''
+
+        UNION ALL
+        SELECT 'suppliers', id, lower(trim(email))
+        FROM suppliers
+        WHERE deleted_at IS NULL AND email IS NOT NULL AND trim(email) <> ''
+
+        UNION ALL
+        SELECT 'contractors', id, lower(trim(contractor_email))
+        FROM contractors
+        WHERE deleted_at IS NULL AND contractor_email IS NOT NULL AND trim(contractor_email) <> ''
+
+        UNION ALL
+        SELECT 'contractors', id, lower(trim(contractor_email_alt_1))
+        FROM contractors
+        WHERE deleted_at IS NULL AND contractor_email_alt_1 IS NOT NULL AND trim(contractor_email_alt_1) <> ''
+
+        UNION ALL
+        SELECT 'contractors', id, lower(trim(contractor_email_alt_2))
+        FROM contractors
+        WHERE deleted_at IS NULL AND contractor_email_alt_2 IS NOT NULL AND trim(contractor_email_alt_2) <> ''
+
+        UNION ALL
+        SELECT 'other_contacts', id, lower(trim(email))
+        FROM other_contacts
+        WHERE deleted_at IS NULL AND active = true AND trim(email) <> ''
+    )
+    SELECT source_table, row_id, email FROM u WHERE email = lower(trim(:probe))
+    """
+)
+
+_SOURCE_TABLE_KIND = {
+    "mandant_contacts": "mandantkontakt",
+    "customer_contacts": "kundenkontakt",
+    "contractor_contacts": "subunternehmerkontakt",
+    "supplier_contacts": "lieferantenkontakt",
+    "customers": "kunde",
+    "suppliers": "lieferant",
+    "contractors": "subunternehmer",
+    "other_contacts": "other_contact",
 }
+
+_CONTACT_SOURCE_TABLES = frozenset(
+    {"mandant_contacts", "customer_contacts", "contractor_contacts", "supplier_contacts"}
+)
 
 
 def _norm_email(email: str | None) -> str:
@@ -43,252 +109,25 @@ def _contact_label(first_name: str | None, last_name: str | None, parent_label: 
     return label or ""
 
 
-def _candidate(
-    *,
-    kind: str,
-    entity_id: str,
-    label: str,
-    reason: str,
-    parent_entity_id: str | None = None,
-    parent_entity_kind: str | None = None,
-) -> dict[str, Any]:
+def _row_to_dict(row: Any) -> dict[str, Any]:
     return {
-        "kind": kind,
-        "entity_id": entity_id,
-        "label": label,
-        "score": 1.0,
-        "source": "exact_email",
-        "reason": reason,
-        "parent_entity_id": parent_entity_id,
-        "parent_entity_kind": parent_entity_kind,
+        "source_table": str(row.source_table or ""),
+        "row_id": str(row.row_id or ""),
+        "email": str(row.email or ""),
     }
 
 
-def lookup_identity_candidates_by_email(db: Session, email: str) -> list[dict[str, Any]]:
-    """Return identity candidates for one normalized email via direct SQL lookups."""
+def lookup_email_hits(db: Session, email: str) -> list[dict[str, Any]]:
+    """Return raw UNION hits: source_table, row_id, email."""
     probe = _norm_email(email)
     if not probe:
         return []
-
-    hits: list[dict[str, Any]] = []
-
-    for mc in db.scalars(
-        select(MandantContact).where(func.lower(MandantContact.email) == probe)
-    ).all():
-        parent = db.get(Mandant, mc.mandant_id)
-        if not parent:
-            continue
-        hits.append(
-            _candidate(
-                kind="mandantkontakt",
-                entity_id=str(mc.id),
-                label=_contact_label(mc.first_name, mc.last_name, parent.company_name),
-                reason="identity_email_lookup_mandantkontakt",
-                parent_entity_id=str(parent.id),
-                parent_entity_kind="mandant",
-            )
-        )
-        hits.append(
-            _candidate(
-                kind="mandant",
-                entity_id=str(parent.id),
-                label=str(parent.company_name or parent.id),
-                reason="identity_email_lookup_mandantkontakt_parent",
-            )
-        )
-
-    for cc in db.scalars(
-        select(CustomerContact).where(func.lower(CustomerContact.email) == probe)
-    ).all():
-        parent = db.get(Customer, cc.customer_id)
-        if not parent:
-            continue
-        hits.append(
-            _candidate(
-                kind="kundenkontakt",
-                entity_id=str(cc.id),
-                label=_contact_label(cc.first_name, cc.last_name, parent.company_name),
-                reason="identity_email_lookup_kundenkontakt",
-                parent_entity_id=str(parent.id),
-                parent_entity_kind="kunde",
-            )
-        )
-        hits.append(
-            _candidate(
-                kind="kunde",
-                entity_id=str(parent.id),
-                label=str(parent.company_name or parent.id),
-                reason="identity_email_lookup_kundenkontakt_parent",
-            )
-        )
-
-    for cc in db.scalars(
-        select(ContractorContact).where(func.lower(ContractorContact.email) == probe)
-    ).all():
-        parent = db.get(Contractor, cc.contractor_id)
-        if not parent:
-            continue
-        parent_label = f"{parent.contractor_name} {parent.contractor_first_name or ''}".strip()
-        hits.append(
-            _candidate(
-                kind="subunternehmerkontakt",
-                entity_id=str(cc.id),
-                label=_contact_label(cc.first_name, cc.last_name, parent_label),
-                reason="identity_email_lookup_subunternehmerkontakt",
-                parent_entity_id=str(parent.id),
-                parent_entity_kind="subunternehmer",
-            )
-        )
-        hits.append(
-            _candidate(
-                kind="subunternehmer",
-                entity_id=str(parent.id),
-                label=parent_label,
-                reason="identity_email_lookup_subunternehmerkontakt_parent",
-            )
-        )
-
-    for sc in db.scalars(
-        select(SupplierContact).where(func.lower(SupplierContact.email) == probe)
-    ).all():
-        parent = db.get(Supplier, sc.supplier_id)
-        if not parent:
-            continue
-        hits.append(
-            _candidate(
-                kind="lieferantenkontakt",
-                entity_id=str(sc.id),
-                label=_contact_label(sc.first_name, sc.last_name, parent.name),
-                reason="identity_email_lookup_lieferantenkontakt",
-                parent_entity_id=str(parent.id),
-                parent_entity_kind="lieferant",
-            )
-        )
-        hits.append(
-            _candidate(
-                kind="lieferant",
-                entity_id=str(parent.id),
-                label=str(parent.name or parent.id),
-                reason="identity_email_lookup_lieferantenkontakt_parent",
-            )
-        )
-
-    for row in db.scalars(
-        select(Contractor).where(
-            or_(
-                func.lower(Contractor.contractor_email) == probe,
-                func.lower(Contractor.contractor_email_alt_1) == probe,
-                func.lower(Contractor.contractor_email_alt_2) == probe,
-            )
-        )
-    ).all():
-        hits.append(
-            _candidate(
-                kind="subunternehmer",
-                entity_id=str(row.id),
-                label=f"{row.contractor_name} {row.contractor_first_name or ''}".strip(),
-                reason="identity_email_lookup_subunternehmer",
-            )
-        )
-
-    for row in db.scalars(
-        select(Supplier).where(func.lower(Supplier.email) == probe)
-    ).all():
-        hits.append(
-            _candidate(
-                kind="lieferant",
-                entity_id=str(row.id),
-                label=str(row.name or row.id),
-                reason="identity_email_lookup_lieferant",
-            )
-        )
-
-    for row in db.scalars(
-        select(Customer).where(func.lower(Customer.customer_email) == probe)
-    ).all():
-        hits.append(
-            _candidate(
-                kind="kunde",
-                entity_id=str(row.id),
-                label=str(row.company_name or row.id),
-                reason="identity_email_lookup_kunde",
-            )
-        )
-
-    for row in db.scalars(
-        select(EntityEmail).where(
-            func.lower(EntityEmail.email) == probe,
-            EntityEmail.use_for_matching.is_(True),
-        )
-    ).all():
-        owner_kind = _OWNER_KIND_TO_ENTITY_KIND.get(str(row.owner_kind or "").strip().lower())
-        if not owner_kind:
-            continue
-        entity_id = str(row.owner_id)
-        label = entity_id
-        if owner_kind == "mandant":
-            parent = db.get(Mandant, row.owner_id)
-            label = str(parent.company_name if parent else entity_id)
-        elif owner_kind == "kunde":
-            parent = db.get(Customer, row.owner_id)
-            label = str(parent.company_name if parent else entity_id)
-        elif owner_kind == "lieferant":
-            parent = db.get(Supplier, row.owner_id)
-            label = str(parent.name if parent else entity_id)
-        elif owner_kind == "subunternehmer":
-            parent = db.get(Contractor, row.owner_id)
-            if parent:
-                label = f"{parent.contractor_name} {parent.contractor_first_name or ''}".strip()
-        hits.append(
-            _candidate(
-                kind=owner_kind,
-                entity_id=entity_id,
-                label=label,
-                reason=f"identity_email_lookup_entity_emails_{owner_kind}",
-            )
-        )
-
-    for row in db.scalars(
-        select(OtherContact).where(
-            OtherContact.deleted_at.is_(None),
-            OtherContact.active.is_(True),
-            func.lower(OtherContact.email) == probe,
-        )
-    ).all():
-        hits.append(
-            _candidate(
-                kind="other_contact",
-                entity_id=str(row.id),
-                label=str(row.contact_label or row.firma or row.email or row.id),
-                reason="identity_email_lookup_other_contact",
-            )
-        )
-
-    # Mandant contacts may store aliases outside the primary email column.
-    if not any(str(h.get("kind") or "") == "mandantkontakt" for h in hits):
-        for mc in db.scalars(select(MandantContact).where(MandantContact.email_aliases.isnot(None))).all():
-            aliases = [str(a or "").strip().lower() for a in (mc.email_aliases or []) if str(a or "").strip()]
-            if probe not in aliases:
-                continue
-            parent = db.get(Mandant, mc.mandant_id)
-            if not parent:
-                continue
-            hits.append(
-                _candidate(
-                    kind="mandantkontakt",
-                    entity_id=str(mc.id),
-                    label=_contact_label(mc.first_name, mc.last_name, parent.company_name),
-                    reason="identity_email_lookup_mandantkontakt_alias",
-                    parent_entity_id=str(parent.id),
-                    parent_entity_kind="mandant",
-                )
-            )
-
-    return hits
+    rows = db.execute(_EMAIL_UNION_SQL, {"probe": probe}).all()
+    return [_row_to_dict(row) for row in rows]
 
 
-def lookup_identity_candidates_by_emails(db: Session, emails: list[str]) -> list[dict[str, Any]]:
-    """Probe counterparty emails; return deduped exact-email candidates (score 1.0)."""
+def lookup_email_hits_for_emails(db: Session, emails: list[str]) -> list[dict[str, Any]]:
+    """Probe multiple emails; dedupe by (source_table, row_id)."""
     merged: dict[tuple[str, str], dict[str, Any]] = {}
     seen_probes: set[str] = set()
     for raw in emails:
@@ -296,11 +135,182 @@ def lookup_identity_candidates_by_emails(db: Session, emails: list[str]) -> list
         if not probe or probe in seen_probes:
             continue
         seen_probes.add(probe)
-        for cand in lookup_identity_candidates_by_email(db, probe):
-            key = (str(cand.get("kind") or ""), str(cand.get("entity_id") or ""))
+        for hit in lookup_email_hits(db, probe):
+            key = (str(hit.get("source_table") or ""), str(hit.get("row_id") or ""))
             if key not in merged:
-                merged[key] = cand
-    out = list(merged.values())
+                merged[key] = hit
+    return list(merged.values())
+
+
+def _entity_family_key_from_hit(hit: dict[str, Any], candidate: dict[str, Any]) -> tuple[str, str]:
+    kind = str(candidate.get("kind") or "")
+    if kind in {"kundenkontakt", "subunternehmerkontakt", "lieferantenkontakt", "mandantkontakt"}:
+        parent_kind = str(candidate.get("parent_entity_kind") or kind)
+        parent_id = str(candidate.get("parent_entity_id") or candidate.get("entity_id") or "")
+        return parent_kind, parent_id
+    if kind == "other_contact":
+        return "other_contact", str(candidate.get("entity_id") or hit.get("row_id") or "")
+    return kind, str(candidate.get("entity_id") or hit.get("row_id") or "")
+
+
+def p1_gate(hits: list[dict[str, Any]], candidates: list[dict[str, Any]]) -> Literal["none", "single", "multiple"]:
+    if not hits or not candidates:
+        return "none"
+    families: set[tuple[str, str]] = set()
+    for hit, cand in zip(hits, candidates):
+        key = _entity_family_key_from_hit(hit, cand)
+        if key[1]:
+            families.add(key)
+    if not families:
+        return "none"
+    if len(families) == 1:
+        return "single"
+    return "multiple"
+
+
+def _serialize_row(obj: Any) -> dict[str, Any]:
+    if obj is None:
+        return {}
+    data: dict[str, Any] = {}
+    for col in obj.__table__.columns:
+        val = getattr(obj, col.name, None)
+        if val is None:
+            continue
+        if isinstance(val, UUID):
+            data[col.name] = str(val)
+        elif isinstance(val, (str, int, float, bool)):
+            data[col.name] = val
+        else:
+            data[col.name] = str(val)
+    return data
+
+
+def hydrate_identity_match_basis(db: Session, hit: dict[str, Any], *, probe_email: str | None = None) -> dict[str, Any]:
+    """Load entity + contact fields for one UNION hit."""
+    source_table = str(hit.get("source_table") or "")
+    row_id = str(hit.get("row_id") or "")
+    basis: dict[str, Any] = {
+        "source_table": source_table,
+        "row_id": row_id,
+        "probe_email": _norm_email(probe_email) or str(hit.get("email") or ""),
+        "entity": {},
+        "contact": {},
+    }
+    try:
+        row_uuid = UUID(row_id)
+    except (ValueError, TypeError):
+        return basis
+
+    if source_table == "mandant_contacts":
+        contact = db.get(MandantContact, row_uuid)
+        if contact and contact.deleted_at is None:
+            basis["contact"] = _serialize_row(contact)
+            parent = db.get(Mandant, contact.mandant_id)
+            if parent and parent.deleted_at is None:
+                basis["entity"] = {"kind": "mandant", "id": str(parent.id), **_serialize_row(parent)}
+    elif source_table == "customer_contacts":
+        contact = db.get(CustomerContact, row_uuid)
+        if contact and contact.deleted_at is None:
+            basis["contact"] = _serialize_row(contact)
+            parent = db.get(Customer, contact.customer_id)
+            if parent and parent.deleted_at is None:
+                basis["entity"] = {"kind": "kunde", "id": str(parent.id), **_serialize_row(parent)}
+    elif source_table == "contractor_contacts":
+        contact = db.get(ContractorContact, row_uuid)
+        if contact and contact.deleted_at is None:
+            basis["contact"] = _serialize_row(contact)
+            parent = db.get(Contractor, contact.contractor_id)
+            if parent and parent.deleted_at is None:
+                basis["entity"] = {"kind": "subunternehmer", "id": str(parent.id), **_serialize_row(parent)}
+    elif source_table == "supplier_contacts":
+        contact = db.get(SupplierContact, row_uuid)
+        if contact and contact.deleted_at is None:
+            basis["contact"] = _serialize_row(contact)
+            parent = db.get(Supplier, contact.supplier_id)
+            if parent and parent.deleted_at is None:
+                basis["entity"] = {"kind": "lieferant", "id": str(parent.id), **_serialize_row(parent)}
+    elif source_table == "customers":
+        parent = db.get(Customer, row_uuid)
+        if parent and parent.deleted_at is None:
+            basis["entity"] = {"kind": "kunde", "id": str(parent.id), **_serialize_row(parent)}
+    elif source_table == "suppliers":
+        parent = db.get(Supplier, row_uuid)
+        if parent and parent.deleted_at is None:
+            basis["entity"] = {"kind": "lieferant", "id": str(parent.id), **_serialize_row(parent)}
+    elif source_table == "contractors":
+        parent = db.get(Contractor, row_uuid)
+        if parent and parent.deleted_at is None:
+            basis["entity"] = {"kind": "subunternehmer", "id": str(parent.id), **_serialize_row(parent)}
+    elif source_table == "other_contacts":
+        contact = db.get(OtherContact, row_uuid)
+        if contact and contact.deleted_at is None:
+            basis["contact"] = _serialize_row(contact)
+            basis["entity"] = {"kind": "other_contact", "id": str(contact.id)}
+
+    return basis
+
+
+def map_hit_to_candidate(db: Session, hit: dict[str, Any], *, probe_email: str | None = None) -> dict[str, Any]:
+    """Map one UNION hit to legacy candidate shape for stage apply + fallback."""
+    basis = hydrate_identity_match_basis(db, hit, probe_email=probe_email)
+    source_table = str(hit.get("source_table") or "")
+    row_id = str(hit.get("row_id") or "")
+    kind = _SOURCE_TABLE_KIND.get(source_table, "unknown")
+    entity = dict(basis.get("entity") or {})
+    contact = dict(basis.get("contact") or {})
+    parent_entity_id: str | None = None
+    parent_entity_kind: str | None = None
+    label = row_id
+
+    if source_table in _CONTACT_SOURCE_TABLES:
+        parent_entity_id = str(entity.get("id") or "") or None
+        parent_entity_kind = str(entity.get("kind") or "") or None
+        parent_label = ""
+        if kind == "mandantkontakt":
+            parent_label = str(entity.get("company_name") or "")
+        elif kind == "kundenkontakt":
+            parent_label = str(entity.get("company_name") or "")
+        elif kind == "subunternehmerkontakt":
+            parent_label = f"{entity.get('contractor_name') or ''} {entity.get('contractor_first_name') or ''}".strip()
+        elif kind == "lieferantenkontakt":
+            parent_label = str(entity.get("name") or "")
+        label = _contact_label(
+            str(contact.get("first_name") or "") or None,
+            str(contact.get("last_name") or "") or None,
+            parent_label or None,
+        )
+    elif kind == "kunde":
+        label = str(entity.get("company_name") or row_id)
+    elif kind == "lieferant":
+        label = str(entity.get("name") or row_id)
+    elif kind == "subunternehmer":
+        label = f"{entity.get('contractor_name') or ''} {entity.get('contractor_first_name') or ''}".strip() or row_id
+    elif kind == "other_contact":
+        label = str(contact.get("contact_label") or contact.get("firma") or contact.get("email") or row_id)
+
+    return {
+        "kind": kind,
+        "entity_id": row_id,
+        "label": label,
+        "score": 1.0,
+        "source": "exact_email",
+        "reason": f"identity_email_union_{source_table}",
+        "parent_entity_id": parent_entity_id,
+        "parent_entity_kind": parent_entity_kind,
+        "source_table": source_table,
+        "identity_match_basis": basis,
+    }
+
+
+def map_hits_to_candidates(
+    db: Session,
+    hits: list[dict[str, Any]],
+    *,
+    probe_email: str | None = None,
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for hit in hits:
+        out.append(map_hit_to_candidate(db, hit, probe_email=probe_email))
     out.sort(
         key=lambda row: (
             0 if str(row.get("kind") or "").endswith("kontakt") else 1,
@@ -309,3 +319,16 @@ def lookup_identity_candidates_by_emails(db: Session, emails: list[str]) -> list
         )
     )
     return out
+
+
+def lookup_identity_candidates_by_email(db: Session, email: str) -> list[dict[str, Any]]:
+    """Compatibility wrapper: UNION hits mapped to candidate dicts."""
+    hits = lookup_email_hits(db, email)
+    return map_hits_to_candidates(db, hits, probe_email=email)
+
+
+def lookup_identity_candidates_by_emails(db: Session, emails: list[str]) -> list[dict[str, Any]]:
+    """Probe counterparty emails; return deduped exact-email candidates."""
+    hits = lookup_email_hits_for_emails(db, emails)
+    probe = _norm_email(emails[0]) if emails else ""
+    return map_hits_to_candidates(db, hits, probe_email=probe or None)

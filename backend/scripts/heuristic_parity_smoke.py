@@ -62,6 +62,7 @@ GOLDEN_CASES: list[dict[str, Any]] = [
         "attachment_names": ["vertrag_anhang.pdf"],
     },
     {"id": "HM-TC-17", "expected": "construction_plan", "subject": "Baustellenplan", "document_text": "Bauplan construction plan"},
+    {"id": "HM-TC-18", "expected": "su_scheine", "subject": "SU-Schein Paket", "document_text": "Subunternehmer Schein su-schein"},
 ]
 
 _INVOICE_ALIASES = frozenset({"subcontractor_invoice", "supplier_invoice", "invoice", "incoming_invoice"})

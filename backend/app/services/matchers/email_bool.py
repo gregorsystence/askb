@@ -29,11 +29,12 @@ from app.services.matchers.classification_validate import (
 from app.services.matchers.doc_type_buzzwords import (
     build_classification_text_blob,
     match_doc_type_from_buzzwords,
+    match_doc_type_scored,
 )
 from app.services.matchers.types import MailContext, MailDecision
 from app.services.text_extraction import detect_document_type_with_llm
 
-_IDENTITY_RESOLUTION_VERSION = 2
+_IDENTITY_RESOLUTION_VERSION = 3
 _DOC_TYPE_CODES_CACHE: dict[int, tuple[list[str], list[str]]] = {}
 
 
@@ -707,7 +708,7 @@ def _p1_entity_family_key(row: dict[str, Any]) -> tuple[str, str]:
 def pick_p1_identity_candidate(
     candidates: list[dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, bool]:
-    """Pick a single P1 exact-email hit; prefer contact row within one entity family."""
+    """Pick one P1 UNION hit; same entity family = single match, else conflict."""
     exact = [c for c in candidates if str(c.get("source") or "") == "exact_email"]
     if not exact:
         return (candidates[0], False) if candidates else (None, False)
@@ -717,6 +718,8 @@ def pick_p1_identity_candidate(
         if not key[1]:
             continue
         families.setdefault(key, []).append(row)
+    if not families:
+        return None, False
     if len(families) > 1:
         return None, True
     family = next(iter(families.values()))
@@ -796,6 +799,7 @@ def _serialize_identity_candidates(candidates: list[dict[str, Any]]) -> list[dic
             "source": str(c.get("source") or ""),
             "parent_entity_id": str(c.get("parent_entity_id") or "") or None,
             "parent_entity_kind": str(c.get("parent_entity_kind") or "") or None,
+            "source_table": str(c.get("source_table") or "") or None,
         }
         for c in candidates[:8]
     ]
@@ -1156,27 +1160,25 @@ def _apply_identity_pick_to_stage_item(
         reasons["prematch_contact_id"] = str(best.get("entity_id") or "")
         reasons["prematch_contact_label"] = str(best.get("label") or "").strip() or None
         parent_kind, _ = contact_parent_map[selected_kind]
-        parent_id = str(best.get("parent_entity_id") or "").strip()
-        if not parent_id:
-            for rec in candidates:
-                if str(rec.get("kind") or "") == parent_kind and str(rec.get("entity_id") or "").strip():
-                    parent_id = str(rec.get("entity_id") or "").strip()
-                    break
+        basis = dict(best.get("identity_match_basis") or {})
+        entity = dict(basis.get("entity") or {})
+        parent_id = str(best.get("parent_entity_id") or entity.get("id") or "").strip()
         item.entity_kind = parent_kind
         item.prematch_entity_id = parent_id or str(best.get("entity_id") or "").strip() or None
-        if selected_kind == "mandantkontakt":
-            item.prematch_label = str(best.get("label") or "").strip() or None
-        else:
-            parent_label = next(
-                (
-                    str(rec.get("label") or "").strip()
-                    for rec in candidates
-                    if str(rec.get("kind") or "") == parent_kind
-                    and str(rec.get("entity_id") or "") == str(item.prematch_entity_id or "")
-                ),
-                "",
+        if parent_kind == "mandant":
+            item.prematch_label = str(entity.get("company_name") or best.get("label") or "").strip() or None
+        elif parent_kind == "kunde":
+            item.prematch_label = str(entity.get("company_name") or best.get("label") or "").strip() or None
+        elif parent_kind == "lieferant":
+            item.prematch_label = str(entity.get("name") or best.get("label") or "").strip() or None
+        elif parent_kind == "subunternehmer":
+            item.prematch_label = (
+                f"{entity.get('contractor_name') or ''} {entity.get('contractor_first_name') or ''}".strip()
+                or str(best.get("label") or "").strip()
+                or None
             )
-            item.prematch_label = parent_label or str(best.get("label") or "").strip() or None
+        else:
+            item.prematch_label = str(best.get("label") or "").strip() or None
         if selected_kind == "subunternehmerkontakt" and item.prematch_entity_id:
             reasons["identity_parent_entity_id"] = str(item.prematch_entity_id)
     else:
@@ -1185,6 +1187,9 @@ def _apply_identity_pick_to_stage_item(
         item.prematch_label = str(best.get("label") or "").strip() or None
         if selected_kind == "subunternehmer" and item.prematch_entity_id:
             reasons["identity_parent_entity_id"] = str(item.prematch_entity_id)
+    match_basis = dict(best.get("identity_match_basis") or {})
+    if match_basis:
+        reasons["identity_match_basis"] = match_basis
     ensure_entity_derived_contact(db, item)
     reasons = dict(item.matching_reasons or reasons)
     subject_first = str(reasons.get("subject_contact_first_name") or "").strip() or None
@@ -1469,137 +1474,91 @@ def _match_document_type_terms(
     attachment_names: list[str],
     document_text: str | None = None,
     db: Session | None = None,
+    identity_match_basis: dict[str, Any] | None = None,
+    sender: str | None = None,
+    mail_direction: str | None = None,
 ) -> tuple[str | None, list[str]]:
-    blob = " ".join(
-        [subject or "", body_preview or "", document_text or "", " ".join(attachment_names or [])]
-    ).lower()
-    mail_blob = " ".join([subject or "", body_preview or "", " ".join(attachment_names or [])]).lower()
-    subject_l = (subject or "").lower()
-    invoice_priority_terms = ("rechnung", "invoice", "faktura", "faktura nr", "fv/", "fv ")
-    invoice_mail_hits = [term for term in invoice_priority_terms if term in mail_blob]
-    correction_terms = ("rechnungskorrektur", "korrekturrechnung", "gutschrift", "credit note")
-    correction_hits = [term for term in correction_terms if term in blob]
-    timesheet_terms = (
-        "stundennachweise",
-        "stundennachweis",
-        "stundenzettel",
-        "stundenliste",
-        "stundenabrechnung",
-        "timesheet",
-        "godziny",
-        "zeiterfassung",
-        "arbeitszeiten",
-    )
-    timesheet_subject_hits = [term for term in timesheet_terms if term in subject_l]
-
-    buzzword_code: str | None = None
-    buzzword_hits: list[str] = []
     classification_blob = build_classification_text_blob(
         subject=subject,
         body_preview=body_preview,
         document_text=document_text,
         attachment_names=attachment_names,
+        identity_match_basis=identity_match_basis,
     )
-    if db is not None and classification_blob:
-        buzzword_code, buzzword_hits = match_doc_type_from_buzzwords(db, classification_blob)
-        if buzzword_code:
-            validated, _reasons = validate_classification_candidate(
-                buzzword_code,
-                text=classification_blob,
-                matched_terms=buzzword_hits,
-            )
-            if validated:
-                if invoice_mail_hits and validated in {"tax_certificate", "other_proof"}:
-                    return "subcontractor_invoice", invoice_mail_hits
-                if (
-                    validated == "subcontractor_invoice"
-                    and timesheet_subject_hits
-                    and buzzword_code == "subcontractor_timesheet"
-                ):
-                    return "subcontractor_timesheet", buzzword_hits or timesheet_subject_hits
-                return validated, buzzword_hits
+    if not classification_blob or db is None:
+        return None, []
 
-    term_catalog: list[tuple[str, tuple[str, ...]]] = [
-        ("a1", ("formular a1", "a1-bescheinigung", "a1 bescheinigung", "a1-formular", "formularz a1", "zaświadczenie a1", "zaswiadczenie a1", "certificate a1")),
-        ("first_aid_certificate", ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")),
-        ("trade_registration", ("gewerbeanmeldung", "dzialalnosc gospodarcza", "trade registration")),
-        (
-            "tax_certificate",
-            (
-                "steuerbescheinigung",
-                "steuerbescheid",
-                "steuerschuldnerschaft",
-                "freistellungsbescheinigung",
-                "bescheinigung in steuersachen",
-                "ust-id",
-                "steuer-id",
-                "finanzamt",
-                "urzad skarbowy",
-                "§13b",
-                "§ 13b",
-            ),
-        ),
-        ("insurance", ("versicherung", "insurance", "oc polisa", "polisa", "versicherungsbestätigung", "haftpflicht")),
-        ("forklift_license", ("staplerschein", "forklift", "wozek widlowy", "gabelstapler")),
-        ("lift_platform_license", ("hubarbeitsbühne", "hubarbeitsbuehne", "hebebühne", "hebebuehne", "arbeitsbühne", "arbeitsbuehne", "lift platform", "podest ruchomy")),
-        ("welder_pass", ("schweisserpass", "schweißerpass", "schweisser", "schweißer", "spawacz", "welding certificate")),
-        ("contract", ("vertrag", "verträge", "contract", "rahmenvertrag", "umowa")),
-        ("customer_timesheet", ("customer timesheet", "timesheet customer", "kundenzeiten", "kundenstundenzettel")),
-        (
-            "subcontractor_timesheet",
-            (
-                "stundennachweise",
-                "stundennachweis",
-                "stundenzettel",
-                "stundenliste",
-                "stundenabrechnung",
-                "timesheet",
-                "godziny",
-                "zeiterfassung",
-                "arbeitszeiten",
-            ),
-        ),
-        ("subcontractor_invoice", ("rechnung", "invoice", "faktura", "faktura nr", "fv/", "fv ", "rechnungskorrektur", "korrekturrechnung", "gutschrift", "credit note")),
-        ("purchase_order", ("bestellung", "purchase order", "po-", "auftrag", "order number")),
-        ("bank_statement", ("kontoauszug", "bank statement", "kontoumsätze", "kontoumsaetze")),
-        ("order_attachment", ("anhang bestellung", "attachment order", "bestellung anhang")),
-        ("contract_attachment", ("anhang vertrag", "attachment contract", "vertrag anhang")),
-        ("construction_plan", ("baustellenplan", "bauplan", "construction plan")),
-        ("su_scheine", ("su-schein", "su schein", "subunternehmer schein")),
-    ]
-    best_code: str | None = None
-    best_hits: list[str] = []
-    for code, terms in term_catalog:
-        hits = [term for term in terms if term in blob]
-        if not hits:
-            continue
-        if len(hits) > len(best_hits):
-            best_code = code
-            best_hits = hits
-    validation_blob = classification_blob or blob
-    if best_code and validation_blob:
+    from app.services.matchers.classification_arbitrator import arbitrate_doc_type_signals
+
+    ranked = match_doc_type_scored(db, classification_blob.lower())
+    validated_candidates: list[tuple[str, float, list[str]]] = []
+    for code, score, hits in ranked:
         validated, _reasons = validate_classification_candidate(
-            best_code,
-            text=validation_blob,
-            matched_terms=best_hits,
+            code,
+            text=classification_blob,
+            matched_terms=hits,
         )
-        best_code = validated
-    if invoice_mail_hits and best_code in {"tax_certificate", "other_proof"}:
-        return "subcontractor_invoice", invoice_mail_hits + correction_hits
-    if correction_hits and not best_code:
-        return "subcontractor_invoice", correction_hits
-    if timesheet_subject_hits and best_code == "subcontractor_invoice":
-        ts_hits = [term for term in timesheet_terms if term in blob]
-        if ts_hits:
-            validated, _reasons = validate_classification_candidate(
-                "subcontractor_timesheet",
-                text=validation_blob,
-                matched_terms=ts_hits,
-            )
+        if validated:
+            validated_candidates.append((validated, score, hits))
+
+    if not validated_candidates:
+        arb_code, _arb_reasons = arbitrate_doc_type_signals(
+            subject=subject,
+            sender=sender,
+            attachment_names=attachment_names,
+            document_text=document_text or classification_blob,
+            heuristic_code=None,
+            mail_direction=mail_direction,
+        )
+        if arb_code:
+            validated, _ = validate_classification_candidate(arb_code, text=classification_blob)
             if validated:
-                return validated, ts_hits
-    if correction_hits and best_code == "subcontractor_invoice":
-        best_hits = list(dict.fromkeys(best_hits + correction_hits))
+                return validated, []
+        return None, []
+
+    if len(validated_candidates) == 1:
+        code, _score, hits = validated_candidates[0]
+        return code, hits
+
+    best_code, best_score, best_hits = validated_candidates[0]
+    if len(validated_candidates) > 1:
+        second_score = validated_candidates[1][1]
+        if best_score > second_score and (best_score >= second_score * 1.25 or best_score - second_score >= 50):
+            return best_code, best_hits
+        if best_score == second_score:
+            attachment_specific = [
+                entry
+                for entry in validated_candidates
+                if str(entry[0]).endswith("_attachment") and entry[1] == best_score
+            ]
+            if attachment_specific:
+                code, _, hits = attachment_specific[0]
+                return code, hits
+
+    arb_code, _ = arbitrate_doc_type_signals(
+        subject=subject,
+        sender=sender,
+        attachment_names=attachment_names,
+        document_text=document_text or classification_blob,
+        heuristic_code=validated_candidates[0][0],
+        mail_direction=mail_direction,
+    )
+    if arb_code:
+        arb_eff = effective_doc_type_code(arb_code)
+        for code, _score, hits in validated_candidates:
+            if effective_doc_type_code(code) == arb_eff:
+                validated, _ = validate_classification_candidate(
+                    code,
+                    text=classification_blob,
+                    matched_terms=hits,
+                )
+                if validated:
+                    return validated, hits
+        validated, _ = validate_classification_candidate(arb_code, text=classification_blob)
+        if validated:
+            return validated, []
+
+    best_code, _best_score, best_hits = validated_candidates[0]
     return best_code, best_hits
 
 
@@ -1609,85 +1568,40 @@ def _classify_message_fallback(
     attachment_names: list[str],
     *,
     document_text: str | None = None,
+    db: Session | None = None,
 ) -> str:
-    hay = " ".join([subject or "", sender or "", document_text or "", " ".join(attachment_names)]).lower()
-    sender_l = (sender or "").strip().lower()
-    sender_domain = sender_l.split("@")[-1] if "@" in sender_l else sender_l
-    polish_mail_domains = {
-        "wp.pl",
-        "onet.pl",
-        "interia.pl",
-        "o2.pl",
-        "gazeta.pl",
-        "op.pl",
-        "tlen.pl",
-        "vp.pl",
-        "wp.eu",
-    }
-    is_polish_sender = bool(sender_domain.endswith(".pl") or sender_domain in polish_mail_domains)
-    if any(
-        k in hay
-        for k in (
-            "formular a1",
-            "a1-bescheinigung",
-            "a1 bescheinigung",
-            "formularz a1",
-            "zaświadczenie a1",
-            "zaswiadczenie a1",
-            "certificate a1",
+    hay = build_classification_text_blob(
+        subject=subject,
+        body_preview=None,
+        document_text=document_text,
+        attachment_names=attachment_names,
+    )
+    if sender:
+        hay = f"{hay} {sender}".strip() if hay else str(sender).strip()
+    if db is not None and hay:
+        ranked = match_doc_type_scored(db, hay.lower())
+        for code, _score, hits in ranked:
+            validated, _ = validate_classification_candidate(code, text=hay, matched_terms=hits)
+            if validated:
+                return validated
+        from app.services.matchers.rule_engine import apply_matching_rules
+
+        rule_result = apply_matching_rules(
+            db,
+            context={
+                "subject": subject or "",
+                "sender_email": sender or "",
+                "attachment_names": list(attachment_names or []),
+                "document_text": document_text or "",
+                "body_preview": "",
+                "scope": "mail_fallback",
+            },
         )
-    ) or re.search(r"\ba1\b", hay):
-        candidate = "a1"
-        validated, _ = validate_classification_candidate(candidate, text=hay)
-        if validated:
-            return validated
-    if any(k in hay for k in ("ersthelfer", "first aid", "pierwsza pomoc", "pierwszej pomocy")):
-        return "first_aid_certificate"
-    if any(k in hay for k in ("gewerbeanmeldung", "dzialalnosc gospodarcza", "trade registration")):
-        return "trade_registration"
-    if any(k in hay for k in ("rechnung", "invoice", "faktura", "fv/", "fv ")):
-        if any(k in hay for k in ("subunternehmer", "su")):
-            return "subcontractor_invoice"
-        if is_polish_sender or any(k in hay for k in ("faktura", "sprzedawca", "nabywca", "nip", "rachunek")):
-            return "subcontractor_invoice"
-        return "supplier_invoice"
-    if any(
-        k in hay
-        for k in (
-            "steuerbescheinigung",
-            "steuerbescheid",
-            "steuerschuldnerschaft",
-            "freistellungsbescheinigung",
-            "bescheinigung in steuersachen",
-            "umsatzsteuer-identifikationsnummer",
-            "ust-id",
-            "steuer-id",
-            "identifikationsnummer aktiviert",
-            "finanzamt",
-            "urzad skarbowy",
-            "§13b",
-            "§ 13b",
-        )
-    ):
-        return "tax_certificate"
-    if any(k in hay for k in ("versicherung", "insurance", "oc polisa", "polisa")):
-        return "insurance"
-    if any(k in hay for k in ("staplerschein", "forklift", "wozek widlowy")):
-        return "forklift_license"
-    if any(k in hay for k in ("hubarbeitsbühne", "hubarbeitsbuehne", "hebebühne", "hebebuehne", "arbeitsbühne", "arbeitsbuehne", "lift platform", "podest ruchomy")):
-        return "lift_platform_license"
-    if any(k in hay for k in ("schweisserpass", "schweißerpass", "schweisser", "schweißer", "spawacz", "welding certificate")):
-        return "welder_pass"
-    if any(k in hay for k in ("vertrag", "verträge", "contract", "rahmenvertrag")):
-        return "contract"
-    if any(k in hay for k in ("stundenzettel", "timesheet", "hours", "godziny")):
-        if any(k in hay for k in ("kunde", "customer")):
-            return "customer_timesheet"
-        return "subcontractor_timesheet"
-    if any(k in hay for k in ("kontoauszug", "kontoumsätze", "kontoumsaetze", "bank statement")):
-        return "bank_statement"
-    if any(k in hay for k in ("bestellung", "purchase order", "po-", "auftrag")):
-        return "purchase_order"
+        if rule_result and rule_result.get("doc_type_code"):
+            code = str(rule_result["doc_type_code"]).strip()
+            validated, _ = validate_classification_candidate(code, text=hay)
+            if validated:
+                return validated
     inferred = infer_classification_from_text(hay)
     if inferred:
         return inferred
@@ -1713,7 +1627,13 @@ def classify_mail_heuristic(
     if term_code and term_code not in {"other", "other_proof"}:
         code = term_code
     else:
-        code = _classify_message_fallback(subject, sender, attachment_names, document_text=document_text)
+        code = _classify_message_fallback(
+            subject,
+            sender,
+            attachment_names,
+            document_text=document_text,
+            db=db,
+        )
     validation_blob = " ".join(x for x in [document_text or "", body_preview or ""] if x).strip()
     if validation_blob:
         validated, _reasons = validate_classification_candidate(
@@ -1772,6 +1692,7 @@ def build_email_first_stage_cache(
     body_preview: str | None,
     attachment_names: list[str] | None,
     recipient_hints: list[str] | None,
+    db: Session | None = None,
 ) -> dict[str, Any]:
     attachment_names = [str(name or "") for name in (attachment_names or []) if str(name or "").strip()]
     recipient_hints = [str(h or "").strip().lower() for h in (recipient_hints or []) if str(h or "").strip()]
@@ -1788,6 +1709,7 @@ def build_email_first_stage_cache(
         subject=subject,
         body_preview=body_preview,
         attachment_names=attachment_names,
+        db=db,
     )
     return {
         "sender": {
@@ -2209,7 +2131,11 @@ def detect_batch_invoice_forward(
     return batch, reasons
 
 
-def _detect_multi_su_scheine_attachments(attachment_names: list[str]) -> bool:
+def _detect_multi_su_scheine_attachments(
+    attachment_names: list[str],
+    *,
+    db: Session | None = None,
+) -> bool:
     if len(attachment_names or []) < 2:
         return False
     distinct: set[str] = set()
@@ -2218,6 +2144,7 @@ def _detect_multi_su_scheine_attachments(attachment_names: list[str]) -> bool:
             subject=None,
             body_preview=None,
             attachment_names=[name],
+            db=db,
         )
         effective = effective_doc_type_code(code or "")
         if effective in SU_SCHEINE_CLASSIFICATION_CODES:
@@ -2234,6 +2161,9 @@ def resolve_message_classification(
     body_preview: str | None,
     attachment_names: list[str],
     locked_entity_kind: str | None = None,
+    document_text: str | None = None,
+    identity_match_basis: dict[str, Any] | None = None,
+    mail_direction: str | None = None,
 ) -> tuple[str, str]:
     if not attachment_names:
         invoice_mail = looks_like_invoice_mail(
@@ -2266,13 +2196,18 @@ def resolve_message_classification(
         )
 
     # Attachment present: document term/buzzword path only — never newsletter-by-sender.
-    if locked_entity_kind == "subunternehmer" and _detect_multi_su_scheine_attachments(attachment_names):
+    if locked_entity_kind == "subunternehmer" and _detect_multi_su_scheine_attachments(attachment_names, db=db):
         return "su_scheine", "multi_scheine_attachments"
 
     term_code, term_hits = _match_document_type_terms(
         subject=subject,
         body_preview=body_preview,
         attachment_names=attachment_names,
+        document_text=document_text,
+        db=db,
+        identity_match_basis=identity_match_basis,
+        sender=sender_email,
+        mail_direction=mail_direction,
     )
     if term_code and term_code not in {"other", "other_proof"}:
         if term_code in SU_SCHEINE_CLASSIFICATION_CODES and locked_entity_kind == "subunternehmer" and len(attachment_names) >= 2:
@@ -2281,20 +2216,45 @@ def resolve_message_classification(
             return "supplier_invoice", f"term_match_identity_override:{','.join(term_hits[:3])}"
         if term_code == "subcontractor_invoice" and locked_entity_kind == "subunternehmer":
             return "subcontractor_invoice", f"term_match_identity_lock:{','.join(term_hits[:3])}"
-        return term_code, f"term_match:{','.join(term_hits[:3])}"
+        return term_code, f"buzzword_match:{','.join(term_hits[:3])}"
 
-    invoice_terms = any(
-        k in (f"{subject or ''} {' '.join(attachment_names)}").lower()
-        for k in ("rechnung", "invoice", "faktura", "fv/", "fv ", "faktura nr")
+    from app.services.matchers.classification_arbitrator import arbitrate_doc_type_signals
+
+    arb_code, arb_reasons = arbitrate_doc_type_signals(
+        subject=subject,
+        sender=sender_email,
+        attachment_names=attachment_names,
+        document_text=document_text or body_preview,
+        heuristic_code=term_code,
+        mail_direction=mail_direction,
     )
-    if invoice_terms and locked_entity_kind == "subunternehmer":
-        return "subcontractor_invoice", "identity_locked:subunternehmer"
-    if invoice_terms and locked_entity_kind == "lieferant":
-        return "supplier_invoice", "identity_locked:lieferant"
-    if invoice_terms:
-        return "subcontractor_invoice", "mail_level_invoice_lock:subject_or_attachment"
+    if arb_code:
+        validated, _ = validate_classification_candidate(
+            arb_code,
+            text=build_classification_text_blob(
+                subject=subject,
+                body_preview=body_preview,
+                document_text=document_text,
+                attachment_names=attachment_names,
+                identity_match_basis=identity_match_basis,
+            ),
+        )
+        if validated:
+            if validated == "subcontractor_invoice" and locked_entity_kind == "lieferant":
+                return "supplier_invoice", f"signal_arbitration_identity_override:{','.join(arb_reasons[:2])}"
+            if validated in INVOICE_CLASSIFICATIONS and locked_entity_kind == "subunternehmer":
+                return "subcontractor_invoice", f"signal_arbitration_identity_lock:{','.join(arb_reasons[:2])}"
+            return validated, f"signal_arbitration:{','.join(arb_reasons[:2])}"
 
-    heuristic = effective_doc_type_code(_classify_message_fallback(subject, sender_email, attachment_names))
+    heuristic = effective_doc_type_code(
+        _classify_message_fallback(
+            subject,
+            sender_email,
+            attachment_names,
+            document_text=document_text or body_preview,
+            db=db,
+        )
+    )
     if heuristic not in {"other", "other_proof"}:
         return heuristic, "heuristic"
 
@@ -2335,6 +2295,9 @@ def resolve_message_classification_with_shadow(
     body_preview: str | None,
     attachment_names: list[str],
     locked_entity_kind: str | None = None,
+    document_text: str | None = None,
+    identity_match_basis: dict[str, Any] | None = None,
+    mail_direction: str | None = None,
 ) -> tuple[str, str]:
     """Legacy resolve_message_classification + HM-07 shadow log (legacy authoritative)."""
     from app.services.matchers.rule_engine_shadow import apply_matching_rules_shadow
@@ -2347,6 +2310,9 @@ def resolve_message_classification_with_shadow(
         body_preview=body_preview,
         attachment_names=attachment_names,
         locked_entity_kind=locked_entity_kind,
+        document_text=document_text,
+        identity_match_basis=identity_match_basis,
+        mail_direction=mail_direction,
     )
     context = {
         "subject": subject or "",
