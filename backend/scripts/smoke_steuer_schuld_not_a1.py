@@ -45,8 +45,8 @@ def test_steuer_not_a1() -> None:
         text=STEUERSCHULD_SAMPLE,
         matched_terms=["bescheinigung"],
     )
-    assert validated == "tax_certificate", (validated, reasons)
-    assert any("counter_validation" in r or "inferred_after_weak_reject" in r for r in reasons)
+    assert validated is None, (validated, reasons)
+    assert any("standalone_weak_term_rejected" in r or "missing_signal" in r for r in reasons)
 
 
 def test_generic_bescheinigung_not_a1() -> None:

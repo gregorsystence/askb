@@ -57,6 +57,11 @@ class Settings(BaseSettings):
 
     openai_api_key: str | None = None
     openai_model: str = "gpt-4o-mini"
+    local_ocr_enabled: bool = True
+    local_ocr_langs: str = "deu+pol+eng"
+    vision_ocr_enabled: bool = False
+    openai_translation_enabled: bool = True
+    tesseract_cmd: str | None = None
     sharepoint_import_default_url: str = (
         "https://anlagenservicekaibischoff.sharepoint.com/:f:/s/"
         "AnlagenserviceKaiBischoff2/IgA0PMUhk6f9SK7gVBuqMILAAZa_QqC4uAuPGx43M3-urD0?e=3fhqUl"

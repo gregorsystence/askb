@@ -46,9 +46,14 @@ class EmailClassificationDTO(_Base):
     entity_kind: Optional[str] = None
     prematch_entity_id: Optional[str] = None
     prematch_label: Optional[str] = None
+    prematch_reason: Optional[str] = None
     matching_status: Optional[str] = None
     matching_score: Optional[float] = None
     processing_state: Optional[str] = None
+    source_folder_id: Optional[str] = None
+    source_folder_name: Optional[str] = None
+    source_folder_path: Optional[str] = None
+    direction: Optional[str] = None
     is_ready_for_stage_list: bool = False
     stage_processing_status: Optional[str] = None
     stage_ready_reason_codes: list[str] = Field(default_factory=list)

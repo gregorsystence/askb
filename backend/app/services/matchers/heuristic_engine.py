@@ -174,6 +174,7 @@ class ClassificationPipeline:
         text_german: str | None,
         entity_kind: str | None = None,
         mail_direction: str | None = None,
+        mail_classification: str | None = None,
         llm_proposal: str | None = None,
         llm_confidence: float = 0.0,
         llm_alternatives: list[str] | None = None,
@@ -220,6 +221,7 @@ class ClassificationPipeline:
             llm_confidence=llm_conf,
             llm_alternatives=list(llm_alternatives or []),
             mail_direction=mail_direction,
+            mail_classification=mail_classification,
         )
         flags.extend(arbitration_flags or [])
 
@@ -328,6 +330,7 @@ class HeuristicEngine:
         text_german: str | None,
         entity_kind: str | None = None,
         mail_direction: str | None = None,
+        mail_classification: str | None = None,
         invoke_llm_classify: bool = True,
         allowed_codes: list[str] | None = None,
         sender_name: str | None = None,
@@ -383,6 +386,7 @@ class HeuristicEngine:
             text_german=text_german,
             entity_kind=entity_kind,
             mail_direction=mail_direction,
+            mail_classification=mail_classification,
             llm_proposal=llm_code or None,
             llm_confidence=llm_conf,
             llm_alternatives=llm_alts,
@@ -402,45 +406,52 @@ class HeuristicEngine:
         entity_kind: str | None = None,
         prematch_entity_id: str | None = None,
         prematch_label: str | None = None,
+        prematch_contact_id: str | None = None,
+        mail_classification: str | None = None,
         user_fields: dict[str, Any] | None = None,
         force_refresh: bool = False,
     ) -> PrefillResult:
-        """Unified prefill for mail-stage expand and reclassify on-select."""
+        """Unified prefill — delegates to document_preview_engine (Email-Importer SoT)."""
         from uuid import UUID
 
-        from app.tools.reclassify.orchestrator import run_reclassification
-        from app.tools.reclassify.schemas import ReclassificationRequest
+        from app.services.document_preview_engine import DocumentPreviewRequest, run_document_preview
 
-        request = ReclassificationRequest(
-            scope=scope,
-            target_id=UUID(str(target_id)),
-            document_type_code=document_type_code,
-            entity_kind=entity_kind,
-            prematch_entity_id=UUID(str(prematch_entity_id)) if prematch_entity_id else None,
-            prematch_label=prematch_label,
-            fields=dict(user_fields or {}),
+        del force_refresh
+        result = run_document_preview(
+            db,
+            DocumentPreviewRequest(
+                scope=scope,
+                target_id=UUID(str(target_id)),
+                document_type_code=document_type_code,
+                entity_kind=entity_kind,
+                prematch_entity_id=str(prematch_entity_id) if prematch_entity_id else None,
+                prematch_label=prematch_label,
+                prematch_contact_id=str(prematch_contact_id) if prematch_contact_id else None,
+                mail_classification=mail_classification,
+                user_fields=dict(user_fields or {}),
+                allow_llm_fallback=False,
+            ),
         )
-        response = run_reclassification(db, request=request, mode="preview")
-        steps = response.steps
-        accepted = dict(steps.accepted_fields or {})
-        field_meta = {
-            key: {
-                "source": "engine",
-                "confidence": 1.0,
-                "validation_state": "filled" if str(val or "").strip() else "empty",
+        field_meta = dict(result.field_meta or {})
+        if not field_meta:
+            field_meta = {
+                key: {
+                    "source": "engine",
+                    "confidence": 1.0,
+                    "validation_state": "filled" if str(val or "").strip() else "empty",
+                }
+                for key, val in (result.prefill or {}).items()
             }
-            for key, val in accepted.items()
-        }
         return PrefillResult(
-            document_type_code=str(response.document_type_code or document_type_code),
-            prefill=accepted,
+            document_type_code=str(result.document_type_code or document_type_code),
+            prefill=dict(result.prefill or {}),
             field_meta=field_meta,
-            required_missing=list(steps.required_missing or []),
-            validation_flags=list(steps.validation_flags or []),
-            classification_source=str(getattr(steps, "classification_source", "") or "reclassify_engine"),
-            cache_hit=bool(steps.cache_hit) and not force_refresh,
-            fillable_count=len([k for k, v in accepted.items() if str(v or "").strip()]),
-            fillable_total=len(steps.field_schema or []),
+            required_missing=list(result.required_missing or []),
+            validation_flags=list(result.validation_flags or []),
+            classification_source=str(result.classification_source or "document_preview_engine"),
+            cache_hit=False,
+            fillable_count=int(result.fillable_count or 0),
+            fillable_total=int(result.fillable_total or 0),
         )
 
 

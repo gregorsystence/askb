@@ -76,6 +76,8 @@ class EmailStageAttachmentRead(BaseModel):
     analysis_status: str | None = None
     analysis_flags: list[str] = Field(default_factory=list)
     analysis_error: str | None = None
+    ocr_engine: str | None = None
+    ocr_engine_label: str | None = None
     dedupe_scope: str | None = None
     hash_seen_before_count: int = 0
     document_prefill: dict | None = None
@@ -273,7 +275,7 @@ class EmailStageLiveReadTestResponse(BaseModel):
 
 
 class EmailStageRunStartRequest(BaseModel):
-    top: int = Field(default=50, ge=1, le=200)
+    top: int = Field(default=50, ge=1, le=50)
     mode: str = Field(default="queue", max_length=24)
     reset_stage: bool = False
 
@@ -477,6 +479,19 @@ class EmailStageAttachmentPrefillRequest(BaseModel):
     entity_kind: str | None = None
     prematch_entity_id: UUID | None = None
     prematch_label: str | None = None
+    prematch_contact_id: UUID | None = None
+    mail_classification: str | None = None
+    fields: dict = Field(default_factory=dict)
+    force_refresh: bool = False
+
+
+class EmailStageCommittedPrefillRequest(BaseModel):
+    document_type_code: str
+    entity_kind: str | None = None
+    prematch_entity_id: UUID | None = None
+    prematch_label: str | None = None
+    prematch_contact_id: UUID | None = None
+    mail_classification: str | None = None
     fields: dict = Field(default_factory=dict)
     force_refresh: bool = False
 
@@ -533,6 +548,11 @@ class EmailStageTrackingResponse(BaseModel):
     running_run_ids: list[str] = Field(default_factory=list)
     matching_checks: dict = Field(default_factory=dict)
     broken_attachment_ids_sample: list[str] = Field(default_factory=list)
+    ocr_failure_breakdown: dict[str, int] = Field(default_factory=dict)
+    ocr_alert: dict | None = None
+    openai_live_status: dict | None = None
+    ocr_policy: dict | None = None
+    ocr_engine_breakdown: dict[str, int] = Field(default_factory=dict)
 
 
 class EmailStageCancelRunningRunsRequest(BaseModel):

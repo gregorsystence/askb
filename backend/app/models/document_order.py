@@ -31,6 +31,15 @@ class DocumentOrder(Base, TimestampMixin, SoftDeleteMixin):
     mandant_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
     order_number: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     order_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    contract_number: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    service_period_start: Mapped[date | None] = mapped_column(Date, nullable=True)
+    service_period_end: Mapped[date | None] = mapped_column(Date, nullable=True)
+    construction_site_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("construction_sites.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
     document_text_original: Mapped[str | None] = mapped_column(Text, nullable=True)
     document_text_german: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_stage_item_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)

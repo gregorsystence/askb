@@ -33,6 +33,7 @@ from app.schemas.email_stage import (
     EmailStageAttachmentAnalyzeResponse,
     EmailStageAttachmentPrefillRequest,
     EmailStageAttachmentPrefillResponse,
+    EmailStageCommittedPrefillRequest,
     EmailStageAttachmentPatchRequest,
     EmailStageBatchConfirmRequest,
     EmailStageBatchConfirmResponse,
@@ -91,6 +92,8 @@ from app.schemas.email_stage import (
     EmailStageManualMergeResponse,
 )
 from app.services.invoice_amount_extract import reconcile_invoice_amount_fields
+from app.services.ocr_failure_utils import derive_analysis_error
+from app.services.ocr_fallback import ocr_engine_label, resolve_attachment_ocr_engine
 from app.services.matchers.email_bool import INVOICE_CLASSIFICATIONS, effective_doc_type_code
 from app.services.email_stage import (
     analyze_stage_attachment,
@@ -130,6 +133,7 @@ from app.services.email_stage import (
     list_mail_archive,
     list_mailbox_folders,
     list_mailbox_messages,
+    count_mailbox_messages,
     list_mailbox_threads,
     get_mailbox_thread_detail,
     get_mailbox_message_detail,
@@ -248,7 +252,15 @@ def _derive_analysis_status(
             return status
     if any(str(f).startswith("analyze_failed:") for f in flags):
         return "error"
+    if any(
+        str(f).startswith(prefix)
+        for f in flags
+        for prefix in ("vision_error:", "local_ocr_error:")
+    ):
+        return "error"
     normalized = str(ocr_status or "queued")
+    if normalized == "failed":
+        return "error"
     if normalized == "done":
         return "ready"
     if normalized == "processing":
@@ -293,6 +305,10 @@ def _minimal_stage_attachment_payload(
         features=features,
         flags=flags,
     )
+    payload["analysis_error"] = derive_analysis_error(flags)
+    engine = str(features.get("ocr_engine") or resolve_attachment_ocr_engine(flags) or "none")
+    payload["ocr_engine"] = engine
+    payload["ocr_engine_label"] = ocr_engine_label(engine)
     payload["is_broken"] = ("file_missing_broken" in flags) or (not local_file_exists)
     payload["existing_document_file_available"] = local_file_exists and not payload["is_broken"]
     payload["invoice_prefill"] = {}
@@ -363,10 +379,10 @@ def _build_stage_attachment_list_payload(
         features=features,
         flags=flags,
     )
-    payload["analysis_error"] = next(
-        (str(f).split(":", 1)[1] for f in flags if str(f).startswith("analyze_failed:")),
-        None,
-    )
+    payload["analysis_error"] = derive_analysis_error(flags)
+    engine = str(features.get("ocr_engine") or resolve_attachment_ocr_engine(flags) or "none")
+    payload["ocr_engine"] = engine
+    payload["ocr_engine_label"] = ocr_engine_label(engine)
     payload["dedupe_scope"] = (features.get("dedupe_scope") if isinstance(features.get("dedupe_scope"), str) else None)
     payload["hash_seen_before_count"] = int(features.get("hash_seen_before_count") or 0)
     cached_invoice = dict(features.get("invoice_preview_cached") or {})
@@ -724,7 +740,7 @@ def resume_run(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     _spawn_stage_background_workers(
         run_id=run.id,
-        top=int(max(1, min(top, 200))),
+        top=int(max(1, min(top, 50))),
         mailbox=run.mailbox,
     )
     return EmailStageRunRead.model_validate(run)
@@ -767,7 +783,7 @@ def list_items(
     entity_kind: str | None = None,
     source_folder_id: str | None = None,
     run_id: UUID | None = None,
-    limit: int = 200,
+    limit: int = 50,
     offset: int = 0,
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
@@ -779,7 +795,7 @@ def list_items(
         entity_kind=entity_kind,
         source_folder_id=source_folder_id,
         run_id=run_id,
-        limit=limit,
+        limit=max(1, min(limit, 50)),
         offset=offset,
     )
     return EmailStageListResponse(total=len(rows), items=[EmailStageItemRead.model_validate(r) for r in rows])
@@ -837,22 +853,26 @@ def mailbox_messages(
     _: User = Depends(get_current_user),
 ) -> MailboxMessageListResponse:
     target_mailbox = (mailbox or _default_mailbox()).strip()
+    filter_kwargs = {
+        "mailbox": target_mailbox,
+        "folder_id": folder_id,
+        "q": q,
+        "classification_type": classification_type,
+        "mail_type_code": mail_type_code,
+        "attachment_classification_code": attachment_classification_code,
+        "entity_kind": entity_kind,
+        "date_from": date_from,
+        "date_to": date_to,
+        "has_attachments": has_attachments,
+    }
+    total = count_mailbox_messages(db, **filter_kwargs)
     rows = list_mailbox_messages(
         db,
-        mailbox=target_mailbox,
-        folder_id=folder_id,
-        q=q,
-        classification_type=classification_type,
-        mail_type_code=mail_type_code,
-        attachment_classification_code=attachment_classification_code,
-        entity_kind=entity_kind,
-        date_from=date_from,
-        date_to=date_to,
-        has_attachments=has_attachments,
+        **filter_kwargs,
         limit=limit,
         offset=offset,
     )
-    return MailboxMessageListResponse(total=len(rows), items=[MailboxMessageRead.model_validate(r) for r in rows])
+    return MailboxMessageListResponse(total=total, items=[MailboxMessageRead.model_validate(r) for r in rows])
 
 
 @router.get("/mailbox/messages/{email_id}", response_model=MailboxMessageDetailRead, summary="Get mailbox message detail")
@@ -1340,6 +1360,8 @@ def prefill_attachment(
             entity_kind=payload.entity_kind,
             prematch_entity_id=payload.prematch_entity_id,
             prematch_label=payload.prematch_label,
+            prematch_contact_id=str(payload.prematch_contact_id) if payload.prematch_contact_id else None,
+            mail_classification=payload.mail_classification,
             user_fields=payload.fields,
             force_refresh=payload.force_refresh,
         )
@@ -1347,6 +1369,44 @@ def prefill_attachment(
         if str(exc) == "Attachment not found":
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    db.commit()
+    return EmailStageAttachmentPrefillResponse(**out)
+
+
+@router.post(
+    "/committed/{target_id}/prefill",
+    response_model=EmailStageAttachmentPrefillResponse,
+    summary="Prefill committed document (same engine as Stage-1 expand)",
+)
+def prefill_committed_document(
+    target_id: UUID,
+    payload: EmailStageCommittedPrefillRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageAttachmentPrefillResponse:
+    from app.services.document_preview_engine import DocumentPreviewRequest, preview_result_to_stage_response, run_document_preview
+
+    try:
+        result = run_document_preview(
+            db,
+            DocumentPreviewRequest(
+                scope="committed-document",
+                target_id=target_id,
+                document_type_code=payload.document_type_code,
+                entity_kind=payload.entity_kind,
+                prematch_entity_id=str(payload.prematch_entity_id) if payload.prematch_entity_id else None,
+                prematch_label=payload.prematch_label,
+                prematch_contact_id=str(payload.prematch_contact_id) if payload.prematch_contact_id else None,
+                mail_classification=payload.mail_classification,
+                user_fields=dict(payload.fields or {}),
+                allow_llm_fallback=False,
+            ),
+        )
+    except ValueError as exc:
+        if str(exc) == "committed_target_not_found":
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    out = preview_result_to_stage_response(target_id, result)
     db.commit()
     return EmailStageAttachmentPrefillResponse(**out)
 

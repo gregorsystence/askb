@@ -31,7 +31,7 @@ from app.services import email_stage
 from app.services.buchhaltungsbutler import BuchhaltungsButlerError
 from app.services.document_rename_sync import apply_sync, preview_candidates
 from app.services.document_scheine_paths import audit_scheine_paths, classify_document_file_status
-from app.services.doc_type_registry import LEGACY_STORAGE_DOCUMENTS, STORAGE_SUSCHEINE
+from app.services.doc_type_registry import LEGACY_STORAGE_DOCUMENTS, STORAGE_SUSCHEINE, normalize_storage_table
 from app.services import documents_overview
 
 
@@ -122,10 +122,16 @@ def list_documents(
     if contractor_id:
         stmt = stmt.where(Document.owner_kind == "contractor", Document.owner_id == contractor_id)
     if storage_data_table:
-        wanted = str(storage_data_table).strip().lower()
+        wanted = normalize_storage_table(str(storage_data_table).strip().lower())
+        storage_values = {wanted}
+        if wanted == STORAGE_SUSCHEINE:
+            storage_values.add(LEGACY_STORAGE_DOCUMENTS)
         stmt = stmt.where(
-            (DocumentType.storage_data_table == wanted)
-            | ((DocumentType.storage_data_table.is_(None)) & (DocumentType.storage_target_table == wanted))
+            DocumentType.storage_data_table.in_(storage_values)
+            | (
+                (DocumentType.storage_data_table.is_(None))
+                & (DocumentType.storage_target_table.in_(storage_values))
+            )
         )
     rows = db.execute(stmt).scalars().all()
     import_item_ids = [r.import_item_id for r in rows if r.import_item_id]
@@ -328,6 +334,7 @@ def _serialize_document_invoice(
         "tax_exchange": bool(row.tax_exchange),
         "invoice_date": row.invoice_date.isoformat() if row.invoice_date else None,
         "invoice_nr": row.invoice_nr,
+        "tax_id": row.tax_id,
         "sender_name": row.sender_name,
         "sender_firstname": row.sender_firstname,
         "sender_company": row.sender_company,
@@ -838,13 +845,15 @@ def list_suscheine(
     for row in rows:
         item = _serialize_document_list_item(db, row, import_items=import_items, include_file_status=True)
         if query:
+            owner_name = documents_overview._owner_label(db, row.owner_kind, row.owner_id)
             haystack = " ".join(
                 [
-                    item.get("original_filename"),
-                    item.get("reference_no"),
-                    item.get("ocr_text"),
-                    item.get("translation_text_de"),
-                    item.get("owner_kind"),
+                    str(item.get("original_filename") or ""),
+                    str(item.get("reference_no") or ""),
+                    str(item.get("ocr_text") or ""),
+                    str(item.get("translation_text_de") or ""),
+                    str(item.get("owner_kind") or ""),
+                    str(owner_name or ""),
                 ]
             ).lower()
             if query not in haystack:
@@ -922,6 +931,9 @@ def patch_document_metadata(
             row.document_type_id = UUID(str(data["document_type_id"]))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="document_type_id_must_be_uuid") from exc
+    if "reference_no" in data:
+        raw_ref = data.get("reference_no")
+        row.reference_no = str(raw_ref).strip() or None if raw_ref is not None else row.reference_no
     db.commit()
     db.refresh(row)
     return {
@@ -931,6 +943,7 @@ def patch_document_metadata(
         "valid_until": row.valid_until.isoformat() if row.valid_until else None,
         "issue_date": row.issue_date.isoformat() if row.issue_date else None,
         "document_type_id": str(row.document_type_id),
+        "reference_no": row.reference_no,
     }
 
 

@@ -31,6 +31,7 @@ MICROSOFT_PATTERNS: list[tuple[str, int]] = [
     ("onmicrosoft.com", 40),
     ("o365mail.microsoft.com", 41),
     ("notifications.microsoft.com", 42),
+    ("communication.microsoft.com", 43),
 ]
 
 

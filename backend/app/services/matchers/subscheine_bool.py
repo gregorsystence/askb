@@ -71,6 +71,10 @@ _VALID_FROM_LABELS = (
     "gültig vom",
     "valid from",
     "ważne od",
+    "data rozpoczęcia",
+    "data rozpoczecia",
+    "data wydania",
+    "wydano",
 )
 _VALID_UNTIL_LABELS = (
     "gültig bis",
@@ -80,6 +84,20 @@ _VALID_UNTIL_LABELS = (
     "ważne do",
     "expiry date",
     "data ważności",
+    "data zakończenia",
+    "data zakonczenia",
+)
+_A1_SECTION_FROM = re.compile(
+    r"2\.2\s*data\s+rozpocz[eę]cia[^\d]{0,24}(\d{4}[./-]\d{2}[./-]\d{2})",
+    re.IGNORECASE,
+)
+_A1_SECTION_UNTIL = re.compile(
+    r"2\.3\s*data\s+zako[nń]czenia[^\d]{0,24}(\d{4}[./-]\d{2}[./-]\d{2})",
+    re.IGNORECASE,
+)
+_A1_ISSUE_SECTION = re.compile(
+    r"6\.10\s*data[^\d]{0,12}(\d{4}[./-]\d{2}[./-]\d{2})",
+    re.IGNORECASE,
 )
 _REF_NO_LABELS = (
     "nr.",
@@ -93,6 +111,10 @@ _REF_NO_LABELS = (
 
 _DATE_PATTERN = re.compile(r"\b(\d{2})[./-](\d{2})[./-](\d{4})\b")
 _ISO_DATE_PATTERN = re.compile(r"\b(\d{4})[./-](\d{2})[./-](\d{2})\b")
+_WELDER_FILENAME_FROM = re.compile(
+    r"(\d{4}-\d{2}-\d{2})_.*(?:schweisserpass|schweißerpass|schweisser|spawac)",
+    re.IGNORECASE,
+)
 
 # Matcher cert_type codes and doc_type codes that never carry an expiry date.
 CERT_TYPES_NO_EXPIRY = frozenset({"lift_certificate"})
@@ -140,8 +162,39 @@ def _extract_reference_no(text: str) -> str | None:
     return None
 
 
-def _detect_cert_type(text: str) -> tuple[str | None, str | None]:
+def _normalize_iso_date(raw: str) -> str | None:
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    match = _ISO_DATE_PATTERN.search(text) or _DATE_PATTERN.search(text)
+    if not match:
+        return None
+    if len(match.groups()) == 3 and len(match.group(1)) == 4:
+        return f"{match.group(1)}-{match.group(2)}-{match.group(3)}"
+    return f"{match.group(3)}-{match.group(2)}-{match.group(1)}"
+
+
+def _extract_a1_section_dates(text: str) -> tuple[str | None, str | None, str | None]:
+    valid_from = None
+    valid_until = None
+    issue_date = None
+    from_match = _A1_SECTION_FROM.search(text)
+    if from_match:
+        valid_from = _normalize_iso_date(from_match.group(1))
+    until_match = _A1_SECTION_UNTIL.search(text)
+    if until_match:
+        valid_until = _normalize_iso_date(until_match.group(1))
+    issue_match = _A1_ISSUE_SECTION.search(text)
+    if issue_match:
+        issue_date = _normalize_iso_date(issue_match.group(1))
+    return valid_from, valid_until, issue_date
+
+
+def _detect_cert_type(text: str, *, doc_type_code: str | None = None) -> tuple[str | None, str | None]:
     lower = text.lower()
+    locked_a1 = normalize_doc_type_code(doc_type_code or "") == "a1"
+    if locked_a1 or "formularz a1" in lower or "formular a1" in lower or "zaświadczenie a1" in lower:
+        return "a1_certificate", "a1_form"
     if "ceidg" in lower or "centralnej ewidencji" in lower:
         code = _CERT_TYPE_TO_DOC_CODE.get("trade_registration", "trade_registration")
         validated, _reasons = validate_classification_candidate(
@@ -161,7 +214,12 @@ def _detect_cert_type(text: str) -> tuple[str | None, str | None]:
         if validated:
             return "tax_certificate", "vat-r"
     for code, labels in _CERT_TYPE_LABELS:
-        if code == "insurance_certificate" and ("ceidg" in lower or "vat-r" in lower):
+        if code == "insurance_certificate" and (
+            locked_a1
+            or "formularz a1" in lower
+            or "formular a1" in lower
+            or "zaświadczenie a1" in lower
+        ):
             continue
         for label in labels:
             if label not in lower:
@@ -202,7 +260,20 @@ def evaluate(ctx: InputContext) -> Decision:
         confidence=1.0 if has_text else 0.0,
     )
 
-    cert_type, hit_label = _detect_cert_type(text)
+    cert_type, hit_label = _detect_cert_type(text, doc_type_code=ctx.doc_type_code)
+    locked_code = normalize_doc_type_code(ctx.doc_type_code or "")
+    if locked_code in {
+        "a1",
+        "welder_pass",
+        "forklift_license",
+        "lift_platform_license",
+        "insurance",
+        "tax_certificate",
+        "first_aid_certificate",
+        "trade_registration",
+    }:
+        cert_type = _DOC_CODE_TO_CERT_TYPE.get(locked_code, locked_code)
+        hit_label = f"locked_doc_type:{locked_code}"
     decision.add_node(
         name="cert_type_detected",
         value=bool(cert_type),
@@ -216,6 +287,14 @@ def evaluate(ctx: InputContext) -> Decision:
     issue_date = _extract_labeled_date(text, _ISSUE_DATE_LABELS)
     valid_from = _extract_labeled_date(text, _VALID_FROM_LABELS)
     expiry_date = _extract_labeled_date(text, _VALID_UNTIL_LABELS)
+    a1_from, a1_until, a1_issue = _extract_a1_section_dates(text)
+    valid_from = valid_from or a1_from
+    expiry_date = expiry_date or a1_until
+    issue_date = issue_date or a1_issue
+    if not valid_from and ctx.attachment_filename:
+        filename_from = _WELDER_FILENAME_FROM.search(str(ctx.attachment_filename))
+        if filename_from:
+            valid_from = _normalize_iso_date(filename_from.group(1))
     reference_no = _extract_reference_no(text)
     skip_expiry = (
         cert_type in CERT_TYPES_NO_EXPIRY

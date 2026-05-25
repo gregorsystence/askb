@@ -12,6 +12,7 @@ from app.models.contractor import Contractor
 from app.models.contractor_contact import ContractorContact
 from app.models.customer import Customer
 from app.models.customer_contact import CustomerContact
+from app.models.entity_email import EntityEmail
 from app.models.mandant import Mandant
 from app.models.mandant_contact import MandantContact
 from app.models.supplier import Supplier
@@ -70,7 +71,25 @@ _CLASSIFICATION_ENTITY_KIND = {
     "subcontractor_invoice": "subunternehmer",
     "subcontractor_timesheet": "subunternehmer",
     "supplier_invoice": "lieferant",
+    "emailsuppliers": "lieferant",
+    "emailcontractors": "subunternehmer",
+    "email_stundenabrechnung": "subunternehmer",
 }
+
+_LIEFERANT_CONTEXT_TOKENS = (
+    "ubernachtung",
+    "ferienwohnung",
+    "fewo",
+    "reservierung",
+    "unterkunft",
+    "zimmer",
+)
+_INVOICE_CONTEXT_TOKENS = (
+    "rechnung",
+    "invoice",
+    "faktura",
+    "rechnungwiatr",
+)
 
 _ENTITY_TOKEN_FIELDS = (
     "contractor_name",
@@ -217,49 +236,133 @@ def _probe_domain_suffixes(probe_emails: list[str]) -> set[str]:
     return suffixes
 
 
+def _entity_email_matches_domain_suffix(
+    eb: Any,
+    *,
+    domain_suffixes: set[str],
+    registered_domain: str | None,
+    entity_emails: list[str | None],
+) -> bool:
+    registered = str(registered_domain or "").strip().lower()
+    if registered:
+        for suffix in domain_suffixes:
+            if eb.email_domains_match(suffix, registered):
+                return True
+    for raw in entity_emails:
+        email = str(raw or "").strip().lower()
+        if not email or "@" not in email:
+            continue
+        mail_domain = email.rsplit("@", 1)[-1]
+        for suffix in domain_suffixes:
+            if mail_domain == suffix or eb.email_domains_match(suffix, mail_domain):
+                return True
+    return False
+
+
 def _master_domain_entity_hits(db: Session, domain_suffixes: set[str]) -> list[dict[str, Any]]:
+    if not domain_suffixes:
+        return []
     eb = _mail_utils()
     hits: list[dict[str, Any]] = []
-    for suffix in domain_suffixes:
-        for row in db.scalars(select(Customer).where(Customer.deleted_at.is_(None))).all():
-            registered = str(getattr(row, "customer_domain", None) or "").strip().lower()
-            if registered and eb.email_domains_match(suffix, registered):
-                hits.append(
-                    _candidate(
-                        kind="kunde",
-                        entity_id=str(row.id),
-                        label=str(row.company_name or row.id),
-                        score=0.78,
-                        source="domain",
-                        reason="identity_fallback_domain_kunde",
-                    )
+    for row in db.scalars(select(Customer).where(Customer.deleted_at.is_(None))).all():
+        if _entity_email_matches_domain_suffix(
+            eb,
+            domain_suffixes=domain_suffixes,
+            registered_domain=str(getattr(row, "customer_domain", None) or ""),
+            entity_emails=[str(getattr(row, "customer_email", None) or "")],
+        ):
+            hits.append(
+                _candidate(
+                    kind="kunde",
+                    entity_id=str(row.id),
+                    label=str(row.company_name or row.id),
+                    score=0.78,
+                    source="domain",
+                    reason="identity_fallback_domain_kunde",
                 )
-        for row in db.scalars(select(Mandant).where(Mandant.deleted_at.is_(None))).all():
-            registered = str(getattr(row, "email_domain", None) or "").strip().lower()
-            if registered and eb.email_domains_match(suffix, registered):
-                hits.append(
-                    _candidate(
-                        kind="mandant",
-                        entity_id=str(row.id),
-                        label=str(row.company_name or row.id),
-                        score=0.78,
-                        source="domain",
-                        reason="identity_fallback_domain_mandant",
-                    )
+            )
+    for row in db.scalars(select(Mandant).where(Mandant.deleted_at.is_(None))).all():
+        if _entity_email_matches_domain_suffix(
+            eb,
+            domain_suffixes=domain_suffixes,
+            registered_domain=str(getattr(row, "email_domain", None) or ""),
+            entity_emails=[],
+        ):
+            hits.append(
+                _candidate(
+                    kind="mandant",
+                    entity_id=str(row.id),
+                    label=str(row.company_name or row.id),
+                    score=0.78,
+                    source="domain",
+                    reason="identity_fallback_domain_mandant",
                 )
-        for row in db.scalars(select(Supplier).where(Supplier.deleted_at.is_(None))).all():
-            registered = str(getattr(row, "email_domain", None) or "").strip().lower()
-            if registered and eb.email_domains_match(suffix, registered):
-                hits.append(
-                    _candidate(
-                        kind="lieferant",
-                        entity_id=str(row.id),
-                        label=str(row.name or row.id),
-                        score=0.78,
-                        source="domain",
-                        reason="identity_fallback_domain_lieferant",
-                    )
+            )
+    for row in db.scalars(select(Supplier).where(Supplier.deleted_at.is_(None))).all():
+        if _entity_email_matches_domain_suffix(
+            eb,
+            domain_suffixes=domain_suffixes,
+            registered_domain=str(getattr(row, "email_domain", None) or ""),
+            entity_emails=[str(getattr(row, "email", None) or "")],
+        ):
+            hits.append(
+                _candidate(
+                    kind="lieferant",
+                    entity_id=str(row.id),
+                    label=str(row.name or row.id),
+                    score=0.78,
+                    source="domain",
+                    reason="identity_fallback_domain_lieferant",
                 )
+            )
+    for row in db.scalars(select(Contractor).where(Contractor.deleted_at.is_(None))).all():
+        if _entity_email_matches_domain_suffix(
+            eb,
+            domain_suffixes=domain_suffixes,
+            registered_domain=None,
+            entity_emails=[
+                str(getattr(row, "contractor_email", None) or ""),
+                str(getattr(row, "contractor_email_alt_1", None) or ""),
+                str(getattr(row, "contractor_email_alt_2", None) or ""),
+            ],
+        ):
+            hits.append(
+                _candidate(
+                    kind="subunternehmer",
+                    entity_id=str(row.id),
+                    label=f"{row.contractor_name or ''} {row.contractor_first_name or ''}".strip() or str(row.id),
+                    score=0.78,
+                    source="domain",
+                    reason="identity_fallback_domain_subunternehmer",
+                )
+            )
+    owner_kind_map = {
+        "kunde": "kunde",
+        "lieferant": "lieferant",
+        "mandant": "mandant",
+        "subunternehmer": "subunternehmer",
+    }
+    for row in db.scalars(select(EntityEmail).where(EntityEmail.deleted_at.is_(None))).all():
+        owner_kind = owner_kind_map.get(str(row.owner_kind or "").strip().lower())
+        owner_id = str(row.owner_id or "").strip()
+        if not owner_kind or not owner_id:
+            continue
+        if _entity_email_matches_domain_suffix(
+            eb,
+            domain_suffixes=domain_suffixes,
+            registered_domain=None,
+            entity_emails=[str(row.email or "")],
+        ):
+            hits.append(
+                _candidate(
+                    kind=owner_kind,
+                    entity_id=owner_id,
+                    label=_entity_master_label(db, owner_kind, owner_id),
+                    score=0.79,
+                    source="domain",
+                    reason="identity_fallback_domain_entity_email",
+                )
+            )
     return hits
 
 
@@ -308,8 +411,17 @@ def _pattern_domain_entity_hits(db: Session, domain_suffixes: set[str]) -> list[
     return hits
 
 
+def _contact_email_matches_suffix(email: str | None, suffix: str, *, eb: Any) -> bool:
+    normalized = str(email or "").strip().lower()
+    if not normalized or "@" not in normalized:
+        return False
+    mail_domain = normalized.rsplit("@", 1)[-1]
+    return mail_domain == suffix or eb.email_domains_match(suffix, mail_domain)
+
+
 def _contact_email_domain_hits(db: Session, domain_suffixes: set[str]) -> list[dict[str, Any]]:
     hits: list[dict[str, Any]] = []
+    eb = _mail_utils()
     contact_specs: list[tuple[type, str, str, str, str]] = [
         (CustomerContact, "customer_id", "kunde", "kundenkontakt", "identity_fallback_contact_domain_kunde"),
         (SupplierContact, "supplier_id", "lieferant", "lieferantenkontakt", "identity_fallback_contact_domain_lieferant"),
@@ -329,6 +441,18 @@ def _contact_email_domain_hits(db: Session, domain_suffixes: set[str]) -> list[d
                     func.lower(model.email).like(like_pat),
                 )
             ).all()
+            alias_rows = db.scalars(select(model).where(model.deleted_at.is_(None))).all()
+            seen_ids: set[str] = set()
+            for row in rows:
+                seen_ids.add(str(row.id))
+            for row in alias_rows:
+                if str(row.id) in seen_ids:
+                    continue
+                aliases = list(getattr(row, "email_aliases", None) or [])
+                if not any(_contact_email_matches_suffix(alias, suffix, eb=eb) for alias in aliases):
+                    continue
+                rows = list(rows) + [row]
+                seen_ids.add(str(row.id))
             for row in rows:
                 parent_id = str(getattr(row, fk_field))
                 hits.append(
@@ -577,13 +701,32 @@ def _score_binding_against_blob(row: dict[str, Any], *, normalized_blob: str, bl
     return score, matched_tokens
 
 
-def _disambiguation_apply_eligible(scored: list[tuple[float, dict[str, Any], list[str]]]) -> bool:
+def _domain_context_boost(row: dict[str, Any], *, normalized_blob: str) -> tuple[float, list[str]]:
+    entity_kind = _binding_entity_kind(row)
+    matched: list[str] = []
+    boost = 0.0
+    if entity_kind == "lieferant" and any(token in normalized_blob for token in _LIEFERANT_CONTEXT_TOKENS):
+        boost += 2.0
+        matched.append("domain:lieferant_context")
+    if entity_kind == "subunternehmer" and any(token in normalized_blob for token in _INVOICE_CONTEXT_TOKENS):
+        boost += 1.5
+        matched.append("domain:invoice_context")
+    return boost, matched
+
+
+def _disambiguation_apply_eligible(
+    scored: list[tuple[float, dict[str, Any], list[str]]],
+    *,
+    sender_in_blob: bool = False,
+) -> bool:
     if not scored:
         return False
     scored.sort(key=lambda item: (-item[0], str(item[1].get("label") or "").lower()))
     best_score, _, best_tokens = scored[0]
     second_score = scored[1][0] if len(scored) > 1 else 0.0
     if any(token.startswith("nip:") for token in best_tokens):
+        return True
+    if sender_in_blob and best_score >= 1.0 and best_score > second_score:
         return True
     if best_score >= 3.0 and best_score - second_score >= 1.0:
         return True
@@ -597,6 +740,8 @@ def disambiguate_shared_contact_bindings(
     *,
     bindings: list[dict[str, Any]],
     probe_email: str | None = None,
+    sender_email: str | None = None,
+    sender_name: str | None = None,
     subject: str | None = None,
     body_preview: str | None = None,
     attachment_names: list[str] | None = None,
@@ -620,9 +765,10 @@ def disambiguate_shared_contact_bindings(
         pool = list(bindings)
 
     eb = _mail_utils()
+    effective_sender = str(sender_email or probe_email or "").strip() or None
     blob = eb.build_matching_token_blob(
-        sender_email=None,
-        sender_name=None,
+        sender_email=effective_sender,
+        sender_name=sender_name,
         subject=subject,
         body_preview=body_preview,
         signature_text=None,
@@ -634,6 +780,8 @@ def disambiguate_shared_contact_bindings(
     if not normalized_blob and not blob_digits:
         return DisambiguationResult(reason="shared_contact_empty_blob")
 
+    sender_in_blob = bool(effective_sender and eb.normalize_token(effective_sender) in normalized_blob)
+
     scored_rows: list[tuple[float, dict[str, Any], list[str]]] = []
     for row in pool:
         score, matched_tokens = _score_binding_against_blob(
@@ -641,6 +789,9 @@ def disambiguate_shared_contact_bindings(
             normalized_blob=normalized_blob,
             blob_digits=blob_digits,
         )
+        domain_boost, domain_tokens = _domain_context_boost(row, normalized_blob=normalized_blob)
+        score += domain_boost
+        matched_tokens = list(matched_tokens) + domain_tokens
         if score <= 0 and len(pool) > 1:
             continue
         scored_rows.append((score, row, matched_tokens))
@@ -650,7 +801,7 @@ def disambiguate_shared_contact_bindings(
 
     scored_rows.sort(key=lambda item: (-item[0], str(item[1].get("label") or "").lower()))
     best_score, winner, matched_tokens = scored_rows[0]
-    apply_eligible = _disambiguation_apply_eligible(scored_rows)
+    apply_eligible = _disambiguation_apply_eligible(scored_rows, sender_in_blob=sender_in_blob)
     serialized = [
         {
             "score": round(float(score), 3),
@@ -697,6 +848,7 @@ def fallback_duplicate_email(
         db,
         bindings=bindings,
         probe_email=probe_email,
+        sender_email=probe_email,
         subject=subject,
         body_preview=body_preview,
         attachment_names=list(attachment_names or []),
@@ -762,29 +914,41 @@ def fallback_subject_entity(
         scored.append(
             (
                 matched,
-                _candidate(
-                    kind=kind,
-                    entity_id=entity_id,
-                    label=label,
-                    score=min(0.65, 0.42 + 0.08 * matched),
-                    source="subject_pattern",
-                    reason="identity_fallback_subject_pattern",
-                ),
+                {
+                    **_candidate(
+                        kind=kind,
+                        entity_id=entity_id,
+                        label=label,
+                        score=min(0.65, 0.42 + 0.08 * matched),
+                        source="subject_pattern",
+                        reason="identity_fallback_subject_pattern",
+                    ),
+                    "matched_tokens": matched,
+                },
             )
         )
     if not scored:
         return None
-    scored.sort(key=lambda item: -item[0])
-    best = scored[0][1]
+    scored.sort(key=lambda item: (-item[0], -float(item[1].get("score") or 0.0), str(item[1].get("label") or "").lower()))
+    best_count, best = scored[0]
+    second_count = scored[1][0] if len(scored) > 1 else 0
+    ambiguous = len(scored) > 1 and best_count == second_count
+    auto_apply = best_count >= 2 and not ambiguous
     return IdentityFallbackResult(
         candidates=[best],
         matchtype="subject_pattern",
-        needs_review=True,
+        needs_review=not auto_apply,
+        commit_eligible=auto_apply,
         reason=str(best.get("reason") or "identity_fallback_subject_pattern"),
         suggested_entity_kind=str(best.get("kind") or "unknown"),
         suggested_entity_id=str(best.get("entity_id") or "") or None,
         suggested_entity_label=str(best.get("label") or "") or None,
     )
+
+
+def _subject_has_invoice_signal(subject: str | None, attachment_names: list[str] | None) -> bool:
+    blob = f"{subject or ''} {' '.join(attachment_names or [])}".lower()
+    return any(token in blob for token in ("rechnung", "invoice", "faktura", "fv/", "korrektur", "gutschrift"))
 
 
 def _build_contact_form(entity_kind: str, entity_id: str, *, prefill: dict[str, Any]) -> dict[str, Any]:
@@ -836,6 +1000,17 @@ def run_identity_fallback(
         elif len(tokens) == 1:
             last_name = tokens[0]
 
+    # E0 subject pattern (invoice mails from internal/accounting forward — before domain mandant)
+    if classification in INVOICE_CLASSIFICATIONS and _subject_has_invoice_signal(subject, attachment_names):
+        subj = fallback_subject_entity(
+            db,
+            subject=subject,
+            attachment_names=list(attachment_names or []),
+            classification=classification,
+        )
+        if subj and subj.candidates:
+            return subj
+
     # E1 domain match
     domain_hits = _domain_entity_hits(db, domain or "")
     if domain_hits:
@@ -849,7 +1024,6 @@ def run_identity_fallback(
             first_name=first_name,
             last_name=last_name,
         )
-        forms: list[dict[str, Any]] = []
         contact_label = " ".join(x for x in [first_name, last_name] if x).strip()
         if contact_hit:
             candidates = [contact_hit, best]
@@ -857,23 +1031,12 @@ def run_identity_fallback(
         else:
             candidates = [best]
             matchtype = "domain_suggested"
-            forms.append(
-                _build_contact_form(
-                    entity_kind,
-                    entity_id,
-                    prefill={
-                        "firstname": first_name or "",
-                        "lastname": last_name or "",
-                        "email": email,
-                    },
-                )
-            )
         return IdentityFallbackResult(
             candidates=candidates,
             matchtype=matchtype,
             needs_review=True,
-            contact_create_suggested=True,
-            enrichment_forms=forms,
+            contact_create_suggested=False,
+            enrichment_forms=[],
             commit_eligible=False,
             suggested_entity_kind=entity_kind,
             suggested_entity_id=entity_id,

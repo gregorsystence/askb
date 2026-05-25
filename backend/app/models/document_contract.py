@@ -32,6 +32,8 @@ class DocumentContract(Base, TimestampMixin, SoftDeleteMixin):
     contract_number: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     contract_part: Mapped[str | None] = mapped_column(String(255), nullable=True)
     contract_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    contract_until: Mapped[date | None] = mapped_column(Date, nullable=True)
+    contract_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
     document_text_original: Mapped[str | None] = mapped_column(Text, nullable=True)
     document_text_german: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_stage_item_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)

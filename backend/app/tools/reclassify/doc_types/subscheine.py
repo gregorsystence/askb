@@ -138,6 +138,7 @@ def persist_committed(
             content_hash=document.content_hash,
             ocr_text=target.text_original or document.ocr_text,
             notes=str((user_fields or {}).get("notes") or ""),
+            extra={"manual_doc_type_lock": True},
         ),
         user_fields=user_fields,
     )

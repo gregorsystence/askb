@@ -108,7 +108,7 @@ def evaluate_for_doctype(ctx: InputContext, *, db: Any = None) -> Decision:
     if code in _CONTRACT_CODES:
         from app.services.matchers import contract_bool
 
-        return contract_bool.evaluate(ctx)
+        return contract_bool.evaluate(ctx, db=db)
     if code in _ORDER_CODES:
         from app.services.matchers import order_bool
 

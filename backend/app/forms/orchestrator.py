@@ -7,6 +7,7 @@ import uuid
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.forms.master_data_batch import run_step7_for_stage_item as _run_step7
@@ -224,10 +225,35 @@ def _handle_entity_from_mail_upsert(db: Session, payload: dict[str, Any]) -> dic
     return {"status": "failed", "reason": f"unsupported_entity_kind:{entity_kind}"}
 
 
+def _handle_other_contact_upsert(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
+    fields = dict(payload.get("fields") or {})
+    email = _trim(fields.get("email"))
+    if not email:
+        return {"status": "failed", "reason": "email_required"}
+    first_name = _trim(fields.get("contact_firstname"))
+    last_name = _trim(fields.get("contact_lastname"))
+    contact_label = " ".join(x for x in [first_name, last_name] if x).strip() or None
+    row = OtherContact(
+        id=uuid.uuid4(),
+        email=email.lower(),
+        firma=_trim(fields.get("firma")),
+        contact_label=contact_label,
+        entity_kind_hint="other_contact",
+        contact_match_kind="manual",
+        source="mail_stage",
+        notes=_trim(fields.get("notes")),
+        active=True,
+    )
+    db.add(row)
+    db.flush()
+    return {"status": "ok", "entity_kind": "other_contact", "entity_id": str(row.id)}
+
+
 _COMMIT_HANDLERS = {
     "banking_account_upsert": _handle_banking_account_upsert,
     "contact_data_upsert": _handle_contact_data_upsert,
     "entity_from_mail_upsert": _handle_entity_from_mail_upsert,
+    "other_contact_upsert": _handle_other_contact_upsert,
 }
 
 
@@ -300,6 +326,8 @@ def execute_commit_batch(
     enrichments_approved_by_item: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
     """Batch wrapper — commit_batch route delegates here (B3-14)."""
+    from app.models.mail_stage import MailStageItem
+
     approved_map = enrichments_approved_by_item or {}
     item_results: list[dict[str, Any]] = []
     total_processed = 0
@@ -328,10 +356,20 @@ def execute_commit_batch(
                     "existing_invoice_id": None,
                 }
             )
+    remaining = (
+        db.execute(
+            select(func.count()).select_from(MailStageItem).where(
+                MailStageItem.deleted_at.is_(None),
+                MailStageItem.processing_state == "staged",
+            )
+        ).scalar_one()
+        or 0
+    )
     return {
         "total_requested": len(item_ids),
         "total_processed": total_processed,
         "total_failed": total_failed,
+        "remaining": int(remaining),
         "item_results": item_results,
         "chunks": [],
     }

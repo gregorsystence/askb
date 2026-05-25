@@ -1,7 +1,7 @@
 """Buzzword CRUD for document_value_buzzwords."""
 from __future__ import annotations
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -64,7 +64,7 @@ def create_buzzword(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> BuzzwordRead:
-    row = DocumentValueBuzzword(**payload.model_dump())
+    row = DocumentValueBuzzword(id=uuid4(), **payload.model_dump())
     db.add(row)
     db.commit()
     db.refresh(row)

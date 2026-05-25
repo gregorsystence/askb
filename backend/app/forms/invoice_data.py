@@ -117,8 +117,35 @@ def validate(payload: dict[str, Any], context: FormContext) -> FormValidation:
 
 
 def build_prefill(db: Session, context: FormContext) -> dict[str, Any]:
-    del db  # wired via email_stage preview in scope stage_attachment
-    return dict(context.extra.get("prefill") or {})
+    from uuid import UUID
+
+    from app.services.document_preview_engine import DocumentPreviewRequest, run_document_preview
+
+    target_id = context.target_id or context.attachment_id
+    doc_code = str(context.doc_type_code or "").strip()
+    scope = str(context.scope or "").strip()
+    if not target_id or not doc_code or scope not in {"stage-attachment", "committed-document"}:
+        return dict(context.extra.get("prefill") or {})
+
+    extra = dict(context.extra or {})
+    result = run_document_preview(
+        db,
+        DocumentPreviewRequest(
+            scope=scope,  # type: ignore[arg-type]
+            target_id=UUID(str(target_id)),
+            document_type_code=doc_code,
+            entity_kind=context.entity_kind,
+            prematch_entity_id=str(context.prematch_entity_id) if context.prematch_entity_id else None,
+            prematch_label=str(extra.get("prematch_label") or "") or None,
+            prematch_contact_id=str(extra.get("prematch_contact_id") or "") or None,
+            mail_classification=str(extra.get("mail_classification") or "") or None,
+            user_fields=dict(extra.get("fields") or {}),
+            allow_llm_fallback=False,
+            text_original=str(extra.get("text_original") or "") or None,
+            text_german=str(extra.get("text_german") or "") or None,
+        ),
+    )
+    return dict(result.prefill or {})
 
 
 def build_submit_plan(payload: dict[str, Any], context: FormContext) -> SubmitPlan:

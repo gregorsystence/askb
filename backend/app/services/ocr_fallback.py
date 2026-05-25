@@ -4,17 +4,23 @@ mailstage-master-konsolidiert OCR policy
 ----------------------------------------
 
 - TextRead first: PDF/Office text layer extraction owns the primary path.
-- Vision/OCR is invoked ONLY when the text layer is missing or empty.
-- This module exposes the contract decision (should_run_vision) and a thin
-  pass-through wrapper around the existing text/vision extraction primitives
-  in :mod:`app.services.text_extraction`. Heavy lifting stays in
-  :mod:`app.services.text_extraction` so we do not duplicate logic; this
-  module exists to enforce the no-text-only invocation rule and provide a
-  single, auditable invocation point.
+- Local Tesseract OCR when text layer is missing/unusable.
+- Vision/OCR is invoked ONLY when local OCR did not yield usable text.
+- This module exposes the contract decision (should_run_vision) and the
+  auditable scan-OCR entry point ``run_scan_ocr_fallback``.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.services.text_extraction import translate_to_german, vision_ocr_and_extract
+
+_TEXT_STUB_MARKERS = (
+    "(kompletne dane z dokumentu)",
+    "(complete data from document)",
+    "kompletne dane z dokumentu",
+)
 
 
 @dataclass(slots=True)
@@ -24,21 +30,118 @@ class FallbackDecision:
     text_was_available: bool
 
 
-def should_run_vision(*, text_original: str | None, text_german: str | None = None) -> FallbackDecision:
-    """Decide whether the vision fallback may run for this attachment.
+@dataclass(slots=True)
+class ScanOcrResult:
+    ocr_text: str = ""
+    translation_de: str | None = None
+    flags: list[str] = field(default_factory=list)
+    skipped: bool = False
+    skip_reason: str | None = None
+    local_used: bool = False
+    vision_used: bool = False
+    ocr_engine: str | None = None
+    error: str | None = None
+    vision_metadata: Any | None = None
+    derived_contact: dict[str, Any] | None = None
+    derived_contact_flags: list[str] = field(default_factory=list)
+    used_fallback: bool = False
 
-    Rule (mailstage-ocr-only-when-no-text):
-        Vision/OCR must only be invoked when both the original text and the
-        translated text are missing/empty.
-    """
+
+def resolve_attachment_ocr_engine(flags: list[str]) -> str:
+    """Single resolver for which engine produced attachment text."""
+    tokens = [str(f or "").strip() for f in list(flags or []) if str(f or "").strip()]
+    if any(t.startswith("cache_hit:") for t in tokens):
+        return "cache"
+    if "spreadsheet_text_from_cells" in tokens:
+        return "spreadsheet"
+    if "vision_skipped_text_present" in tokens and "pdf_textlayer_detected" in tokens:
+        return "pdf_textlayer"
+    if "vision_skipped_after_local_ocr" in tokens or "local_ocr_success" in tokens:
+        return "tesseract"
+    if "vision_attempted_text_missing" in tokens or any(t.startswith("vision_error:") for t in tokens):
+        if "local_ocr_success" in tokens and not any(t.startswith("vision_error:") for t in tokens):
+            return "tesseract"
+        return "vision"
+    if "pdf_textlayer_detected" in tokens:
+        return "pdf_textlayer"
+    if any(t.startswith("vision_gate:text_available") for t in tokens):
+        return "pdf_textlayer"
+    if "vision_disabled" in tokens:
+        return "tesseract" if "local_ocr_success" in tokens else "none"
+    return "none"
+
+
+def ocr_engine_label(engine: str | None) -> str:
+    labels = {
+        "pdf_textlayer": "PDF-Textlayer",
+        "tesseract": "Tesseract (lokal)",
+        "vision": "GPT-Vision (OpenAI)",
+        "cache": "OCR-Cache",
+        "spreadsheet": "Tabellen-Extraktion",
+        "none": "—",
+    }
+    return labels.get(str(engine or "").strip(), str(engine or "—"))
+
+
+def text_is_usable(
+    text: str | None,
+    *,
+    text_german: str | None = None,
+    file_size_bytes: int | None = None,
+    mime_type: str | None = None,
+    filename: str | None = None,
+) -> bool:
+    """Return True when extracted text is sufficient to skip Vision/OCR."""
+    candidate = str(text or "").strip() or str(text_german or "").strip()
+    if not candidate:
+        return False
+    low = candidate.lower()
+    if any(marker in low for marker in _TEXT_STUB_MARKERS):
+        return False
+    if "..." in candidate and len(candidate) < 400:
+        return False
+
+    name_low = str(filename or "").lower()
+    mime_low = str(mime_type or "").lower()
+    is_pdf = name_low.endswith(".pdf") or "pdf" in mime_low
+    size = int(file_size_bytes or 0)
+    min_len = 20
+    if is_pdf and size >= 50_000:
+        min_len = 120
+    elif is_pdf and size >= 10_000:
+        min_len = 80
+    return len(candidate) >= min_len
+
+
+def should_run_vision(
+    *,
+    text_original: str | None,
+    text_german: str | None = None,
+    file_size_bytes: int | None = None,
+    mime_type: str | None = None,
+    filename: str | None = None,
+) -> FallbackDecision:
+    """Decide whether scan OCR (local/vision) may run for this attachment."""
     text_original_norm = str(text_original or "").strip()
     text_german_norm = str(text_german or "").strip()
-    text_available = bool(text_original_norm or text_german_norm)
+    text_available = text_is_usable(
+        text_original_norm,
+        text_german=text_german_norm,
+        file_size_bytes=file_size_bytes,
+        mime_type=mime_type,
+        filename=filename,
+    )
     if text_available:
         return FallbackDecision(
             should_run_vision=False,
             reason_code="text_available_vision_not_required",
             text_was_available=True,
+        )
+    if text_original_norm or text_german_norm:
+        return FallbackDecision(
+            should_run_vision=True,
+            reason_code="text_unusable_vision_fallback",
+            text_was_available=False,
         )
     return FallbackDecision(
         should_run_vision=True,
@@ -47,4 +150,137 @@ def should_run_vision(*, text_original: str | None, text_german: str | None = No
     )
 
 
-__all__ = ["FallbackDecision", "should_run_vision"]
+def run_scan_ocr_fallback(
+    pdf_bytes: bytes,
+    filename: str,
+    *,
+    contractor_hint: str | None = None,
+    text_original: str | None = None,
+    text_german: str | None = None,
+    file_size_bytes: int | None = None,
+    mime_type: str | None = None,
+) -> ScanOcrResult:
+    """Run local Tesseract then optional GPT-Vision when textread left no usable text."""
+    from app.core.config import get_settings
+    from app.services.local_ocr import run_local_tesseract_ocr
+
+    flags: list[str] = []
+    gate = should_run_vision(
+        text_original=text_original,
+        text_german=text_german,
+        file_size_bytes=file_size_bytes,
+        mime_type=mime_type,
+        filename=filename,
+    )
+    flags.append(f"vision_gate:{gate.reason_code}")
+    if not gate.should_run_vision:
+        return ScanOcrResult(
+            skipped=True,
+            skip_reason=gate.reason_code,
+            flags=flags,
+            ocr_engine="pdf_textlayer",
+        )
+
+    settings = get_settings()
+    extracted = ""
+    translation = str(text_german or "").strip() or None
+    local_used = False
+    vision_used = False
+    error: str | None = None
+    vision_metadata = None
+    derived_contact = None
+    derived_contact_flags: list[str] = []
+    used_fallback = False
+
+    if settings.local_ocr_enabled:
+        flags.append("local_ocr_attempted")
+        flags.append(f"local_ocr:{settings.local_ocr_langs}")
+        local = run_local_tesseract_ocr(pdf_bytes, filename)
+        local_used = True
+        if local.error:
+            flags.append(f"local_ocr_error:{str(local.error)[:80]}")
+            error = local.error
+        elif local.text.strip():
+            extracted = local.text.strip()[:20000]
+            flags.append("local_ocr_success")
+        if text_is_usable(
+            extracted,
+            text_german=translation,
+            file_size_bytes=file_size_bytes,
+            mime_type=mime_type,
+            filename=filename,
+        ):
+            flags.append("vision_skipped_after_local_ocr")
+            if not translation:
+                translation = (translate_to_german(extracted) or "")[:20000] or None
+            return ScanOcrResult(
+                ocr_text=extracted,
+                translation_de=translation,
+                flags=flags,
+                local_used=local_used,
+                ocr_engine="tesseract",
+                error=None,
+            )
+
+    if not settings.vision_ocr_enabled:
+        flags.append("vision_disabled")
+        return ScanOcrResult(
+            ocr_text=extracted,
+            translation_de=translation,
+            flags=flags,
+            local_used=local_used,
+            vision_used=False,
+            ocr_engine="tesseract" if extracted.strip() else "none",
+            error=error or "vision_disabled",
+            used_fallback=bool(local_used and error),
+        )
+
+    flags.append("vision_attempted_text_missing")
+    vision = vision_ocr_and_extract(
+        pdf_bytes,
+        filename or "attachment.pdf",
+        contractor_hint=contractor_hint,
+    )
+    vision_used = True
+    if vision.ocr_text_polish:
+        extracted = (vision.ocr_text_polish or "")[:20000]
+    if vision.translation_de:
+        translation = (vision.translation_de or "")[:20000] or None
+    if vision.used_fallback:
+        flags.append("vision_fallback_used")
+        used_fallback = True
+    if vision.error:
+        flags.append(f"vision_error:{str(vision.error)[:80]}")
+        error = vision.error
+    vision_metadata = vision.metadata
+    derived_contact = vision.derived_contact
+    derived_contact_flags = list(vision.derived_contact_flags or [])
+
+    if extracted.strip() and not translation:
+        translation = (translate_to_german(extracted) or "")[:20000] or None
+
+    engine = "vision" if vision_used else ("tesseract" if local_used and extracted.strip() else "none")
+    return ScanOcrResult(
+        ocr_text=extracted,
+        translation_de=translation,
+        flags=flags,
+        local_used=local_used,
+        vision_used=vision_used,
+        ocr_engine=engine,
+        error=error,
+        vision_metadata=vision_metadata,
+        derived_contact=derived_contact,
+        derived_contact_flags=derived_contact_flags,
+        used_fallback=used_fallback,
+    )
+
+
+__all__ = [
+    "FallbackDecision",
+    "ScanOcrResult",
+    "ocr_engine_label",
+    "resolve_attachment_ocr_engine",
+    "run_scan_ocr_fallback",
+    "should_run_vision",
+    "text_is_usable",
+]

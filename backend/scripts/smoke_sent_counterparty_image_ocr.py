@@ -42,6 +42,17 @@ def test_received_counterparty_uses_sender() -> None:
     assert counterparties == ["anneliesguenther@web.de"]
 
 
+def test_received_counterparty_includes_external_cc() -> None:
+    """Same probe function for identity + contact — external CC is probed too."""
+    counterparties = resolve_counterparty_emails(
+        sender_email="rene.eisner@exentec.net",
+        recipient_hints=["kai@askb.eu", "julia.machost@exentec.net"],
+        mailbox="kai@askb.eu",
+        direction="received",
+    )
+    assert counterparties == ["rene.eisner@exentec.net", "julia.machost@exentec.net"]
+
+
 def test_matching_context_prefers_persisted_recipients() -> None:
     ctx = resolve_matching_context(
         sender_email="kai@askb.eu",
@@ -114,6 +125,7 @@ def test_german_invoice_footer_amounts() -> None:
 def main() -> None:
     test_sent_counterparty_uses_external_recipients()
     test_received_counterparty_uses_sender()
+    test_received_counterparty_includes_external_cc()
     test_matching_context_prefers_persisted_recipients()
     test_sent_domain_match_without_attachments()
     test_german_invoice_footer_amounts()

@@ -54,7 +54,7 @@ class SubcontractorInvoiceEntry(Base, TimestampMixin):
 
     source_document_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("documents.id", ondelete="SET NULL"),
+        ForeignKey("documents_suscheine.id", ondelete="SET NULL"),
         nullable=True,
     )
 

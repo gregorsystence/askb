@@ -20,7 +20,7 @@ class DocumentInvoiceWrong(Base, TimestampMixin, SoftDeleteMixin):
     id: Mapped[uuid.UUID] = uuid_pk()
     document_id: Mapped[uuid.UUID | None] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("documents.id", ondelete="CASCADE"),
+        ForeignKey("documents_suscheine.id", ondelete="CASCADE"),
         nullable=True,
         index=True,
     )

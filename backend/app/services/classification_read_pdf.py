@@ -1,17 +1,16 @@
 """Unified PDF text read for classification pipelines.
 
-Text layer (pypdf) always runs first. Vision/OCR only when both original and
-German text are empty (mailstage-ocr-only-when-no-text invariant).
+Text layer (pypdf) always runs first. Local Tesseract then Vision/OCR only when
+both original and German text are empty/unusable (mailstage-ocr-only-when-no-text).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.services.ocr_fallback import should_run_vision
+from app.services.ocr_fallback import run_scan_ocr_fallback, should_run_vision, text_is_usable
 from app.services.text_extraction import (
     extract_text_from_pdf_bytes,
     translate_to_german,
-    vision_ocr_and_extract,
 )
 
 
@@ -19,7 +18,7 @@ from app.services.text_extraction import (
 class PdfReadResult:
     text_original: str
     text_german: str | None
-    read_source: str  # pdf_textlayer | vision_ocr | empty
+    read_source: str  # pdf_textlayer | local_ocr | vision_ocr | empty
     vision_used: bool
     vision_reason: str
     flags: list[str] = field(default_factory=list)
@@ -42,7 +41,12 @@ def read_pdf_for_classification(
     text_original = (extract_text_from_pdf_bytes(pdf_bytes) or "")[:max_chars]
     text_german: str | None = None
 
-    if text_original.strip():
+    if text_is_usable(
+        text_original,
+        file_size_bytes=len(pdf_bytes),
+        mime_type="application/pdf",
+        filename=filename,
+    ):
         flags.append("pdf_textlayer_detected")
         flags.append("vision_skipped_text_present")
         text_german = translate_to_german(text_original)
@@ -55,47 +59,47 @@ def read_pdf_for_classification(
             flags=flags,
         )
 
-    vision_gate = should_run_vision(text_original=text_original, text_german=text_german)
-    flags.append(f"vision_gate:{vision_gate.reason_code}")
-
-    if not vision_gate.should_run_vision:
-        return PdfReadResult(
-            text_original=text_original,
-            text_german=text_german,
-            read_source="empty",
-            vision_used=False,
-            vision_reason=vision_gate.reason_code,
-            flags=flags,
-        )
-
-    flags.append("vision_attempted_text_missing")
-    vision = vision_ocr_and_extract(
+    scan = run_scan_ocr_fallback(
         pdf_bytes,
         filename or "attachment.pdf",
         contractor_hint=contractor_hint,
+        text_original=text_original,
+        text_german=text_german,
+        file_size_bytes=len(pdf_bytes),
+        mime_type="application/pdf",
     )
-    text_original = (vision.ocr_text_polish or "")[:max_chars]
-    text_german = (vision.translation_de or "")[:max_chars] or None
-    if vision.used_fallback:
+    flags.extend(list(scan.flags or []))
+    text_original = (scan.ocr_text or "")[:max_chars]
+    text_german = (scan.translation_de or "")[:max_chars] or None
+    if scan.used_fallback:
         flags.append("vision_fallback_used")
-    if vision.error:
-        flags.append(f"vision_error:{str(vision.error)[:80]}")
+    if scan.error and not text_original.strip():
+        flags.append(f"vision_error:{str(scan.error)[:80]}")
     if not text_german and text_original.strip():
         text_german = translate_to_german(text_original)
 
-    read_source = "vision_ocr" if text_original.strip() else "empty"
+    if text_original.strip():
+        if scan.local_used and not scan.vision_used:
+            read_source = "local_ocr"
+        elif scan.vision_used:
+            read_source = "vision_ocr"
+        else:
+            read_source = "local_ocr"
+    else:
+        read_source = "empty"
+
     return PdfReadResult(
         text_original=text_original,
         text_german=(text_german or "")[:max_chars] or None,
         read_source=read_source,
-        vision_used=True,
-        vision_reason=vision_gate.reason_code,
+        vision_used=bool(scan.vision_used),
+        vision_reason=str(scan.skip_reason or flags[-1] if flags else "scan_ocr"),
         flags=flags,
-        vision_error=vision.error,
-        vision_used_fallback=bool(vision.used_fallback),
-        derived_contact=vision.derived_contact,
-        derived_contact_flags=list(vision.derived_contact_flags or []),
-        vision_metadata=vision.metadata,
+        vision_error=scan.error,
+        vision_used_fallback=bool(scan.used_fallback),
+        derived_contact=scan.derived_contact,
+        derived_contact_flags=list(scan.derived_contact_flags or []),
+        vision_metadata=scan.vision_metadata,
     )
 
 

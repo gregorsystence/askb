@@ -94,7 +94,7 @@ class BillingRunFile(Base, TimestampMixin):
     )
     document_id: Mapped[uuid.UUID] = mapped_column(
         PGUUID(as_uuid=True),
-        ForeignKey("documents.id", ondelete="RESTRICT"),
+        ForeignKey("documents_suscheine.id", ondelete="RESTRICT"),
         nullable=False,
     )
     role: Mapped[str] = mapped_column(

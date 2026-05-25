@@ -123,6 +123,7 @@ def _serialize_document_invoice(
         "tax_exchange": bool(row.tax_exchange),
         "invoice_date": row.invoice_date.isoformat() if row.invoice_date else None,
         "invoice_nr": row.invoice_nr,
+        "tax_id": row.tax_id,
         "sender_name": row.sender_name,
         "sender_firstname": row.sender_firstname,
         "sender_company": row.sender_company,

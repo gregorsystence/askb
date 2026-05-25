@@ -30,6 +30,23 @@ def _trim_or_none(value: str | None) -> str | None:
     return v or None
 
 
+def _normalize_email_aliases(values: list[str] | None) -> list[str] | None:
+    if not values:
+        return None
+    cleaned: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        email = _trim_or_none(raw)
+        if not email:
+            continue
+        key = email.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        cleaned.append(email[:255])
+    return cleaned or None
+
+
 @router.get("", response_model=list[MandantContactRead], summary="List mandant contacts")
 def list_mandant_contacts(
     q: str | None = None,
@@ -71,7 +88,9 @@ def create_mandant_contact(
         first_name=_trim_or_none(payload.first_name),
         last_name=payload.last_name.strip()[:255],
         email=_trim_or_none(payload.email),
+        email_aliases=_normalize_email_aliases(payload.email_aliases),
         phone=_trim_or_none(payload.phone),
+        mobile_phone=_trim_or_none(payload.mobile_phone),
         position=_trim_or_none(payload.position),
         notes=_trim_or_none(payload.notes),
         active=bool(payload.active),
@@ -108,8 +127,12 @@ def update_mandant_contact(
         row.last_name = last_name[:255]
     if "email" in data:
         row.email = _trim_or_none(data["email"])
+    if "email_aliases" in data:
+        row.email_aliases = _normalize_email_aliases(data.get("email_aliases"))
     if "phone" in data:
         row.phone = _trim_or_none(data["phone"])
+    if "mobile_phone" in data:
+        row.mobile_phone = _trim_or_none(data["mobile_phone"])
     if "position" in data:
         row.position = _trim_or_none(data["position"])
     if "notes" in data:

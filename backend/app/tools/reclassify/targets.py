@@ -107,6 +107,11 @@ def load_reclassify_target(db: Session, *, scope: Scope, target_id: UUID) -> Rec
             mime_type=invoice.mime_type or (document.mime_type if document else None),
             text_original=str(invoice.invoices_text_original or (document.ocr_text if document else "") or "").strip() or None,
             text_german=str(invoice.invoice_text_german or (document.translation_text_de if document else "") or "").strip() or None,
+            sender_email=str(getattr(invoice, "sender_email", None) or "").strip() or None,
+            sender_name=str(
+                getattr(invoice, "sender_name", None) or getattr(invoice, "sender_company", None) or ""
+            ).strip()
+            or None,
             attachment_names=[str(invoice.original_filename or "")],
             current_document_type_code="supplier_invoice",
         )

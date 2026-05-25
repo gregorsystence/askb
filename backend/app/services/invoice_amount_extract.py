@@ -178,6 +178,19 @@ _DE_ENDSUMME_PATTERN = re.compile(
     rf"(?:endsumme|gesamtbetrag|rechnungsbetrag|zu\s+zahlen)\s*[:.]?\s*{_AMOUNT_TOKEN}\s*(?:€|eur)?",
     re.I,
 )
+_DE_NETTO_MWST_GESAMT_HEADER_PATTERN = re.compile(
+    r"summe\s+netto\s+mwst\.?\s+gesamtbetrag",
+    re.I | re.S,
+)
+_DE_NETTO_MWST_GESAMT_ROW_PATTERN = re.compile(
+    rf"{_AMOUNT_TOKEN}\s*(?:€|eur)?\s+{_AMOUNT_TOKEN}\s*(?:€|eur)?\s+{_AMOUNT_TOKEN}\s*(?:€|eur)?",
+    re.I,
+)
+_DE_MWST_PROSE_ON_NET_PATTERN = re.compile(
+    rf"(?P<vat>{_AMOUNT_TOKEN})\s*(?:€|eur)?\s*mwst\.?\s*zu\s*(?P<rate>\d{{1,2}}(?:[.,]\d{{1,2}})?)\s*%\s*"
+    rf"(?:auf\s+)?(?:€|eur)?\s*(?P<net>{_AMOUNT_TOKEN})\s*(?:€|eur)?\s*netto",
+    re.I,
+)
 _DE_UST_LINE_PATTERN = re.compile(
     rf"positionen\s+ust\.?\s*(?P<rate>\d{{1,2}}(?:[.,]\d{{1,2}})?)\s*%\s*"
     rf"(?:auf\s+{_AMOUNT_TOKEN}\s*(?:€|eur)?\s*)?(?P<vat>{_AMOUNT_TOKEN})\s*(?:€|eur)?",
@@ -898,14 +911,48 @@ def _extract_german_invoice_footer_amounts(blob: str) -> dict[str, Decimal | Non
         "vat_percent": None,
         "labeled": False,
     }
+    header_match = _DE_NETTO_MWST_GESAMT_HEADER_PATTERN.search(blob)
+    if header_match:
+        window = blob[header_match.end() : header_match.end() + 120]
+        row_match = _DE_NETTO_MWST_GESAMT_ROW_PATTERN.search(window)
+        if row_match:
+            net = parse_money_decimal(row_match.group(1))
+            vat = parse_money_decimal(row_match.group(2))
+            gross = parse_money_decimal(row_match.group(3))
+            if (
+                net is not None
+                and vat is not None
+                and gross is not None
+                and gross >= net >= Decimal("0")
+                and gross >= vat >= Decimal("0")
+            ):
+                out["net"] = net
+                out["vat"] = vat
+                out["gross"] = gross
+                out["labeled"] = True
+                if net > Decimal("0"):
+                    implied = (vat * Decimal("100") / net).quantize(Decimal("0.01"))
+                    if implied in _VAT_TRIANGULATION_RATES:
+                        out["vat_percent"] = implied
+                return out
     net_match = _DE_POSITIONEN_NETTO_PATTERN.search(blob)
     if net_match:
         out["net"] = parse_money_decimal(net_match.group(1))
         out["labeled"] = True
     gross_match = _DE_ENDSUMME_PATTERN.search(blob)
     if gross_match:
-        out["gross"] = parse_money_decimal(gross_match.group(1))
+        before = blob[max(0, gross_match.start() - 90) : gross_match.start()].lower()
+        if not re.search(r"summe\s+netto\s+mwst", before):
+            out["gross"] = parse_money_decimal(gross_match.group(1))
+            out["labeled"] = True
+    prose_match = _DE_MWST_PROSE_ON_NET_PATTERN.search(blob)
+    if prose_match and out["net"] is None and out["vat"] is None:
+        out["net"] = parse_money_decimal(prose_match.group("net"))
+        out["vat"] = parse_money_decimal(prose_match.group("vat"))
+        out["vat_percent"] = parse_money_decimal(prose_match.group("rate"))
         out["labeled"] = True
+        if out["gross"] is None and out["net"] is not None and out["vat"] is not None:
+            out["gross"] = (out["net"] + out["vat"]).quantize(Decimal("0.01"))
     for pattern in (_DE_UST_LINE_PATTERN, _DE_UST_ALT_PATTERN):
         ust_match = pattern.search(blob)
         if not ust_match:

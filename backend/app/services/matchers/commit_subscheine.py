@@ -112,12 +112,13 @@ def commit_subscheine_document(
             existing_doc.file_path = str(target.file_path)
         if target.original_filename:
             existing_doc.original_filename = target.original_filename
-        if issue_date:
+        if issue_date and existing_doc.issue_date is None:
             existing_doc.issue_date = issue_date
-        if valid_from:
+        if valid_from and existing_doc.valid_from is None:
             existing_doc.valid_from = valid_from
-        existing_doc.valid_until = valid_until
-        if reference_no:
+        if valid_until is not None and existing_doc.valid_until is None:
+            existing_doc.valid_until = valid_until
+        if reference_no and not existing_doc.reference_no:
             existing_doc.reference_no = reference_no
         if notes:
             existing_doc.notes = notes

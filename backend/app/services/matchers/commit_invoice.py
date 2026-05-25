@@ -49,6 +49,22 @@ def _commit_gate(preview: dict[str, Any] | None, *, force: bool = False) -> tupl
         report["edge_case_code"] = "standard_path_complete"
         return True, report
 
+    # Explicit user commit from Stage-1: allow when there are no functional blockers.
+    # finalize_contract_complete can stay false when SU master address is incomplete in DB
+    # or optional policy-tracked party lines were not extracted — invoice core is still committable.
+    prefill = dict(preview.get("prefill") or {})
+    has_invoice_core = all(
+        _has_value(prefill.get(key)) for key in ("invoice_nr", "invoice_date", "value_gross_euro")
+    )
+    if not blocking and not required_missing and has_invoice_core:
+        report["edge_case_code"] = "user_commit_no_functional_blockers"
+        report["missing_for_100_percent"] = [
+            field
+            for field, status in dict(finalize.get("field_status") or {}).items()
+            if str(status or "") == "missing_invalid"
+        ]
+        return True, report
+
     if preview.get("invoice_type") == "outgoing":
         report["edge_case_code"] = "outgoing_party_swap"
         report["handler_pending"] = "outgoing_party_swap"
@@ -105,7 +121,7 @@ def commit_invoice_document(
             },
         )
 
-    if decision and decision.blocking_reasons:
+    if decision and decision.blocking_reasons and not force_commit:
         return CommitResult(
             status="blocked",
             message="decision_blocking_reasons",
@@ -161,6 +177,25 @@ def commit_invoice_document(
 
     from app.services import document_invoices_wrong as diw
 
+    from app.services.document_integrity.orchestrator import classify_commit_integrity
+    from app.services.document_integrity.types import IntegrityClass
+    from app.services.document_integrity.lineage_store import link_version_pair
+    from app.services.document_integrity.content_matcher import invoice_row_business_key
+
+    integrity_class = classify_commit_integrity(
+        db,
+        content_hash=str(default_payload.get("content_hash") or ""),
+        sender_type=sender_type,
+        sender_reference_id=sender_reference_id,
+        invoice_nr=default_payload.get("invoice_nr"),
+        invoice_date=default_payload.get("invoice_date"),
+        subject=item.subject if item else None,
+        filename=att.attachment_name if att else None,
+        text=(att.extracted_features or {}).get("invoice_text_german") if att else None,
+        is_correction_flag=resolution.get("is_correction"),
+    )
+    notes_payload["integrity_class"] = integrity_class.value
+
     existing_duplicate = document_invoices.find_invoice_duplicate_by_business_key(
         db,
         sender_type=sender_type,
@@ -169,37 +204,43 @@ def commit_invoice_document(
         invoice_date=default_payload.get("invoice_date"),
         content_hash=default_payload.get("content_hash"),
     )
+    prior_for_version = existing_duplicate
     if existing_duplicate is not None and storage_target == "documents_invoices":
-        if resolution.get("resolution_role") == "final_candidate":
-            invoice_commit_resolution.apply_supersede_moves(
+        if integrity_class != IntegrityClass.version_lineage:
+            if resolution.get("resolution_role") == "final_candidate":
+                invoice_commit_resolution.apply_supersede_moves(
+                    db,
+                    sender_type=sender_type,
+                    sender_reference_id=sender_reference_id,
+                    invoice_nr=default_payload.get("invoice_nr"),
+                    new_final_id=existing_duplicate.id,
+                )
+            document_invoices.enrich_invoice_from_commit_payload(
                 db,
-                sender_type=sender_type,
-                sender_reference_id=sender_reference_id,
-                invoice_nr=default_payload.get("invoice_nr"),
-                new_final_id=existing_duplicate.id,
+                row=existing_duplicate,
+                payload=default_payload,
+                source_stage_item_id=item.id if item else None,
+                source_email_id=source_email_id,
             )
-        document_invoices.enrich_invoice_from_commit_payload(
-            db,
-            row=existing_duplicate,
-            payload=default_payload,
-            source_stage_item_id=item.id if item else None,
-            source_email_id=source_email_id,
-        )
-        diw.set_invoice_correctness(
-            db,
-            row=existing_duplicate,
-            invoice_correct=bool(default_payload.get("invoice_correct", True)),
-            reason=default_payload.get("invoice_correct_reason"),
-            source=default_payload.get("invoice_correct_source"),
-        )
-        mark_pending = extra.get("mark_sharepoint_pending")
-        if callable(mark_pending):
-            mark_pending(existing_duplicate)
-        return CommitResult(
-            status="committed",
-            document_id=existing_duplicate.id,
-            details={"duplicate_enriched": True, "commit_eligible": True},
-        )
+            diw.set_invoice_correctness(
+                db,
+                row=existing_duplicate,
+                invoice_correct=bool(default_payload.get("invoice_correct", True)),
+                reason=default_payload.get("invoice_correct_reason"),
+                source=default_payload.get("invoice_correct_source"),
+            )
+            mark_pending = extra.get("mark_sharepoint_pending")
+            if callable(mark_pending):
+                mark_pending(existing_duplicate)
+            return CommitResult(
+                status="committed",
+                document_id=existing_duplicate.id,
+                details={
+                    "duplicate_enriched": True,
+                    "commit_eligible": True,
+                    "integrity_class": integrity_class.value,
+                },
+            )
 
     if storage_target == "documents_invoices_wrong":
         wrong_path_builder = extra.get("wrong_invoice_path_builder")
@@ -221,7 +262,7 @@ def commit_invoice_document(
             mark_wrong(wrong_row)
         return CommitResult(status="committed", document_id=wrong_row.id, details={"storage": "wrong"})
 
-    if resolution.get("resolution_role") == "final_candidate":
+    if resolution.get("resolution_role") == "final_candidate" and integrity_class != IntegrityClass.version_lineage:
         invoice_commit_resolution.apply_supersede_moves(
             db,
             sender_type=sender_type,
@@ -266,6 +307,13 @@ def commit_invoice_document(
         source_stage_item_id=item.id if item else None,
         source_email_id=source_email_id,
     )
+    if integrity_class == IntegrityClass.version_lineage and prior_for_version is not None:
+        link_version_pair(
+            db,
+            new_row=invoice_row,
+            prior_row=prior_for_version,
+            business_key=invoice_row_business_key(prior_for_version),
+        )
     diw.set_invoice_correctness(
         db,
         row=invoice_row,

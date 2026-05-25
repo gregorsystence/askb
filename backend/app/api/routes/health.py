@@ -35,6 +35,9 @@ def integration_health() -> dict[str, object]:
         and settings.ms_graph_client_secret_value
     )
     gpt_ready = bool(settings.openai_api_key)
+    from app.services.ocr_failure_utils import probe_openai_live_status
+
+    openai_live = probe_openai_live_status() if gpt_ready else None
 
     bb_client = BuchhaltungsButlerClient()
     bb_ready = False
@@ -48,7 +51,10 @@ def integration_health() -> dict[str, object]:
         "status": "ok",
         "integrations": {
             "o365_sharepoint": {"configured": o365_ready},
-            "gpt_openai": {"configured": gpt_ready},
+            "gpt_openai": {
+                "configured": gpt_ready,
+                "live": openai_live,
+            },
             "buchhaltungsbutler": {
                 "configured": bb_ready,
                 "error": bb_error,

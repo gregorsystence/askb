@@ -144,6 +144,10 @@ def upsert_contract_by_storage_payload(
         row.contract_part = str(payload.get("contract_part") or "").strip() or None
     if "contract_date" in payload:
         row.contract_date = _safe_date(payload.get("contract_date"))
+    if "contract_until" in payload:
+        row.contract_until = _safe_date(payload.get("contract_until"))
+    if "contract_name" in payload:
+        row.contract_name = str(payload.get("contract_name") or "").strip() or None
     db.flush()
     return row
 
@@ -173,6 +177,15 @@ def upsert_order_by_storage_payload(
         row.order_number = str(payload.get("order_number") or "").strip() or None
     if "order_date" in payload:
         row.order_date = _safe_date(payload.get("order_date"))
+    if "contract_number" in payload:
+        row.contract_number = str(payload.get("contract_number") or "").strip() or None
+    if "service_period_start" in payload:
+        row.service_period_start = _safe_date(payload.get("service_period_start"))
+    if "service_period_end" in payload:
+        row.service_period_end = _safe_date(payload.get("service_period_end"))
+    if "construction_site_id" in payload:
+        raw = payload.get("construction_site_id")
+        row.construction_site_id = None if raw in (None, "") else UUID(str(raw))
     db.flush()
     return row
 

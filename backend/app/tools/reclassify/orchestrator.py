@@ -6,7 +6,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from app.tools.reclassify.classify_document import classify_document_for_reclassification
+from app.services.document_preview_engine import DocumentPreviewRequest, run_document_preview
 from app.tools.reclassify.doc_types.registry import field_schema_for_code, merge_accepted_with_user_fields
 from app.tools.reclassify.match_entity import match_entity_for_reclassification
 from app.tools.reclassify.persist_document import persist_reclassification
@@ -17,11 +17,16 @@ from app.tools.reclassify.schemas import (
     ReclassificationResponse,
     ReclassificationStepRead,
 )
-from app.tools.reclassify.targets import Scope, load_reclassify_target
+from app.tools.reclassify.targets import load_reclassify_target
 
 
-def _decision_to_fields(decision) -> dict[str, Any]:
-    return dict(decision.accepted_fields or {})
+def _expand_fields_to_schema(fields: dict[str, Any], schema: list[dict[str, Any]]) -> dict[str, Any]:
+    out = dict(fields or {})
+    for entry in schema:
+        key = str(entry.get("key") or "").strip()
+        if key and key not in out:
+            out[key] = None
+    return out
 
 
 def run_reclassification(
@@ -59,78 +64,58 @@ def run_reclassification(
     schema = field_schema_for_code(request.document_type_code)
     doc_code = str(request.document_type_code or "").strip()
 
-    merged_fields: dict[str, Any] = dict(request.fields or {})
-    decision_flags: list[str] = []
-    decision_missing: list[str] = []
-    llm_used = False
-    llm_revalidated = False
-    classification_source = "engine"
+    entity_kind = match_result.entity_kind or request.entity_kind
+    prematch_entity_id = match_result.prematch_entity_id or (
+        str(request.prematch_entity_id) if request.prematch_entity_id else None
+    )
+    prematch_label = match_result.prematch_label or request.prematch_label
 
-    if request.scope == "stage-attachment" and target.stage_item is not None and target.stage_attachment is not None:
-        from app.services.email_stage import build_attachment_document_preview, build_attachment_invoice_preview
-        from app.services.matchers.heuristic_engine import INVOICE_DOC_TYPES
-
-        item = target.stage_item
-        att = target.stage_attachment
-        if match_result.entity_kind:
-            item.entity_kind = match_result.entity_kind
-        if match_result.prematch_entity_id:
-            item.prematch_entity_id = match_result.prematch_entity_id
-        if match_result.prematch_label:
-            item.prematch_label = match_result.prematch_label
-        att.extracted_classification = doc_code
-        if doc_code in INVOICE_DOC_TYPES:
-            preview = build_attachment_invoice_preview(item, att, allow_llm_fallback=False)
-            merged_fields = merge_accepted_with_user_fields(dict(preview.get("prefill") or {}), request.fields)
-            decision_missing = list(preview.get("required_missing") or [])
-            decision_flags = list(preview.get("validation_flags") or [])
-            classification_source = "invoice_preview_engine"
-        else:
-            preview = build_attachment_document_preview(item, att)
-            merged_fields = merge_accepted_with_user_fields(dict(preview.get("prefill") or {}), request.fields)
-            decision_missing = list(preview.get("required_missing") or [])
-            decision_flags = list(preview.get("validation_flags") or [])
-            classification_source = "document_preview_engine"
-    else:
-        classify_result = classify_document_for_reclassification(
-            db,
-            document_type_code=request.document_type_code,
+    preview_result = run_document_preview(
+        db,
+        DocumentPreviewRequest(
+            scope=request.scope,
+            target_id=request.target_id,
+            document_type_code=doc_code,
+            entity_kind=entity_kind,
+            prematch_entity_id=prematch_entity_id,
+            prematch_label=prematch_label,
+            prematch_contact_id=str(request.prematch_contact_id or "").strip() or None,
+            mail_classification=str(request.mail_classification or "").strip() or None,
+            user_fields=dict(request.fields or {}),
+            allow_llm_fallback=False,
             text_original=read_result.text_original,
             text_german=read_result.text_german,
-            attachment_filename=target.filename,
-            mime_type=target.mime_type,
-            sender_email=target.sender_email,
-            entity_kind=match_result.entity_kind,
-            prematch_entity_id=match_result.prematch_entity_id,
-            extracted_features={"reclassify": True},
-            field_schema=schema,
-        )
-        decision = classify_result.decision
-        merged_fields = merge_accepted_with_user_fields(_decision_to_fields(decision), request.fields)
-        decision_missing = list(decision.required_missing or [])
-        decision_flags = list(decision.validation_flags or [])
-        llm_used = bool(decision.llm_used)
-        llm_revalidated = bool(decision.llm_revalidated)
-        classification_source = classify_result.classification_source
+        ),
+    )
+
+    merged_fields = merge_accepted_with_user_fields(dict(preview_result.prefill or {}), request.fields)
+    merged_fields = _expand_fields_to_schema(merged_fields, schema)
 
     steps = ReclassificationStepRead(
         text_original=read_result.text_original,
         text_german=read_result.text_german,
         read_source=read_result.read_source,
         cache_hit=read_result.cache_hit,
-        entity_kind=match_result.entity_kind,
-        prematch_entity_id=match_result.prematch_entity_id,
-        prematch_label=match_result.prematch_label or request.prematch_label,
+        entity_kind=entity_kind,
+        prematch_entity_id=prematch_entity_id,
+        prematch_label=prematch_label,
+        prematch_contact_id=str(request.prematch_contact_id or "").strip() or None,
+        mail_classification=str(request.mail_classification or "").strip() or None,
         matching_status=match_result.matching_status,
         prematch_confidence=match_result.prematch_confidence,
         candidates=match_result.candidates,
         accepted_fields=merged_fields,
-        required_missing=decision_missing,
-        blocking_reasons=[],
-        validation_flags=decision_flags,
+        field_meta=dict(preview_result.field_meta or {}),
+        required_missing=list(preview_result.required_missing or []),
+        blocking_reasons=list(preview_result.blocking_reasons or []),
+        validation_flags=list(preview_result.validation_flags or []),
         field_schema=schema,
-        llm_used=llm_used,
-        llm_revalidated=llm_revalidated,
+        fillable_count=preview_result.fillable_count,
+        fillable_total=preview_result.fillable_total,
+        classification_source=preview_result.classification_source,
+        commit_eligible=preview_result.commit_eligible,
+        llm_used=False,
+        llm_revalidated=False,
     )
 
     apply_result = None
@@ -140,8 +125,8 @@ def run_reclassification(
         apply_decision = Decision(
             doc_type_code=doc_code,
             accepted_fields=merged_fields,
-            required_missing=decision_missing,
-            validation_flags=decision_flags,
+            required_missing=list(preview_result.required_missing or []),
+            validation_flags=list(preview_result.validation_flags or []),
         )
         apply_result = persist_reclassification(
             db,
@@ -149,9 +134,9 @@ def run_reclassification(
             target=target,
             decision=apply_decision,
             document_type_code=request.document_type_code,
-            entity_kind=match_result.entity_kind,
-            prematch_entity_id=match_result.prematch_entity_id,
-            prematch_label=match_result.prematch_label or request.prematch_label,
+            entity_kind=entity_kind,
+            prematch_entity_id=prematch_entity_id,
+            prematch_label=prematch_label,
             user_fields=request.fields,
             user_id=user_id,
         )

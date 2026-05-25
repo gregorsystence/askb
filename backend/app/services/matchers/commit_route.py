@@ -53,8 +53,15 @@ def commit_for_doctype(
         )
     if is_subscheine_code(code) or code in {"other_proof", "su_scheine"}:
         effective = code
-        if decision and decision.accepted_fields.get("cert_type"):
-            effective = normalize_doc_type_code(str(decision.accepted_fields["cert_type"]))
+        manual_lock = bool((target.extra or {}).get("manual_doc_type_lock"))
+        if (
+            not manual_lock
+            and decision
+            and decision.accepted_fields.get("cert_type")
+        ):
+            cert_norm = normalize_doc_type_code(str(decision.accepted_fields["cert_type"]))
+            if cert_norm and cert_norm not in {"other_proof", "su_scheine", "subschein"}:
+                effective = cert_norm
         if effective in {"other_proof", "su_scheine", "subschein"}:
             effective = code if code not in {"other_proof", "su_scheine", "subschein"} else "other_proof"
         return commit_subscheine_document(

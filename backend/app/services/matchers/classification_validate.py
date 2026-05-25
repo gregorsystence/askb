@@ -1,4 +1,8 @@
-"""Gegenvalidierung for doc-type classification candidates."""
+"""Gegenvalidierung for doc-type classification candidates.
+
+Reject weak or unsupported candidates — do not replace them with inferred types.
+Doc-type winners come from buzzwords / evaluate_for_doctype / mail heuristics only.
+"""
 from __future__ import annotations
 
 import re
@@ -132,76 +136,6 @@ _POSITIVE_SIGNALS: dict[str, tuple[str, ...]] = {
     ),
 }
 
-# If candidate is A1 but document strongly signals another Schein domain, override.
-_A1_COUNTER_OVERRIDE: tuple[tuple[tuple[str, ...], str], ...] = (
-    (
-        (
-            "steuerschuldnerschaft",
-            "umsatzsteuer-identifikationsnummer",
-            "steuerbescheinigung",
-            "steuerbescheid",
-            "freistellungsbescheinigung",
-            "bescheinigung in steuersachen",
-            "§ 13b",
-            "§13b",
-            "13b ustg",
-            "finanzamt",
-            "urzad skarbowy",
-            "urząd skarbowy",
-        ),
-        "tax_certificate",
-    ),
-    (
-        (
-            "schweißerpass",
-            "schweisserpass",
-            "schweißer",
-            "schweisser",
-            "spawacz",
-            "welding certificate",
-        ),
-        "welder_pass",
-    ),
-    (
-        (
-            "hebebühne",
-            "hebebuehne",
-            "hubarbeitsbühne",
-            "hubarbeitsbuehne",
-            "arbeitsbühne",
-            "arbeitsbuehne",
-            "lift platform",
-            "podest ruchomy",
-        ),
-        "lift_platform_license",
-    ),
-    (
-        (
-            "staplerschein",
-            "gabelstapler",
-            "forklift",
-            "wozek widlowy",
-        ),
-        "forklift_license",
-    ),
-)
-
-_INVOICE_DOC_TYPES = frozenset({
-    "invoice",
-    "supplier_invoice",
-    "subcontractor_invoice",
-    "incoming_invoice",
-    "eingangsrechnung",
-})
-
-_NON_INVOICE_FINANCIAL_TYPES = frozenset({
-    "bank_statement",
-    "purchase_order",
-    "contract",
-    "contract_attachment",
-    "order_attachment",
-})
-
 _INFERENCE_ORDER: tuple[str, ...] = (
     "tax_certificate",
     "welder_pass",
@@ -212,7 +146,34 @@ _INFERENCE_ORDER: tuple[str, ...] = (
     "a1",
 )
 
-_A1_CODES = frozenset({"a1", "a1_certificate"})
+_INVOICE_NUMBER_PATTERN = re.compile(
+    r"(?:rechnungs(?:nummer|nr\.?|[-\s]?nr)|invoice(?:\s+number|\s+no\.?)?|"
+    r"faktura(?:\s+(?:nr\.?|numer))?|rechnung(?:\s+nummer)?|numer\s+faktury)\s*[:#\-]?\s*"
+    r"(?:fv\s*)?[0-9]{1,4}[./-][0-9]{1,2}(?:[./-][0-9]{1,4})?",
+    re.IGNORECASE,
+)
+_INVOICE_FILENAME_NUMBER_PATTERN = re.compile(
+    r"\bfaktura[-_\s]+[0-9]{1,4}[./-][0-9]{1,2}(?:[./-][0-9]{1,4})?\b",
+    re.IGNORECASE,
+)
+_INVOICE_AMOUNT_LABELS = (
+    "netto",
+    "brutto",
+    "mwst",
+    "ust",
+    "vat",
+    "summe",
+    "razem",
+    "wartość",
+    "wartosc",
+    "kwota",
+    "do zapłaty",
+    "do zaplaty",
+)
+_CURRENCY_AMOUNT_PATTERN = re.compile(
+    r"\d[\d\s.,]{2,}\s*(?:eur|pln|€|zł|zl)\b",
+    re.IGNORECASE,
+)
 
 
 def _code_from_required_field_key(field_key: str) -> str:
@@ -289,36 +250,37 @@ def _has_positive_signal(code: str, blob: str, *, db: Session | None = None) -> 
     return any(_signal_in_blob(signal, blob) for signal in signals)
 
 
-_INVOICE_INFERENCE_BLOCKERS = (
-    "rechnung",
-    "invoice",
-    "faktura",
-    "rechnungsnummer",
-    "rechnung nr",
-    "invoice number",
-    "numer faktury",
-    "nabywca",
-    "sprzedawca",
-)
+def _normalize_invoice_blob(blob: str) -> str:
+    return re.sub(r"\s+", " ", str(blob or "").lower().replace("\n", " ")).strip()
 
 
 def _looks_like_invoice_document(blob: str) -> bool:
-    low = str(blob or "").lower()
-    if not low.strip():
+    normalized = _normalize_invoice_blob(blob)
+    if not normalized:
         return False
-    has_invoice_word = any(token in low for token in ("rechnung", "invoice", "faktura"))
+    has_invoice_word = any(token in normalized for token in ("rechnung", "invoice", "faktura"))
+    if not has_invoice_word:
+        return False
     has_invoice_number = bool(
-        re.search(
-            r"(?:rechnungs(?:nummer|nr\.?|[-\s]?nr)|invoice(?:\s+number|\s+no\.?)?|faktura(?:\s+nr\.?)?|rechnung(?:\s+nummer)?|numer\s+faktury)\s*[:#\-]?\s*(?:fv\s*)?[0-9]{1,4}[./-][0-9]",
-            low,
-            flags=re.I,
-        )
+        _INVOICE_NUMBER_PATTERN.search(normalized)
+        or _INVOICE_FILENAME_NUMBER_PATTERN.search(normalized)
     )
-    has_amount_cluster = len(re.findall(r"\b(?:netto|brutto|mwst|ust|vat|summe|razem)\b", low, flags=re.I)) >= 2
-    return has_invoice_word and (has_invoice_number or has_amount_cluster)
+    amount_hits = re.findall(
+        rf"\b(?:{'|'.join(_INVOICE_AMOUNT_LABELS)})\b",
+        normalized,
+        flags=re.I,
+    )
+    has_amount_cluster = len(amount_hits) >= 2 or (
+        len(amount_hits) >= 1 and bool(_CURRENCY_AMOUNT_PATTERN.search(normalized))
+    )
+    polish_invoice_party = ("sprzedawca" in normalized and "nabywca" in normalized) or (
+        "nip" in normalized and ("sprzedawca" in normalized or "nabywca" in normalized)
+    )
+    return has_invoice_number or has_amount_cluster or polish_invoice_party
 
 
-def infer_classification_from_text(text: str | None) -> str | None:
+def infer_classification_from_text(text: str | None, *, db: Session | None = None) -> str | None:
+    """Fallback helper when no candidate exists — not used to replace validated candidates."""
     blob = str(text or "").lower()
     if not blob.strip():
         return None
@@ -326,7 +288,7 @@ def infer_classification_from_text(text: str | None) -> str | None:
     for code in _INFERENCE_ORDER:
         if code == "tax_certificate" and invoice_like:
             continue
-        if _has_positive_signal(code, blob):
+        if _has_positive_signal(code, blob, db=db):
             return code
     return None
 
@@ -338,7 +300,7 @@ def validate_classification_candidate(
     matched_terms: list[str] | None = None,
     db: Session | None = None,
 ) -> tuple[str | None, list[str]]:
-    """Apply counter-validation; may replace weak or conflicting classifications."""
+    """Reject weak candidates. Never substitute a different doc type."""
     code = normalize_doc_type_code(candidate_code or "")
     if not code or code == "other":
         return code or None, []
@@ -346,64 +308,12 @@ def validate_classification_candidate(
     blob = str(text or "").lower()
     reasons: list[str] = []
     terms = [str(t).strip().lower() for t in (matched_terms or []) if str(t).strip()]
-    invoice_like = _looks_like_invoice_document(blob)
-
-    if code in {"contract", "contract_attachment"} and invoice_like:
-        inferred = infer_classification_from_text(blob)
-        if inferred and "invoice" in inferred:
-            reasons.append(f"counter_validation:{code}_invoice_document->{inferred}")
-            return inferred, reasons
-        reasons.append(f"counter_validation:{code}_invoice_document->subcontractor_invoice")
-        return "subcontractor_invoice", reasons
-
-    if code in _NON_INVOICE_FINANCIAL_TYPES and invoice_like:
-        if code == "bank_statement":
-            reasons.append(f"counter_validation:{code}_invoice_document->subcontractor_invoice")
-            return "subcontractor_invoice", reasons
-        if code == "purchase_order":
-            reasons.append(f"counter_validation:{code}_invoice_document->subcontractor_invoice")
-            return "subcontractor_invoice", reasons
-        inferred = infer_classification_from_text(blob)
-        if inferred:
-            reasons.append(f"counter_validation:{code}_invoice_document->{inferred}")
-            return inferred, reasons
-        reasons.append(f"counter_validation:{code}_invoice_document->subcontractor_invoice")
-        return "subcontractor_invoice", reasons
-
-    if code == "tax_certificate" and invoice_like:
-        inferred = infer_classification_from_text(blob)
-        if inferred and "invoice" in inferred:
-            reasons.append(f"counter_validation:tax_certificate_invoice_document->{inferred}")
-            return inferred, reasons
-        reasons.append("counter_validation:tax_certificate_invoice_document->supplier_invoice")
-        return "supplier_invoice", reasons
 
     if terms and all(t in _STANDALONE_WEAK_TERMS for t in terms):
         reasons.append("standalone_weak_term_rejected")
-        inferred = infer_classification_from_text(blob)
-        if inferred:
-            reasons.append(f"inferred_after_weak_reject:{inferred}")
-            return inferred, reasons
         return None, reasons
 
-    if code in _A1_CODES or normalize_doc_type_code(code) == "a1":
-        for counter_terms, replacement in _A1_COUNTER_OVERRIDE:
-            if any(term in blob for term in counter_terms):
-                reasons.append(f"counter_validation:a1->{replacement}")
-                return normalize_doc_type_code(replacement), reasons
-        if blob and not _has_positive_signal("a1", blob, db=db):
-            inferred = infer_classification_from_text(blob)
-            if inferred and inferred != "a1":
-                reasons.append(f"counter_validation:a1_missing_signal->{inferred}")
-                return inferred, reasons
-            reasons.append("counter_validation:a1_missing_signal")
-            return inferred, reasons
-
     if blob and code in positive_signals_for_db(db) and not _has_positive_signal(code, blob, db=db):
-        inferred = infer_classification_from_text(blob)
-        if inferred and inferred != code:
-            reasons.append(f"counter_validation:{code}_missing_signal->{inferred}")
-            return inferred, reasons
         reasons.append(f"counter_validation:{code}_missing_signal")
         return None, reasons
 
@@ -416,7 +326,7 @@ def pick_validated_doc_type(
     ordered_candidates: list[tuple[str | None, str, float | None]] | None = None,
     db: Session | None = None,
 ) -> tuple[str | None, list[str], dict[str, str | list[str]]]:
-    """Linear priority: validate each candidate; invoice-like docs prefer invoice types."""
+    """Return the first candidate that survives validation — no type substitution."""
     blob = str(text or "")
     reasons: list[str] = []
     validated: list[tuple[str, str, list[str]]] = []
@@ -436,19 +346,6 @@ def pick_validated_doc_type(
     if not validated:
         return None, reasons, {"validated": [], "winner_source": ""}
 
-    invoice_like = _looks_like_invoice_document(blob.lower())
-    if invoice_like:
-        for code, source, validation_reasons in validated:
-            if code in _INVOICE_DOC_TYPES:
-                reasons.append(f"linear_priority:invoice_like->{code}:{source}")
-                return code, reasons, {
-                    "validated": [entry[0] for entry in validated],
-                    "winner_source": source,
-                }
-        inferred = "subcontractor_invoice"
-        reasons.append(f"linear_priority:invoice_like_inferred->{inferred}")
-        return inferred, reasons, {"validated": [entry[0] for entry in validated], "winner_source": "invoice_inference"}
-
     winner_code, winner_source, _ = validated[0]
     reasons.append(f"linear_priority:first_valid->{winner_code}:{winner_source}")
     return winner_code, reasons, {
@@ -464,4 +361,5 @@ __all__ = [
     "pick_validated_doc_type",
     "positive_signals_for_db",
     "validate_classification_candidate",
+    "_looks_like_invoice_document",
 ]

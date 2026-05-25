@@ -38,6 +38,15 @@ _CERTIFICATE_DOC_TYPES = {
     "welder_certificate",
     "insurance_certificate",
     "tax_certificate",
+    "first_aid_certificate",
+    "trade_registration",
+    # Document-type codes (symmetry with subscheine_bool._DOC_CODE_TO_CERT_TYPE)
+    "a1",
+    "forklift_license",
+    "lift_platform_license",
+    "welder_pass",
+    "insurance",
+    "other_proof",
 }
 
 
@@ -97,9 +106,16 @@ def build_email_dto(item: MailStageItem) -> EmailClassificationDTO:
         entity_kind=_safe_str(item.entity_kind),
         prematch_entity_id=_safe_str(item.prematch_entity_id),
         prematch_label=_safe_str(item.prematch_label),
+        prematch_reason=_safe_str(item.prematch_reason),
         matching_status=_safe_str(item.matching_status),
         matching_score=_safe_float(item.matching_score),
         processing_state=_safe_str(item.processing_state),
+        source_folder_id=_safe_str(item.source_folder_id),
+        source_folder_name=_safe_str(item.source_folder_name),
+        source_folder_path=_safe_str(item.source_folder_path),
+        direction=_safe_str(
+            dict(getattr(item, "matching_reasons", None) or {}).get("mail_direction")
+        ),
         is_ready_for_stage_list=bool(getattr(item, "is_ready_for_stage_list", False)),
         stage_processing_status=_safe_str(getattr(item, "stage_processing_status", None)),
         stage_ready_reason_codes=list(getattr(item, "stage_ready_reason_codes", []) or []),
@@ -195,16 +211,27 @@ def build_certificate_dto(att: MailStageAttachment, *, item: MailStageItem) -> C
         or _safe_str(att.extracted_classification)
         or _safe_str(item.classification_type)
     )
-    if classification not in _CERTIFICATE_DOC_TYPES:
+    if not classification:
+        return None
+    from app.services.matchers.subscheine_bool import _DOC_CODE_TO_CERT_TYPE
+
+    cert_type = _DOC_CODE_TO_CERT_TYPE.get(classification) or classification
+    if cert_type not in _CERTIFICATE_DOC_TYPES and classification not in _CERTIFICATE_DOC_TYPES:
         return None
     cert_block = dict(features.get("certificate_preview_cached") or {})
+    document_cached = dict(features.get("document_preview_cached") or {})
+    prefill = dict(document_cached.get("prefill") or {})
     return CertificateClassificationDTO(
         attachment_id=str(att.id),
         item_id=str(item.id),
-        cert_type=classification,
-        cert_reference_no=_safe_str(cert_block.get("reference_no")),
-        valid_from=_safe_date(cert_block.get("valid_from")),
-        valid_until=_safe_date(cert_block.get("valid_until")),
+        cert_type=cert_type if cert_type in _CERTIFICATE_DOC_TYPES else classification,
+        cert_reference_no=_safe_str(
+            cert_block.get("reference_no") or prefill.get("document_number") or features.get("document_number")
+        ),
+        valid_from=_safe_date(cert_block.get("valid_from") or prefill.get("valid_from") or features.get("valid_from")),
+        valid_until=_safe_date(
+            cert_block.get("valid_until") or prefill.get("valid_until") or features.get("valid_until") or features.get("expiry_date")
+        ),
         is_replacement_of_existing=bool(cert_block.get("is_replacement_of_existing")),
         replaced_document_id=_safe_str(cert_block.get("replaced_document_id")),
         storage_data_table=_safe_str(features.get("storage_data_table")),

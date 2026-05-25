@@ -1,4 +1,4 @@
-"""Guard: PDF vision OCR must only be invoked via classification_read_pdf."""
+"""Guard: scan OCR must go through ocr_fallback.run_scan_ocr_fallback or classification_read_pdf."""
 from __future__ import annotations
 
 import json
@@ -8,7 +8,11 @@ from pathlib import Path
 
 
 FORBIDDEN_CALL = re.compile(r"\bvision_ocr_and_extract\s*\(")
-ALLOWED_FILE = "backend/app/services/classification_read_pdf.py"
+ALLOWED_FILES = (
+    "backend/app/services/classification_read_pdf.py",
+    "backend/app/services/ocr_fallback.py",
+    "backend/app/services/text_extraction.py",
+)
 SCAN_FILES = (
     "backend/app/services/email_stage.py",
     "backend/app/services/document_import.py",
@@ -28,24 +32,23 @@ def main() -> int:
         if FORBIDDEN_CALL.search(content):
             violations.append(f"{rel}:direct_vision_ocr_and_extract")
 
-    allowed_path = root / ALLOWED_FILE
-    if not allowed_path.is_file():
-        violations.append(f"{ALLOWED_FILE}:missing")
+    read_pdf = root / "backend/app/services/classification_read_pdf.py"
+    if not read_pdf.is_file():
+        violations.append("classification_read_pdf.py:missing")
     else:
-        allowed_content = allowed_path.read_text(encoding="utf-8")
-        if "read_pdf_for_classification" not in allowed_content:
-            violations.append(f"{ALLOWED_FILE}:missing_read_pdf_for_classification")
-        if not FORBIDDEN_CALL.search(allowed_content):
-            violations.append(f"{ALLOWED_FILE}:vision_entry_missing")
+        content = read_pdf.read_text(encoding="utf-8")
+        if "read_pdf_for_classification" not in content:
+            violations.append("classification_read_pdf.py:missing_read_pdf_for_classification")
+        if "run_scan_ocr_fallback" not in content:
+            violations.append("classification_read_pdf.py:missing_run_scan_ocr_fallback")
 
-    summary = {
-        "scanned_files": list(SCAN_FILES),
-        "allowed_module": ALLOWED_FILE,
-        "violations": violations,
-    }
-    print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return 2 if violations else 0
+    ocr_fb = root / "backend/app/services/ocr_fallback.py"
+    if not ocr_fb.is_file() or "run_scan_ocr_fallback" not in ocr_fb.read_text(encoding="utf-8"):
+        violations.append("ocr_fallback.py:missing_run_scan_ocr_fallback")
+
+    print(json.dumps({"violations": violations}, ensure_ascii=False))
+    return 1 if violations else 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
