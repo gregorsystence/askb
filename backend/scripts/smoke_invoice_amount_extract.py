@@ -113,6 +113,23 @@ def _check_pcl_dual_currency_regression() -> None:
     print("pcl_dual_currency_regression_ok")
 
 
+def _check_gofin_implicit_dual_currency_regression() -> None:
+    """GOFIN pixel form: PLN label absent from text, EUR column must win over PLN-side amount."""
+    blob = (
+        "Drukowane programem DRUKI GOFIN Wydawnictwa Podatkowego GOFIN - www.Druki.Gofin.pl\n"
+        "EURO 4,2832 061/A/NBP/2026 30.03.2026 r.\n"
+        "1 Budowa trasy i orurowania PVC według Umowy  nr 23-2025 szt. 1 4 180,00 4 180,00 17 903,78\n"
+        "4 180,00 17 903,78\n"
+        "4180 EURO\n"
+        "PODSTAWA ZWOLNIENIA Z VAT : ART 113 PKT 1 USTAWY VAT\n"
+    )
+    breakdown = extract_invoice_amount_breakdown(blob, preferred_currency="eur")
+    assert breakdown.get("gross") == "4180.00", breakdown
+    assert breakdown.get("net") == "4180.00", breakdown
+    assert extract_total_for_currency(blob, "eur") == "4180.00"
+    print("gofin_implicit_dual_currency_regression_ok")
+
+
 def main() -> int:
     _check_date_exclusion()
     _check_date_only_no_amount()
@@ -121,6 +138,7 @@ def main() -> int:
     _check_is_amount_match_excluded_direct()
     _check_soloniewicz_faktura_regression()
     _check_pcl_dual_currency_regression()
+    _check_gofin_implicit_dual_currency_regression()
     print("ALL_INVOICE_AMOUNT_SMOKE_CHECKS_PASSED")
     return 0
 

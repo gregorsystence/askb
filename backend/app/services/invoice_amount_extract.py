@@ -129,7 +129,16 @@ _PLN_EUR_RATIO_MIN = Decimal("2.8")
 _PLN_EUR_RATIO_MAX = Decimal("6.5")
 _EUR_CURRENCY_RE = re.compile(r"(€|\beur\b|\beuro\b)", re.I)
 _PLN_CURRENCY_RE = re.compile(r"(\bpln\b|zł|\bzl\b|zloty|złoty)", re.I)
-_CONTRACT_LINE_KEYWORDS = ("umowa nr", "vertag nr", "vertrag nr", "contract nr", "rahmenvertrag")
+_CONTRACT_LINE_KEYWORDS = (
+    "umowa nr",
+    "umowy nr",
+    "według umowy",
+    "wedlug umowy",
+    "vertag nr",
+    "vertrag nr",
+    "contract nr",
+    "rahmenvertrag",
+)
 _TOTAL_LINE_KEYWORDS = (
     "razem",
     "suma",
@@ -152,6 +161,14 @@ _PLN_TOTALS_ROW_PATTERN = re.compile(
 )
 _PLN_GROSS_ONLY_PATTERN = re.compile(
     rf"gesamtsumme\s*:\s*{_PLN_AMOUNT}\s*pln",
+    re.I,
+)
+_NBP_EXCHANGE_RATE_PATTERN = re.compile(
+    r"\beuro\b\s+\d{1,2}[.,]\d+\s+\d+/a/nbp/",
+    re.I,
+)
+_EXPLICIT_EUR_AMOUNT_FOOTER_PATTERN = re.compile(
+    r"(?<!\d)(\d{1,3}(?:[.\s']\d{3})*(?:[.,]\d{2})?|\d+)\s+euro\b",
     re.I,
 )
 
@@ -372,11 +389,44 @@ def text_has_both_eur_and_pln(text: str | None) -> bool:
     return _has_pln_currency_marker(blob) and _has_eur_currency_marker(blob)
 
 
+def _has_plausible_implicit_eur_pln_pairs(blob: str) -> bool:
+    for line in str(blob or "").splitlines():
+        amounts = _line_decimal_amounts(line)
+        if len(amounts) >= 2 and _is_plausible_pln_eur_pair(amounts[-2], amounts[-1]):
+            return True
+        if len(amounts) >= 3 and _amounts_close(amounts[-3], amounts[-2]) and _is_plausible_pln_eur_pair(
+            amounts[-2], amounts[-1]
+        ):
+            return True
+    return False
+
+
+def _text_has_implicit_dual_currency(blob: str) -> bool:
+    """GOFIN/pixel forms: PLN column missing from text but EUR+PLN amounts appear with NBP rate."""
+    text = str(blob or "").strip()
+    if not text or not _has_eur_currency_marker(text):
+        return False
+    if not _has_plausible_implicit_eur_pln_pairs(text):
+        return False
+    low = text.lower()
+    if _NBP_EXCHANGE_RATE_PATTERN.search(low):
+        return True
+    if _EXPLICIT_EUR_AMOUNT_FOOTER_PATTERN.search(text):
+        return True
+    if any(k in low for k in _CONTRACT_LINE_KEYWORDS) and ("gofin" in low or "druki" in low):
+        return True
+    return False
+
+
 def text_has_dual_currency_layout(text: str | None) -> bool:
     blob = str(text or "").strip()
     if not blob:
         return False
-    return text_has_both_eur_and_pln(blob) or _dual_currency_table_headers(blob)
+    return (
+        text_has_both_eur_and_pln(blob)
+        or _dual_currency_table_headers(blob)
+        or _text_has_implicit_dual_currency(blob)
+    )
 
 
 def text_has_pln_without_eur(text: str | None) -> bool:
@@ -1100,6 +1150,11 @@ def _extract_explicit_eur_total(blob: str) -> Decimal | None:
         amount = parse_money_decimal(match.group(1))
         if amount is not None and amount > Decimal("0"):
             return amount.quantize(Decimal("0.01"))
+    footer = _EXPLICIT_EUR_AMOUNT_FOOTER_PATTERN.search(blob)
+    if footer:
+        amount = parse_money_decimal(footer.group(1))
+        if amount is not None and amount > Decimal("0"):
+            return amount.quantize(Decimal("0.01"))
     return None
 
 
@@ -1159,7 +1214,7 @@ def score_invoice_amount_candidate(
         return None
     ctx = blob[max(0, start - 45) : min(len(blob), end + 45)].lower()
     score = 0
-    dual_currency = text_has_both_eur_and_pln(blob)
+    dual_currency = text_has_dual_currency_layout(blob)
     if currency_hint == "eur":
         score += 80
     elif currency_hint == "pln":

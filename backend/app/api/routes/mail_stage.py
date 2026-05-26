@@ -1086,7 +1086,9 @@ def classification_bundle(
     ensure_item_matching_context(db, item, persist=True)
     attachments = list_stage_attachments(db, item_id=item_id)
     if not attachments and str(item.matching_status or "") != "matched":
-        reasons = dict(item.matching_reasons or {})
+        from app.services.mail_stage_matching_contract import read_legacy_flat
+
+        reasons = read_legacy_flat(item)
         if not reasons.get("manual_override"):
             recompute_item_matching(db, item)
     db.commit()
@@ -1094,11 +1096,19 @@ def classification_bundle(
     attachments = list_stage_attachments(db, item_id=item_id)
     bundle = build_classification_bundle(db, item=item, attachments=attachments)
     payload = bundle.model_dump(mode="json")
-    payload["matching_reasons"] = dict(item.matching_reasons or {})
+    from app.services.mail_stage_matching_contract import compose_matching_reasons_for_api
     from app.services.matchers.email_bool import build_mail_matching_preview
+
+    mail_preview = build_mail_matching_preview(db, item=item)
+    payload["matching_reasons"] = compose_matching_reasons_for_api(
+        db,
+        item=item,
+        mail_preview=mail_preview,
+        attachments=attachments,
+    )
     from app.services.mail_stage_matching import build_attachment_matching_preview
 
-    payload["mail_matching_preview"] = build_mail_matching_preview(db, item=item)
+    payload["mail_matching_preview"] = mail_preview
     payload["attachment_matching_previews"] = [
         build_attachment_matching_preview(db, item=item, attachment=att) for att in attachments
     ]

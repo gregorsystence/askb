@@ -38,13 +38,15 @@ def main() -> int:
             return 0
 
         reasons = dict(item.matching_reasons or {})
-        reasons.pop("prematch_contact_id", None)
-        reasons.pop("prematch_contact_label", None)
-        reasons.pop("mandant_contact_id", None)
-        item.matching_reasons = reasons
+        from app.services.mail_stage_matching_contract import clear_entscheidung_keys, read_legacy_flat
+
+        clear_entscheidung_keys(
+            item,
+            ["prematch_contact_id", "prematch_contact_label", "mandant_contact_id"],
+        )
 
         assert reapply_missing_prematch_contact_if_exact_email(db, item), "reapply failed"
-        contact_id = str(dict(item.matching_reasons or {}).get("prematch_contact_id") or "").strip()
+        contact_id = str(read_legacy_flat(item).get("prematch_contact_id") or "").strip()
         assert contact_id, "prematch_contact_id missing after reapply"
 
         preview = build_mail_matching_preview(db, item=item)

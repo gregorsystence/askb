@@ -201,9 +201,23 @@ def test_euro_only_polish_invoice_02_2026_regression() -> None:
     assert breakdown.get("net") == "3040.00", breakdown
 
 
+def test_gofin_implicit_dual_currency_umowa_line() -> None:
+    text = """
+    Drukowane programem DRUKI GOFIN
+    EURO 4,2832 061/A/NBP/2026 30.03.2026 r.
+    1 Budowa trasy według Umowy nr 23-2025 szt. 1 4 180,00 4 180,00 17 903,78
+    4 180,00 17 903,78
+    4180 EURO
+    """
+    assert text_has_dual_currency_layout(text)
+    breakdown = extract_invoice_amount_breakdown(text, preferred_currency="eur")
+    assert breakdown.get("gross") == "4180.00", breakdown
+
+
 def main() -> None:
     test_dual_currency_prefers_eur_amounts()
     test_dual_currency_umowa_pair_prefers_left_eur()
+    test_gofin_implicit_dual_currency_umowa_line()
     test_euro_only_polish_invoice_02_2026_regression()
     test_pln_only_invoice()
     test_normalize_vat_equals_net()

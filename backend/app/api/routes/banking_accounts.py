@@ -13,6 +13,7 @@ from app.core.db import get_db
 from app.models.banking_account import BankingAccount
 from app.models.user import User
 from app.schemas.banking_account import BankingAccountCreate, BankingAccountRead, BankingAccountUpdate
+from app.services.bank_lookup import lookup_bic_metadata, merge_bank_prefill
 
 router = APIRouter(prefix="/banking-accounts", tags=["banking-accounts"])
 
@@ -46,6 +47,34 @@ def list_banking_accounts(
         )
     rows = db.execute(stmt.order_by(BankingAccount.bankname.asc())).scalars().all()
     return [BankingAccountRead.model_validate(r) for r in rows]
+
+
+@router.get("/iban-prefill", summary="Parse IBAN and suggest bank fields")
+def iban_prefill(
+    iban: str,
+    bic: str | None = None,
+    account_holder_name: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    return merge_bank_prefill(
+        db,
+        iban,
+        bic_hint=bic,
+        account_holder_hint=account_holder_name,
+    )
+
+
+@router.get("/bic-lookup", summary="Resolve bank name/BLZ from BIC")
+def bic_lookup(
+    bic: str,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    cleaned = (bic or "").strip().upper()
+    if len(cleaned) < 8:
+        raise HTTPException(status_code=422, detail="BIC ungültig")
+    return lookup_bic_metadata(db, cleaned)
 
 
 @router.post("", response_model=BankingAccountRead, status_code=201, summary="Create banking account")

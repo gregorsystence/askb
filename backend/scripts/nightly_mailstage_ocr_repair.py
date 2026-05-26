@@ -1,5 +1,20 @@
 #!/usr/bin/env python3
-"""Nightly mail-stage OCR repair: local OCR first, optional vision fallback."""
+"""Nightly mail-stage OCR repair: local OCR first, optional vision fallback.
+
+Deployment (shared server — target only ASKB, no broad process kills):
+
+  # Dry-run
+  /root/askb/backend/.venv/bin/python3 /root/askb/backend/scripts/nightly_mailstage_ocr_repair.py --dry-run
+
+  # Requeue failed + repair (typical nightly window 04:00–06:00)
+  /root/askb/backend/.venv/bin/python3 /root/askb/backend/scripts/nightly_mailstage_ocr_repair.py \\
+    --requeue-failed --limit 200 --slow-limit 15 --batches 20 --sleep-seconds 2
+
+Crontab example (root or askb user):
+  0 4 * * * cd /root/askb/backend && .venv/bin/python3 scripts/nightly_mailstage_ocr_repair.py --requeue-failed >> /var/log/askb-ocr-repair.log 2>&1
+
+Uses process_pending_attachment_enrichment(..., run_id=None) directly — not the HTTP enrich route.
+"""
 from __future__ import annotations
 
 import argparse

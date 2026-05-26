@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import time
 from dataclasses import dataclass, field
 from datetime import date
 from io import BytesIO
@@ -516,31 +517,46 @@ def _vision_request(
         )
 
     try:
-        resp = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.openai_api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": settings.openai_model,
-                "temperature": 0,
-                "response_format": {"type": "json_object"},
-                "messages": [
-                    {"role": "system", "content": VISION_SYSTEM_PROMPT},
-                    {"role": "user", "content": content},
-                ],
-            },
-            timeout=90,
-        )
-        if resp.status_code >= 400:
-            return {"_error": f"OpenAI {resp.status_code}: {resp.text[:500]}"}
-        payload = resp.json()
-        raw_content = payload["choices"][0]["message"]["content"]
-        try:
-            return json.loads(raw_content)
-        except json.JSONDecodeError:
-            return {"_error": f"Vision returned non-JSON: {raw_content[:500]}"}
+        backoff_seconds = (0, 2, 8, 32)
+        last_error: str | None = None
+        for attempt, delay in enumerate(backoff_seconds):
+            if delay:
+                time.sleep(delay)
+            resp = requests.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {settings.openai_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": settings.openai_model,
+                    "temperature": 0,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {"role": "system", "content": VISION_SYSTEM_PROMPT},
+                        {"role": "user", "content": content},
+                    ],
+                },
+                timeout=90,
+            )
+            if resp.status_code == 429 and attempt < len(backoff_seconds) - 1:
+                last_error = f"OpenAI {resp.status_code}: {resp.text[:500]}"
+                continue
+            if resp.status_code >= 400:
+                retryable = resp.status_code == 429
+                return {
+                    "_error": f"OpenAI {resp.status_code}: {resp.text[:500]}",
+                    "_retryable": retryable,
+                }
+            payload = resp.json()
+            raw_content = payload["choices"][0]["message"]["content"]
+            try:
+                return json.loads(raw_content)
+            except json.JSONDecodeError:
+                return {"_error": f"Vision returned non-JSON: {raw_content[:500]}"}
+        if last_error:
+            return {"_error": last_error, "_retryable": True}
+        return {"_error": "Vision request failed after retries", "_retryable": True}
     except Exception as exc:
         return {"_error": f"Vision request failed: {exc}"}
 

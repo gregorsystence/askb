@@ -1,0 +1,2 @@
+# ASKB payments BB sync — every 4 hours
+0 */4 * * * cd /root/askb/backend && .venv/bin/python scripts/payments_bb_sync.py >> /var/log/askb-payments-sync.log 2>&1

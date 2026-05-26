@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app.services.matchers.email_bool import (
+    counterparty_probe_rule,
     infer_mail_direction,
     resolve_counterparty_emails,
     resolve_matching_context,
@@ -42,15 +43,29 @@ def test_received_counterparty_uses_sender() -> None:
     assert counterparties == ["anneliesguenther@web.de"]
 
 
-def test_received_counterparty_includes_external_cc() -> None:
-    """Same probe function for identity + contact — external CC is probed too."""
+def test_received_counterparty_uses_sender_only() -> None:
     counterparties = resolve_counterparty_emails(
         sender_email="rene.eisner@exentec.net",
         recipient_hints=["kai@askb.eu", "julia.machost@exentec.net"],
         mailbox="kai@askb.eu",
         direction="received",
     )
-    assert counterparties == ["rene.eisner@exentec.net", "julia.machost@exentec.net"]
+    assert counterparties == ["rene.eisner@exentec.net"]
+
+
+def test_counterparty_probe_rule_tags() -> None:
+    assert counterparty_probe_rule(
+        sender_email="kai@askb.eu",
+        recipient_hints=["client@example.com"],
+        mailbox="kai@askb.eu",
+        direction="sent",
+    ) == "sent_recipients"
+    assert counterparty_probe_rule(
+        sender_email="partner@example.com",
+        recipient_hints=["kai@askb.eu"],
+        mailbox="kai@askb.eu",
+        direction="received",
+    ) == "received_sender"
 
 
 def test_matching_context_prefers_persisted_recipients() -> None:
@@ -66,6 +81,7 @@ def test_matching_context_prefers_persisted_recipients() -> None:
     assert ctx["direction"] == "sent"
     assert ctx["recipient_addresses"] == ["client@example.com"]
     assert ctx["counterparty_emails"] == ["client@example.com"]
+    assert ctx["counterparty_probe_rule"] == "sent_recipients"
 
 
 def test_sent_domain_match_without_attachments() -> None:
@@ -73,25 +89,15 @@ def test_sent_domain_match_without_attachments() -> None:
     from sqlalchemy.orm import sessionmaker
 
     from app.core.config import get_settings
+    from app.services.matchers.identity_fallback import resolve_domain_identity_candidates
 
     engine = create_engine(get_settings().database_url)
     Session = sessionmaker(bind=engine)
     db = Session()
     try:
-        from app.services.matchers.email_bool import resolve_identity_candidates
-
-        candidates = resolve_identity_candidates(
+        candidates = resolve_domain_identity_candidates(
             db,
-            sender_email="kai@askb.eu",
-            sender_name="Kai Bischoff",
-            subject="AW: Stunden",
-            body_preview="",
-            signature_text="",
-            attachment_names=[],
-            recipient_hints=["unknown.person@exentec.net"],
-            mailbox="kai@askb.eu",
-            direction="sent",
-            has_attachments=False,
+            probe_emails=["unknown.person@exentec.net"],
         )
         domain_hits = [c for c in candidates if c.get("source") == "domain" and c.get("kind") == "kunde"]
         assert domain_hits, "expected kunde domain match for exentec.net counterparty"
@@ -125,7 +131,8 @@ def test_german_invoice_footer_amounts() -> None:
 def main() -> None:
     test_sent_counterparty_uses_external_recipients()
     test_received_counterparty_uses_sender()
-    test_received_counterparty_includes_external_cc()
+    test_received_counterparty_uses_sender_only()
+    test_counterparty_probe_rule_tags()
     test_matching_context_prefers_persisted_recipients()
     test_sent_domain_match_without_attachments()
     test_german_invoice_footer_amounts()

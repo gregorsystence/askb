@@ -20,6 +20,7 @@ from app.api.routes import documents_invoices_attachments as documents_invoices_
 from app.api.routes import documents_typed_storage as documents_typed_storage_routes
 from app.api.routes import email_stage as email_stage_routes
 from app.api.routes import entity_emails as entity_emails_routes
+from app.api.routes import finanzen as finanzen_routes
 from app.api.routes import forms as forms_routes
 from app.api.routes import mail_stage as mail_stage_routes
 from app.api.routes import matching_rules as matching_rules_routes
@@ -92,6 +93,7 @@ app.include_router(entity_emails_routes.router, prefix="/api/v1")
 app.include_router(mail_stage_routes.router, prefix="/api/v1")
 app.include_router(reclassify_routes.router, prefix="/api/v1")
 app.include_router(buchhaltungsbutler_sync_routes.router, prefix="/api/v1")
+app.include_router(finanzen_routes.router, prefix="/api/v1")
 app.include_router(document_integrity_routes.router, prefix="/api/v1")
 
 

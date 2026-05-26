@@ -26,6 +26,19 @@ from app.services.matchers.classification_validate import (
     pick_validated_doc_type,
     validate_classification_candidate,
 )
+from app.services.mail_stage_matching_contract import (
+    apply_contact_pick_from_abgleich,
+    clear_entscheidung_keys,
+    ensure_abgleich_snapshot,
+    has_manual_contact_override,
+    pick_contact_from_abgleich,
+    read_abgleich,
+    read_identity_candidates,
+    read_legacy_flat,
+    read_entscheidung,
+    write_entscheidung,
+    write_pipeline,
+)
 from app.services.matchers.doc_type_buzzwords import (
     build_classification_text_blob,
     match_doc_type_from_buzzwords,
@@ -757,18 +770,22 @@ def ensure_item_matching_context(
         attachment_names=[str(a.attachment_name or "") for a in attachments],
         recipient_hints=recipient_addresses,
     )
-    reasons["recipient_addresses"] = recipient_addresses
-    reasons["mail_direction"] = direction
-    reasons["counterparty_emails"] = counterparty_emails
-    reasons["counterparty_probe_rule"] = str(match_ctx.get("counterparty_probe_rule") or "") or counterparty_probe_rule(
-        sender_email=item.sender_email,
-        recipient_hints=recipient_addresses,
-        mailbox=item.mailbox,
-        direction=direction,
+    ensure_abgleich_snapshot(
+        item,
+        probe_emails=counterparty_emails,
+        counterparty_emails=counterparty_emails,
+        counterparty_probe_rule=str(match_ctx.get("counterparty_probe_rule") or "")
+        or counterparty_probe_rule(
+            sender_email=item.sender_email,
+            recipient_hints=recipient_addresses,
+            mailbox=item.mailbox,
+            direction=direction,
+        ),
+        recipient_addresses=recipient_addresses,
+        mail_direction=direction,
     )
-    reasons["email_first_cache"] = email_first_cache
-    reasons["identity_resolution_version"] = _IDENTITY_RESOLUTION_VERSION
-    item.matching_reasons = reasons
+    write_pipeline(item, {"email_first_cache": email_first_cache})
+    write_entscheidung(item, {"identity_resolution_version": _IDENTITY_RESOLUTION_VERSION})
     ensure_entity_derived_contact(db, item)
     return {
         "direction": direction,
@@ -789,7 +806,7 @@ def sync_entity_email_doc_type_for_kind(
     from sqlalchemy.orm import object_session
 
     session = db or object_session(item)
-    reasons = dict(getattr(item, "matching_reasons", None) or {})
+    reasons = read_legacy_flat(item)
     if reasons.get("manual_override") and not force:
         return
     if has_attachments:
@@ -813,8 +830,7 @@ def sync_entity_email_doc_type_for_kind(
         return
     if current != mapped:
         item.classification_type = mapped
-        reasons["mail_classification"] = mapped
-        item.matching_reasons = reasons
+        write_entscheidung(item, {"mail_classification": mapped})
 
 
 def sync_mail_classification_from_entity(
@@ -825,7 +841,7 @@ def sync_mail_classification_from_entity(
 ) -> None:
     """Entity kind is authoritative for mail storage bucket (emailcontractors, etc.)."""
     del db
-    reasons = dict(getattr(item, "matching_reasons", None) or {})
+    reasons = read_legacy_flat(item)
     if not force and (reasons.get("manual_override") or reasons.get("mail_classification_manual")):
         return
     kind = str(item.entity_kind or "").strip()
@@ -843,9 +859,13 @@ def sync_mail_classification_from_entity(
         return
     current_mail = str(reasons.get("mail_classification") or "").strip()
     if current_mail != mapped:
-        reasons["mail_classification"] = mapped
-        reasons["mail_classification_entity_lock"] = True
-        item.matching_reasons = reasons
+        write_entscheidung(
+            item,
+            {
+                "mail_classification": mapped,
+                "mail_classification_entity_lock": True,
+            },
+        )
 
 
 def apply_entity_email_doc_type_lock(
@@ -916,8 +936,10 @@ def build_matching_token_blob(
 
 
 P1_CONTACT_KINDS = frozenset(
-    {"kundenkontakt", "subunternehmerkontakt", "lieferantenkontakt", "mandantkontakt"}
+    {"kundenkontakt", "subunternehmerkontakt", "lieferantenkontakt", "mandantkontakt", "finanzamtkontakt"}
 )
+
+MANDANT_CONTACT_KINDS = frozenset({"mandantkontakt", "finanzamtkontakt"})
 
 
 def _p1_entity_family_key(row: dict[str, Any]) -> tuple[str, str]:
@@ -1017,19 +1039,24 @@ def _identity_probe_params(
 
 
 def _serialize_identity_candidates(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        {
-            "kind": str(c.get("kind") or ""),
-            "entity_id": str(c.get("entity_id") or ""),
-            "label": str(c.get("label") or ""),
-            "score": float(c.get("score") or 0.0),
-            "source": str(c.get("source") or ""),
-            "parent_entity_id": str(c.get("parent_entity_id") or "") or None,
-            "parent_entity_kind": str(c.get("parent_entity_kind") or "") or None,
-            "source_table": str(c.get("source_table") or "") or None,
-        }
-        for c in candidates[:8]
-    ]
+    from app.services.mail_stage_matching_contract import serialize_abgleich_candidates
+
+    return serialize_abgleich_candidates(candidates)
+
+
+def _flush_decision_reasons(item: MailStageItem, reasons: dict[str, Any]) -> None:
+    """Persist only decision-layer keys from a legacy flat reasons dict."""
+    from app.services.mail_stage_matching_contract import ABLEICH_KEYS, PIPELINE_KEYS
+
+    patch = {
+        key: value
+        for key, value in dict(reasons or {}).items()
+        if key not in ABLEICH_KEYS
+        and key not in PIPELINE_KEYS
+        and key not in {"abgleich", "entscheidung", "pipeline", "identity_candidates", "identity_match_basis"}
+    }
+    if patch:
+        write_entscheidung(item, patch)
 
 
 def _apply_fallback_review_state(
@@ -1049,22 +1076,32 @@ def _apply_fallback_review_state(
     item.matching_status = "needs_review"
     item.matching_score = None
     item.matching_quality = None
-    reasons["identity_source"] = "fallback"
-    reasons["identity_conflict"] = False
-    reasons["matchtype"] = result.matchtype
-    reasons["commit_eligible"] = result.commit_eligible
-    reasons["contact_create_suggested"] = result.contact_create_suggested
-    reasons["enrichment_forms"] = list(result.enrichment_forms or [])
-    reasons["identity_candidates"] = _serialize_identity_candidates(result.candidates)
+    abgleich = read_abgleich(item)
+    probe_emails = list(abgleich.get("probe_emails") or abgleich.get("counterparty_emails") or [])
+    if result.candidates:
+        ensure_abgleich_snapshot(
+            item,
+            probe_emails=probe_emails or ["fallback"],
+            identity_candidates=list(result.candidates or []),
+            force=bool(probe_emails),
+        )
+    patch: dict[str, Any] = {
+        "identity_source": "fallback",
+        "identity_conflict": False,
+        "matchtype": result.matchtype,
+        "commit_eligible": result.commit_eligible,
+        "contact_create_suggested": result.contact_create_suggested,
+        "enrichment_forms": list(result.enrichment_forms or []),
+    }
     if result.suggested_entity_kind:
-        reasons["suggested_entity_kind"] = result.suggested_entity_kind
+        patch["suggested_entity_kind"] = result.suggested_entity_kind
     if result.suggested_entity_id:
-        reasons["suggested_entity_id"] = result.suggested_entity_id
+        patch["suggested_entity_id"] = result.suggested_entity_id
     if result.suggested_entity_label:
-        reasons["suggested_entity_label"] = result.suggested_entity_label
+        patch["suggested_entity_label"] = result.suggested_entity_label
     if result.suggested_contact_label:
-        reasons["suggested_contact_label"] = result.suggested_contact_label
-    item.matching_reasons = reasons
+        patch["suggested_contact_label"] = result.suggested_contact_label
+    write_entscheidung(item, patch)
     return {
         "state": "review",
         "identity_kind": None,
@@ -1089,13 +1126,23 @@ def _apply_newsletter_not_relevant(
     item.matching_quality = None
     if not str(item.classification_type or "").strip():
         item.classification_type = "emailnewsletter"
-    reasons["identity_source"] = "newsletter"
-    reasons["identity_conflict"] = False
-    reasons["matchtype"] = "newsletter"
-    reasons["commit_eligible"] = False
     reasons["matching_not_relevant"] = True
-    reasons["identity_candidates"] = _serialize_identity_candidates(candidates)
-    item.matching_reasons = reasons
+    ensure_abgleich_snapshot(
+        item,
+        probe_emails=list(read_abgleich(item).get("counterparty_emails") or []),
+        identity_candidates=candidates,
+        force=False,
+    )
+    write_entscheidung(
+        item,
+        {
+            "identity_source": "newsletter",
+            "identity_conflict": False,
+            "matchtype": "newsletter",
+            "commit_eligible": False,
+            "matching_not_relevant": True,
+        },
+    )
     return {
         "state": "not_relevant",
         "identity_kind": None,
@@ -1372,7 +1419,9 @@ def _apply_identity_pick_to_stage_item(
     reasons: dict[str, Any] | None = None,
     reason_override: str | None = None,
 ) -> dict[str, Any]:
-    reasons = dict(reasons if reasons is not None else dict(item.matching_reasons or {}))
+    reasons = dict(reasons if reasons is not None else read_legacy_flat(item))
+    preserve_contact = has_manual_contact_override(item)
+    preserved_contact = read_entscheidung(item) if preserve_contact else {}
     score = float(best.get("score") or 0.0)
     selected_kind = str(best.get("kind") or "unknown")
     selected_label = str(best.get("label") or "")
@@ -1385,10 +1434,14 @@ def _apply_identity_pick_to_stage_item(
         item.matching_status = "needs_review"
         item.matching_score = None
         item.matching_quality = None
-        reasons["identity_source"] = "implausible_candidate"
-        reasons["identity_conflict"] = True
-        reasons["identity_selected_kind"] = selected_kind
-        item.matching_reasons = reasons
+        write_entscheidung(
+            item,
+            {
+                "identity_source": "implausible_candidate",
+                "identity_conflict": True,
+                "identity_selected_kind": selected_kind,
+            },
+        )
         return {"state": "conflict", "identity_kind": None, "confidence": None, "reason": item.prematch_reason}
 
     contact_parent_map = {
@@ -1396,6 +1449,7 @@ def _apply_identity_pick_to_stage_item(
         "kundenkontakt": ("kunde", "identity_exact_email_kundenkontakt"),
         "lieferantenkontakt": ("lieferant", "identity_exact_email_lieferantenkontakt"),
         "mandantkontakt": ("mandant", "identity_exact_email_mandant_kontakt"),
+        "finanzamtkontakt": ("mandant", "identity_exact_email_finanzamtkontakt"),
     }
     if selected_kind == "mandantkontakt":
         reasons["mandant_contact_id"] = str(best.get("entity_id") or "")
@@ -1407,8 +1461,9 @@ def _apply_identity_pick_to_stage_item(
         reasons["matchtype"] = "other_contact"
         reasons["commit_eligible"] = False
     elif selected_kind in contact_parent_map:
-        reasons["prematch_contact_id"] = str(best.get("entity_id") or "")
-        reasons["prematch_contact_label"] = str(best.get("label") or "").strip() or None
+        if not preserve_contact:
+            reasons["prematch_contact_id"] = str(best.get("entity_id") or "")
+            reasons["prematch_contact_label"] = str(best.get("label") or "").strip() or None
         parent_kind, _ = contact_parent_map[selected_kind]
         basis = dict(best.get("identity_match_basis") or {})
         entity = dict(basis.get("entity") or {})
@@ -1435,25 +1490,22 @@ def _apply_identity_pick_to_stage_item(
         item.entity_kind = str(best.get("kind") or "unknown")
         item.prematch_entity_id = str(best.get("entity_id") or "").strip() or None
         item.prematch_label = str(best.get("label") or "").strip() or None
-        reasons.pop("prematch_contact_id", None)
-        reasons.pop("prematch_contact_label", None)
-        reasons.pop("mandant_contact_id", None)
-        reasons["prematch_contact_inherited_from_entity"] = False
+        if not has_manual_contact_override(item):
+            clear_entscheidung_keys(
+                item,
+                ["prematch_contact_id", "prematch_contact_label", "mandant_contact_id"],
+            )
+            write_entscheidung(item, {"prematch_contact_inherited_from_entity": False})
         if selected_kind == "subunternehmer" and item.prematch_entity_id:
             reasons["identity_parent_entity_id"] = str(item.prematch_entity_id)
-    match_basis = dict(best.get("identity_match_basis") or {})
-    if match_basis:
-        reasons["identity_match_basis"] = match_basis
-    # Sync pick fields onto the item before derived-contact inheritance so
-    # ensure_entity_derived_contact sees prematch_contact_id from contact hits.
-    item.matching_reasons = {**dict(item.matching_reasons or {}), **reasons}
+    _flush_decision_reasons(item, reasons)
     ensure_entity_derived_contact(db, item)
-    reasons = dict(item.matching_reasons or {})
+    reasons = read_legacy_flat(item)
     subject_first = str(reasons.get("subject_contact_first_name") or "").strip() or None
     subject_last = str(reasons.get("subject_contact_last_name") or "").strip() or None
     if (subject_first or subject_last) and str(item.entity_kind or "") == "subunternehmer":
         entity_id = str(item.prematch_entity_id or "").strip()
-        if entity_id:
+        if entity_id and not has_manual_contact_override(item):
             from app.services.matchers.identity_fallback import _contact_name_match
 
             contact_hit = _contact_name_match(
@@ -1464,23 +1516,58 @@ def _apply_identity_pick_to_stage_item(
                 last_name=subject_last,
             )
             if contact_hit:
-                reasons["prematch_contact_id"] = str(contact_hit.get("entity_id") or "")
-                reasons["prematch_contact_label"] = str(contact_hit.get("label") or "").strip() or None
-                reasons["prematch_contact_inherited_from_entity"] = False
-                item.matching_reasons = reasons
+                write_entscheidung(
+                    item,
+                    {
+                        "prematch_contact_id": str(contact_hit.get("entity_id") or ""),
+                        "prematch_contact_label": str(contact_hit.get("label") or "").strip() or None,
+                        "prematch_contact_inherited_from_entity": False,
+                    },
+                )
+    if (
+        selected_kind not in contact_parent_map
+        and selected_kind != "other_contact"
+        and not has_manual_contact_override(item)
+    ):
+        contact = pick_contact_from_abgleich(
+            item,
+            entity_kind=str(item.entity_kind or ""),
+            entity_id=str(item.prematch_entity_id or ""),
+        )
+        if contact:
+            apply_contact_pick_from_abgleich(item, contact)
     item.prematch_confidence = score
     item.prematch_reason = reason_override or str(best.get("reason") or "identity_resolved")
     item.matching_status = "matched" if item.prematch_entity_id else "needs_review"
     item.matching_score = score if item.prematch_entity_id else None
     item.matching_quality = quality_from_score(item.matching_score)
-    reasons["identity_source"] = str(best.get("source") or "unknown")
-    reasons["identity_conflict"] = False
-    reasons["contact_create_suggested"] = False
-    reasons["identity_selected_kind"] = selected_kind
-    reasons["matchtype"] = reasons.get("matchtype") or "p1_exact"
-    reasons["commit_eligible"] = reasons.get("commit_eligible", True)
-    reasons["identity_resolution_version"] = _IDENTITY_RESOLUTION_VERSION
-    item.matching_reasons = reasons
+    write_entscheidung(
+        item,
+        {
+            "identity_source": str(best.get("source") or "unknown"),
+            "identity_conflict": False,
+            "contact_create_suggested": False,
+            "identity_selected_kind": selected_kind,
+            "matchtype": reasons.get("matchtype") or "p1_exact",
+            "commit_eligible": reasons.get("commit_eligible", True),
+            "identity_resolution_version": _IDENTITY_RESOLUTION_VERSION,
+        },
+    )
+    if preserve_contact:
+        write_entscheidung(
+            item,
+            {
+                key: preserved_contact.get(key)
+                for key in (
+                    "prematch_contact_id",
+                    "prematch_contact_label",
+                    "mandant_contact_id",
+                    "prematch_contact_inherited_from_entity",
+                    "manual_contact_override",
+                )
+                if preserved_contact.get(key) is not None or key == "manual_contact_override"
+            },
+        )
     return {
         "state": "resolved",
         "identity_kind": item.entity_kind,
@@ -1637,13 +1724,15 @@ def reapply_empty_identity_if_exact_email(
     from app.services.email_stage import _clear_orphan_manual_override, _has_blocking_manual_override
 
     _clear_orphan_manual_override(item)
-    reasons = dict(getattr(item, "matching_reasons", None) or {})
     if _has_blocking_manual_override(item):
         return False
+    if has_manual_contact_override(item):
+        return False
+    reasons = read_legacy_flat(item)
     kind = str(item.entity_kind or "").strip()
     if kind and kind != "unknown" and item.prematch_entity_id:
         return False
-    stored_candidates = list(reasons.get("identity_candidates") or [])
+    stored_candidates = read_identity_candidates(item)
     if stored_candidates and item.prematch_entity_id:
         return False
     match_ctx = resolve_matching_context(item=item, mailbox=item.mailbox)
@@ -1696,7 +1785,9 @@ def reapply_missing_prematch_contact_if_exact_email(
     attachment_names: list[str] | None = None,
 ) -> bool:
     """Fill prematch_contact_id when entity/parent is matched but contact row was lost."""
-    reasons = dict(getattr(item, "matching_reasons", None) or {})
+    reasons = read_legacy_flat(item)
+    if has_manual_contact_override(item):
+        return False
     if str(reasons.get("prematch_contact_id") or reasons.get("mandant_contact_id") or "").strip():
         return False
     prematch_entity_id = str(item.prematch_entity_id or "").strip()
@@ -1705,7 +1796,8 @@ def reapply_missing_prematch_contact_if_exact_email(
         return False
 
     match_ctx = resolve_matching_context(item=item, mailbox=item.mailbox)
-    probe_emails = list(match_ctx.get("counterparty_emails") or [])
+    abgleich = read_abgleich(item)
+    probe_emails = list(abgleich.get("counterparty_emails") or match_ctx.get("counterparty_emails") or [])
     for probe in probe_emails:
         direct = _lookup_firm_entity_contact_by_email(
             db,
@@ -1714,76 +1806,102 @@ def reapply_missing_prematch_contact_if_exact_email(
             probe_email=probe,
         )
         if direct:
-            reasons["prematch_contact_id"] = direct["contact_id"]
-            reasons["prematch_contact_label"] = direct["contact_label"]
-            reasons["prematch_contact_inherited_from_entity"] = False
-            reasons["identity_selected_kind"] = direct.get("contact_kind") or str(
-                reasons.get("identity_selected_kind") or ""
+            write_entscheidung(
+                item,
+                {
+                    "prematch_contact_id": direct["contact_id"],
+                    "prematch_contact_label": direct["contact_label"],
+                    "prematch_contact_inherited_from_entity": False,
+                    "identity_selected_kind": direct.get("contact_kind")
+                    or str(read_entscheidung(item).get("identity_selected_kind") or ""),
+                    **(
+                        {"mandant_contact_id": direct["contact_id"]}
+                        if direct.get("contact_kind") == "mandantkontakt"
+                        else {}
+                    ),
+                    **(
+                        {"identity_source": "exact_email"}
+                        if not str(read_entscheidung(item).get("identity_source") or "").strip()
+                        else {}
+                    ),
+                },
             )
-            if direct.get("contact_kind") == "mandantkontakt":
-                reasons["mandant_contact_id"] = direct["contact_id"]
-            if not str(reasons.get("identity_source") or "").strip():
-                reasons["identity_source"] = "exact_email"
-            item.matching_reasons = reasons
             return True
 
     if not probe_emails:
         return False
-    candidates = resolve_identity_candidates(
-        db,
-        sender_email=item.sender_email,
-        sender_name=item.sender_name,
-        subject=item.subject,
-        body_preview=item.body_preview,
-        signature_text=item.signature_text,
-        attachment_names=list(attachment_names or []),
-        recipient_hints=list(reasons.get("recipient_addresses") or match_ctx.get("recipient_addresses") or []),
-        mailbox=item.mailbox,
-        direction=str(reasons.get("mail_direction") or match_ctx.get("direction") or "") or None,
-        has_attachments=bool(attachment_names),
+    candidates = read_identity_candidates(item)
+    if not candidates:
+        candidates = resolve_identity_candidates(
+            db,
+            sender_email=item.sender_email,
+            sender_name=item.sender_name,
+            subject=item.subject,
+            body_preview=item.body_preview,
+            signature_text=item.signature_text,
+            attachment_names=list(attachment_names or []),
+            recipient_hints=list(
+                abgleich.get("recipient_addresses")
+                or reasons.get("recipient_addresses")
+                or match_ctx.get("recipient_addresses")
+                or []
+            ),
+            mailbox=item.mailbox,
+            direction=str(
+                abgleich.get("mail_direction")
+                or reasons.get("mail_direction")
+                or match_ctx.get("direction")
+                or ""
+            )
+            or None,
+            has_attachments=bool(attachment_names),
+        )
+        ensure_abgleich_snapshot(
+            item,
+            probe_emails=probe_emails,
+            identity_candidates=candidates,
+        )
+    contact = pick_contact_from_abgleich(
+        item,
+        entity_kind=entity_kind,
+        entity_id=prematch_entity_id,
     )
-    contact_parent_map = {
-        "kunde": "kundenkontakt",
-        "lieferant": "lieferantenkontakt",
-        "subunternehmer": "subunternehmerkontakt",
-        "mandant": "mandantkontakt",
-    }
-    expected_contact_kind = contact_parent_map.get(entity_kind)
-    exact_contacts = [
-        row
-        for row in candidates
-        if str(row.get("source") or "") == "exact_email"
-        and str(row.get("kind") or "") in set(contact_parent_map.values())
-    ]
-    if not exact_contacts:
+    if contact is None:
+        contact_parent_map = {
+            "kunde": "kundenkontakt",
+            "lieferant": "lieferantenkontakt",
+            "subunternehmer": "subunternehmerkontakt",
+            "mandant": "mandantkontakt",
+        }
+        expected_contact_kind = contact_parent_map.get(entity_kind)
+        exact_contacts = [
+            row
+            for row in candidates
+            if str(row.get("source") or "") == "exact_email"
+            and str(row.get("kind") or "") in set(contact_parent_map.values()) | {"finanzamtkontakt"}
+        ]
+        if not exact_contacts:
+            return False
+        best = None
+        for row in exact_contacts:
+            row_kind = str(row.get("kind") or "")
+            if entity_kind == "mandant" and row_kind in MANDANT_CONTACT_KINDS:
+                pass
+            elif expected_contact_kind and row_kind != expected_contact_kind:
+                continue
+            parent_id = str(row.get("parent_entity_id") or "").strip()
+            if parent_id and parent_id == prematch_entity_id:
+                best = row
+                break
+        if best is None and len(exact_contacts) == 1:
+            only = exact_contacts[0]
+            parent_id = str(only.get("parent_entity_id") or "").strip()
+            if not parent_id or parent_id == prematch_entity_id:
+                best = only
+        contact = best
+    if contact is None:
         return False
-    best = None
-    for row in exact_contacts:
-        if expected_contact_kind and str(row.get("kind") or "") != expected_contact_kind:
-            continue
-        parent_id = str(row.get("parent_entity_id") or "").strip()
-        if parent_id and parent_id == prematch_entity_id:
-            best = row
-            break
-    if best is None and len(exact_contacts) == 1:
-        only = exact_contacts[0]
-        parent_id = str(only.get("parent_entity_id") or "").strip()
-        if not parent_id or parent_id == prematch_entity_id:
-            best = only
-    if best is None:
-        return False
-    contact_id = str(best.get("entity_id") or "")
-    contact_label = str(best.get("label") or "").strip() or None
-    contact_kind = str(best.get("kind") or "")
-    reasons["prematch_contact_id"] = contact_id
-    reasons["prematch_contact_label"] = contact_label
-    reasons["prematch_contact_inherited_from_entity"] = False
-    reasons["identity_selected_kind"] = contact_kind or str(reasons.get("identity_selected_kind") or "")
-    if contact_kind == "mandantkontakt" and contact_id:
-        reasons["mandant_contact_id"] = contact_id
-    if not str(reasons.get("identity_source") or "").strip():
-        reasons["identity_source"] = str(best.get("source") or "exact_email")
-    item.matching_reasons = reasons
+    apply_contact_pick_from_abgleich(item, contact)
     return True
 
 
@@ -1846,6 +1964,9 @@ def _lookup_firm_entity_contact_by_email(
             parent = db.get(Supplier, firm_uuid)
             parent_label = str(parent.name or "") if parent else ""
     elif kind == "mandant":
+        from app.models.finanzen import FinanzamtContact
+        from app.models.mandant import Mandant
+
         row = db.execute(
             select(MandantContact).where(
                 MandantContact.mandant_id == firm_uuid,
@@ -1855,11 +1976,22 @@ def _lookup_firm_entity_contact_by_email(
             ).limit(1)
         ).scalar_one_or_none()
         contact_kind = "mandantkontakt"
-        if row is not None:
-            from app.models.mandant import Mandant
-
-            parent = db.get(Mandant, firm_uuid)
-            parent_label = str(parent.company_name or "") if parent else ""
+        if row is None:
+            row = db.execute(
+                select(FinanzamtContact)
+                .join(Finanzamt, Finanzamt.id == FinanzamtContact.finanzamt_id)
+                .where(
+                    Finanzamt.mandant_id == firm_uuid,
+                    Finanzamt.deleted_at.is_(None),
+                    FinanzamtContact.deleted_at.is_(None),
+                    FinanzamtContact.active.is_(True),
+                    func.lower(FinanzamtContact.email) == probe,
+                )
+                .limit(1)
+            ).scalar_one_or_none()
+            contact_kind = "finanzamtkontakt"
+        parent = db.get(Mandant, firm_uuid)
+        parent_label = str(parent.company_name or "") if parent else ""
     elif kind == "subunternehmer":
         row = db.execute(
             select(ContractorContact).where(
@@ -1879,11 +2011,25 @@ def _lookup_firm_entity_contact_by_email(
 
     if row is None:
         return None
-    label = _entity_person_contact_label(
-        first_name=str(getattr(row, "first_name", "") or "") or None,
-        last_name=str(getattr(row, "last_name", "") or "") or None,
-        parent_label=parent_label or None,
-    )
+    if contact_kind == "finanzamtkontakt":
+        office_name = ""
+        finanzamt_id = getattr(row, "finanzamt_id", None)
+        if finanzamt_id is not None:
+            from app.models.finanzen import Finanzamt
+
+            office = db.get(Finanzamt, finanzamt_id)
+            office_name = str(office.name or "") if office else ""
+        label = _entity_person_contact_label(
+            first_name=str(getattr(row, "first_name", "") or "") or None,
+            last_name=str(getattr(row, "last_name", "") or "") or None,
+            parent_label=office_name or parent_label or None,
+        )
+    else:
+        label = _entity_person_contact_label(
+            first_name=str(getattr(row, "first_name", "") or "") or None,
+            last_name=str(getattr(row, "last_name", "") or "") or None,
+            parent_label=parent_label or None,
+        )
     return {
         "contact_id": str(row.id),
         "contact_label": label or str(row.id),
@@ -2024,22 +2170,26 @@ def apply_identity_first_resolution(
         item,
         attachment_codes=list(attachment_classifications or []),
     )
-    reasons = dict(getattr(item, "matching_reasons", None) or {})
-    reasons["identity_candidates"] = _serialize_identity_candidates(candidates)
-    reasons["counterparty_emails"] = counterparty_emails
-    reasons["counterparty_probe_rule"] = counterparty_probe_rule(
-        sender_email=sender_email,
-        recipient_hints=recipient_hints,
-        mailbox=mailbox or getattr(item, "mailbox", None),
-        direction=resolved_direction,
+    ensure_abgleich_snapshot(
+        item,
+        probe_emails=counterparty_emails,
+        counterparty_emails=counterparty_emails,
+        counterparty_probe_rule=counterparty_probe_rule(
+            sender_email=sender_email,
+            recipient_hints=recipient_hints,
+            mailbox=mailbox or getattr(item, "mailbox", None),
+            direction=resolved_direction,
+        ),
+        recipient_addresses=[
+            str(h or "").strip().lower() for h in (recipient_hints or []) if str(h or "").strip()
+        ],
+        mail_direction=resolved_direction,
+        identity_candidates=candidates,
     )
-    reasons["mail_direction"] = resolved_direction
-    reasons["recipient_addresses"] = [
-        str(h or "").strip().lower() for h in (recipient_hints or []) if str(h or "").strip()
-    ]
-    reasons["identity_resolution_version"] = _IDENTITY_RESOLUTION_VERSION
+    reasons = read_legacy_flat(item)
+    write_entscheidung(item, {"identity_resolution_version": _IDENTITY_RESOLUTION_VERSION})
 
-    existing_reasons = dict(getattr(item, "matching_reasons", None) or {})
+    existing_reasons = read_legacy_flat(item)
     if (
         str(item.matching_status or "") == "matched"
         and item.prematch_entity_id
@@ -2128,10 +2278,12 @@ def apply_identity_first_resolution(
             item.matching_status = "needs_review"
             item.matching_score = None
             item.matching_quality = None
-            reasons["identity_source"] = "conflict"
-            reasons["identity_conflict"] = True
-            reasons["matchtype"] = reasons.get("matchtype") or "p1_conflict"
-            reasons["commit_eligible"] = False
+            decision_patch = {
+                "identity_source": "conflict",
+                "identity_conflict": True,
+                "matchtype": reasons.get("matchtype") or "p1_conflict",
+                "commit_eligible": False,
+            }
             from app.services.matchers.identity_fallback import fallback_duplicate_email
 
             dup_hint = fallback_duplicate_email(
@@ -2144,20 +2296,20 @@ def apply_identity_first_resolution(
                 attachment_texts=list(attachment_texts or []),
             )
             if dup_hint:
-                reasons["suggested_entity_kind"] = dup_hint.suggested_entity_kind
-                reasons["suggested_entity_id"] = dup_hint.suggested_entity_id
-                reasons["suggested_entity_label"] = dup_hint.suggested_entity_label
-                reasons["suggested_contact_label"] = dup_hint.suggested_contact_label
-                reasons["contact_create_suggested"] = dup_hint.contact_create_suggested
-                reasons["enrichment_forms"] = list(dup_hint.enrichment_forms or [])
+                decision_patch["suggested_entity_kind"] = dup_hint.suggested_entity_kind
+                decision_patch["suggested_entity_id"] = dup_hint.suggested_entity_id
+                decision_patch["suggested_entity_label"] = dup_hint.suggested_entity_label
+                decision_patch["suggested_contact_label"] = dup_hint.suggested_contact_label
+                decision_patch["contact_create_suggested"] = dup_hint.contact_create_suggested
+                decision_patch["enrichment_forms"] = list(dup_hint.enrichment_forms or [])
                 if dup_hint.suggested_entity_id and dup_hint.suggested_entity_kind:
-                    reasons["identity_conflict_suggestion"] = {
+                    decision_patch["identity_conflict_suggestion"] = {
                         "entity_kind": dup_hint.suggested_entity_kind,
                         "entity_id": dup_hint.suggested_entity_id,
                         "label": dup_hint.suggested_entity_label,
                         "matchtype": dup_hint.matchtype,
                     }
-            item.matching_reasons = reasons
+            write_entscheidung(item, decision_patch)
             return {"state": "conflict", "identity_kind": None, "confidence": None, "reason": item.prematch_reason}
 
     from app.services.matchers.identity_fallback import run_identity_fallback
@@ -2179,7 +2331,12 @@ def apply_identity_first_resolution(
         )
         domain_pick = domain_identity_apply_pick(domain_only)
         if domain_pick:
-            reasons["identity_candidates"] = _serialize_identity_candidates(domain_only)
+            ensure_abgleich_snapshot(
+                item,
+                probe_emails=list(probe_ctx.get("counterparty_emails") or []),
+                identity_candidates=domain_only,
+                force=True,
+            )
             return _apply_identity_pick_to_stage_item(
                 db,
                 item,
@@ -2208,7 +2365,7 @@ def apply_identity_first_resolution(
         from app.services.matchers.identity_fallback import PARENT_ENTITY_KINDS
 
         if apply_pick and apply_kind in PARENT_ENTITY_KINDS:
-            reasons["identity_match_basis"] = "domain_single_hit"
+            write_entscheidung(item, {"matchtype": "domain_single_hit"})
             return _apply_identity_pick_to_stage_item(
                 db,
                 item,
@@ -2222,8 +2379,7 @@ def apply_identity_first_resolution(
             and fallback.commit_eligible
             and fallback.candidates
         ):
-            reasons["identity_match_basis"] = "subject_pattern"
-            reasons["matchtype"] = "subject_pattern"
+            write_entscheidung(item, {"matchtype": "subject_pattern"})
             return _apply_identity_pick_to_stage_item(
                 db,
                 item,
@@ -2242,11 +2398,15 @@ def apply_identity_first_resolution(
     item.matching_status = "needs_review"
     item.matching_score = None
     item.matching_quality = None
-    reasons["identity_source"] = "none"
-    reasons["identity_conflict"] = False
-    reasons["matchtype"] = "unknown"
-    reasons["commit_eligible"] = False
-    item.matching_reasons = reasons
+    write_entscheidung(
+        item,
+        {
+            "identity_source": "none",
+            "identity_conflict": False,
+            "matchtype": "unknown",
+            "commit_eligible": False,
+        },
+    )
     return {"state": "none", "identity_kind": None, "confidence": None, "reason": item.prematch_reason}
 
 
@@ -3716,9 +3876,7 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
 
     item.matching_score = round(min(max(confidence, 0.0), 0.99), 3)
     item.matching_quality = quality_from_score(item.matching_score)
-    merged_reasons = dict(item.matching_reasons or {})
-    merged_reasons.update(
-        {
+    pipeline_patch = {
         "priority_order": ["document_hash", "ocr_doc_classification", "finalize_contract", "entity_signal"],
         "priority_hits": priority_hits,
         "hash_match_count": hash_matches,
@@ -3728,29 +3886,39 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
         "recipient_addresses": recipient_hints,
         "counterparty_emails": list(match_ctx.get("counterparty_emails") or []),
         "mail_direction": mail_direction,
-        }
-    )
-    merged_reasons["email_first_cache"] = email_first_cache
-    merged_reasons["classification_source"] = (
-        attachment_class_sources[0]
-        if attachment_class_sources
-        else ("ocr_attachment" if feature_classes else ("heuristic_or_llm" if item.classification_type else "unknown"))
-    )
-    merged_reasons["classification_sources"] = (
-        sorted(set(attachment_class_sources))
-        if attachment_class_sources
-        else [("heuristic_or_llm" if item.classification_type else "unknown")]
-    )
-    merged_reasons["attachment_class_conflict"] = class_conflict
+        "email_first_cache": email_first_cache,
+        "classification_source": (
+            attachment_class_sources[0]
+            if attachment_class_sources
+            else ("ocr_attachment" if feature_classes else ("heuristic_or_llm" if item.classification_type else "unknown"))
+        ),
+        "classification_sources": (
+            sorted(set(attachment_class_sources))
+            if attachment_class_sources
+            else [("heuristic_or_llm" if item.classification_type else "unknown")]
+        ),
+        "attachment_class_conflict": class_conflict,
+    }
     if batch_forward:
-        merged_reasons["batch_invoice_forward"] = True
-        merged_reasons["batch_invoice_forward_reasons"] = batch_reasons
+        write_entscheidung(
+            item,
+            {
+                "batch_invoice_forward": True,
+                "batch_invoice_forward_reasons": batch_reasons,
+            },
+        )
         reasons.append("batch_invoice_forward")
         priority_hits.append("batch_invoice_forward")
-        # Never wipe a resolved DB identity — batch-forward is informational only.
     if class_conflict_detail:
-        merged_reasons["attachment_class_distribution"] = class_conflict_detail
-    item.matching_reasons = merged_reasons
+        pipeline_patch["attachment_class_distribution"] = class_conflict_detail
+    write_pipeline(item, pipeline_patch)
+    ensure_abgleich_snapshot(
+        item,
+        probe_emails=list(match_ctx.get("counterparty_emails") or []),
+        counterparty_emails=list(match_ctx.get("counterparty_emails") or []),
+        recipient_addresses=recipient_hints,
+        mail_direction=mail_direction,
+    )
 
     identity_resolved = identity_result.get("state") == "resolved" or post_classification_applied
     if post_classification_applied and item.prematch_entity_id:
@@ -3894,7 +4062,9 @@ def entity_derived_contact_from_master(
 
 def ensure_entity_derived_contact(db: Session, item: MailStageItem) -> bool:
     """When firm entity is matched but no contact row, inherit person name from entity master."""
-    reasons = dict(getattr(item, "matching_reasons", None) or {})
+    if has_manual_contact_override(item):
+        return False
+    reasons = read_legacy_flat(item)
     if str(reasons.get("prematch_contact_id") or reasons.get("mandant_contact_id") or "").strip():
         return False
     entity_kind = str(item.entity_kind or "").strip()
@@ -3905,21 +4075,27 @@ def ensure_entity_derived_contact(db: Session, item: MailStageItem) -> bool:
     derived = entity_derived_contact_from_master(db, entity_kind=entity_kind, entity_id=entity_id)
     if derived is None:
         if entity_kind == "subunternehmer":
-            reasons["prematch_contact_id"] = entity_id
-            reasons["prematch_contact_label"] = str(item.prematch_label or "").strip() or None
-            reasons["prematch_contact_inherited_from_entity"] = True
-            item.matching_reasons = reasons
+            write_entscheidung(
+                item,
+                {
+                    "prematch_contact_id": entity_id,
+                    "prematch_contact_label": str(item.prematch_label or "").strip() or None,
+                    "prematch_contact_inherited_from_entity": True,
+                },
+            )
             return True
         return False
 
-    reasons["prematch_contact_id"] = derived["contact_id"]
-    reasons["prematch_contact_label"] = derived["contact_label"]
-    reasons["prematch_contact_inherited_from_entity"] = True
+    patch = {
+        "prematch_contact_id": derived["contact_id"],
+        "prematch_contact_label": derived["contact_label"],
+        "prematch_contact_inherited_from_entity": True,
+    }
     if derived.get("first_name"):
-        reasons["entity_contact_first_name"] = derived["first_name"]
+        patch["entity_contact_first_name"] = derived["first_name"]
     if derived.get("last_name"):
-        reasons["entity_contact_last_name"] = derived["last_name"]
-    item.matching_reasons = reasons
+        patch["entity_contact_last_name"] = derived["last_name"]
+    write_entscheidung(item, patch)
     return True
 
 
@@ -4005,7 +4181,7 @@ def build_mail_matching_preview(db: Session, *, item: Any) -> dict[str, Any]:
     sync_mail_classification_from_entity(item, db=db)
     entity_kind = str(getattr(item, "entity_kind", "") or "")
     prematch_entity_id = getattr(item, "prematch_entity_id", None)
-    reasons = dict(getattr(item, "matching_reasons", None) or {})
+    reasons = read_legacy_flat(item)
     prematch_contact_id, prematch_contact_label, contact_inherited = _resolve_prematch_contact(
         entity_kind=entity_kind,
         prematch_entity_id=prematch_entity_id,
@@ -4045,18 +4221,7 @@ def build_mail_matching_preview(db: Session, *, item: Any) -> dict[str, Any]:
         and prematch_entity_ok
         and matching_status == "matched"
     )
-    identity_selected_kind = str(reasons.get("identity_selected_kind") or "").strip()
-    has_resolved_contact = contact_ok or bool(
-        str(reasons.get("prematch_contact_id") or reasons.get("mandant_contact_id") or "").strip()
-    )
-    firm_exact_email_match = (
-        str(reasons.get("identity_source") or "") == "exact_email"
-        and entity_kind == "subunternehmer"
-        and not contact_ok
-        and not has_resolved_contact
-        and not identity_selected_kind.endswith("kontakt")
-    )
-    contact_status = "match" if contact_ok or firm_exact_email_match else "pending"
+    contact_status = "match" if contact_ok else "pending"
     effective_identity_conflict = bool(reasons.get("identity_conflict")) and not entity_resolved
     effective_contact_suggested = bool(reasons.get("contact_create_suggested")) and not contact_ok
 

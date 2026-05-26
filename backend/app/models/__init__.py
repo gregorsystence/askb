@@ -39,7 +39,18 @@ from app.models.refresh_token import RefreshToken
 from app.models.review_task import ReviewTask
 from app.models.subcontractor_invoice_entry import SubcontractorInvoiceEntry
 from app.models.supplier import Supplier
-from app.models.entity_email_match_pattern import EntityEmailMatchPattern
+from app.models.finanzen import (
+    AccountPayment,
+    DocumentFinanzamt,
+    FinanzamtCase,
+    Finanzamt,
+    FinanzamtContact,
+    PaymentToClassify,
+    PaymentsCsvReference,
+    PaymentsImportState,
+    PaymentsStageItem,
+    PaymentsStageRun,
+)
 from app.models.supplier_contact import SupplierContact
 from app.models.user import User
 
@@ -94,5 +105,15 @@ __all__ = [
     "Supplier",
     "SupplierContact",
     "EntityEmailMatchPattern",
+    "AccountPayment",
+    "DocumentFinanzamt",
+    "Finanzamt",
+    "FinanzamtCase",
+    "FinanzamtContact",
+    "PaymentToClassify",
+    "PaymentsCsvReference",
+    "PaymentsImportState",
+    "PaymentsStageItem",
+    "PaymentsStageRun",
     "User",
 ]

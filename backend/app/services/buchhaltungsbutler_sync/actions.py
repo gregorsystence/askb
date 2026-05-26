@@ -59,7 +59,7 @@ def serialize_invoice_row(row: DocumentInvoice) -> dict[str, Any]:
         "bb_last_response": row.bb_last_response,
         "bb_last_push_at": row.bb_last_push_at.isoformat() if row.bb_last_push_at else None,
         "bb_last_error": row.bb_last_error,
-        "display_amount": str(amount) if amount is not None else None,
+        "display_amount": str(row.value_gross_euro) if row.value_gross_euro is not None else None,
         "original_filename": row.original_filename,
     }
 

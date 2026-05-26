@@ -126,4 +126,13 @@ def evaluate_for_doctype(ctx: InputContext, *, db: Any = None) -> Decision:
     return generic_doc_bool.evaluate(ctx)
 
 
-__all__ = ["evaluate_for_doctype"]
+def evaluate_payment_for_context(ctx, db):
+    """Symmetry entry for payment matching (delegates to payment_bool)."""
+    from app.services.matchers.payment_bool import PaymentContext, evaluate_payment
+
+    if isinstance(ctx, PaymentContext):
+        return evaluate_payment(ctx, db)
+    return evaluate_payment(PaymentContext(**ctx), db)
+
+
+__all__ = ["evaluate_for_doctype", "evaluate_payment_for_context"]

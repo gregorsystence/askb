@@ -24,7 +24,20 @@ def main(argv: list[str] | None = None) -> int:
         choices=["GET", "POST"],
         help="HTTP method to use (default: POST).",
     )
+    parser.add_argument(
+        "--discover-payments",
+        action="store_true",
+        help="Run payments endpoint discovery (delegates to discover_bb_payments_api.py).",
+    )
     args = parser.parse_args(argv)
+
+    if args.discover_payments:
+        from pathlib import Path
+        import runpy
+
+        script = Path(__file__).resolve().parents[2] / "scripts" / "discover_bb_payments_api.py"
+        runpy.run_path(str(script), run_name="__main__")
+        return 0
 
     client = BuchhaltungsButlerClient()
     try:

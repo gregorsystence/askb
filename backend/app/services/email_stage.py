@@ -167,7 +167,7 @@ logger = logging.getLogger(__name__)
 _MAIL_STAGE_SCHEMA_LOCK = threading.Lock()
 _MAIL_STAGE_ATTACHMENTS_SCHEMA_READY = False
 
-ENTITY_KINDS = {"subunternehmer", "subunternehmerkontakt", "kunde", "kundenkontakt", "mandant", "lieferant", "lieferantenkontakt", "unknown"}
+ENTITY_KINDS = {"subunternehmer", "subunternehmerkontakt", "kunde", "kundenkontakt", "mandant", "lieferant", "lieferantenkontakt", "finanzamt", "unknown"}
 CUSTOMER_ENTITY_KINDS = frozenset({"kunde", "kundenkontakt", "mandant"})
 _MANDANT_UNIVERSE_CACHE: dict[int, tuple[list[Any], list[Any]]] = {}
 MATCHING_STATUSES = {"matched", "unmatched", "needs_review", "not_relevant"}
@@ -736,44 +736,45 @@ _ATTACHMENT_ANALYSIS_LOCK = threading.Lock()
 
 
 def _has_manual_override(item: MailStageItem) -> bool:
-    reasons = item.matching_reasons
-    return isinstance(reasons, dict) and bool(reasons.get("manual_override"))
+    from app.services.mail_stage_matching_contract import has_manual_entity_override
+
+    return has_manual_entity_override(item)
 
 
 def _has_blocking_manual_override(item: MailStageItem) -> bool:
-    """Only a concrete user entity selection should block auto identity re-match."""
+    """Block auto identity re-match after explicit user edits."""
     if not _has_manual_override(item):
         return False
     kind = str(item.entity_kind or "").strip()
-    prematch = str(item.prematch_entity_id or "").strip()
-    return bool(kind and kind != "unknown" and prematch)
+    return bool(kind and kind != "unknown")
 
 
 def _clear_orphan_manual_override(item: MailStageItem) -> bool:
     """Drop manual_override when no entity was left selected (stale lock after clear/edit)."""
+    from app.services.mail_stage_matching_contract import clear_manual_entity_override, read_entscheidung
+
     if _has_blocking_manual_override(item):
         return False
-    reasons = dict(item.matching_reasons or {})
+    reasons = read_entscheidung(item)
     if not reasons.get("manual_override"):
         return False
-    reasons.pop("manual_override", None)
-    reasons.pop("manual_override_at", None)
-    item.matching_reasons = reasons
+    clear_manual_entity_override(item)
     _reconcile_matching_blockers(item)
     return True
 
 
 def _set_manual_override(item: MailStageItem) -> None:
-    reasons = dict(item.matching_reasons or {})
-    reasons["manual_override"] = True
-    reasons["manual_override_at"] = datetime.now(UTC).isoformat()
-    item.matching_reasons = reasons
+    from app.services.mail_stage_matching_contract import set_manual_entity_override
+
+    set_manual_entity_override(item)
     _reconcile_matching_blockers(item)
 
 
 def _reconcile_matching_blockers(item: MailStageItem) -> None:
     """Clear stale identity flags once row fields satisfy a resolved match."""
-    reasons = dict(item.matching_reasons or {})
+    from app.services.mail_stage_matching_contract import read_legacy_flat, write_entscheidung
+
+    reasons = read_legacy_flat(item)
     entity_kind = str(item.entity_kind or "").strip()
     entity_ok = entity_kind not in {"", "unknown"}
     prematch_ok = bool(str(item.prematch_entity_id or "").strip())
@@ -783,18 +784,18 @@ def _reconcile_matching_blockers(item: MailStageItem) -> None:
     contact_ok = bool(contact_id)
     matching_status = str(item.matching_status or "").strip()
     identity_source = str(reasons.get("identity_source") or "").strip().lower()
-
+    patch: dict[str, Any] = {}
     if entity_ok and prematch_ok:
-        reasons["identity_conflict"] = False
+        patch["identity_conflict"] = False
     if contact_ok:
-        reasons["contact_create_suggested"] = False
+        patch["contact_create_suggested"] = False
     if entity_ok and prematch_ok and (
         contact_ok
         or matching_status == "matched"
         or identity_source == "exact_email"
         or reasons.get("manual_override")
     ):
-        reasons["commit_eligible"] = True
+        patch["commit_eligible"] = True
     mail_class = str(
         reasons.get("mail_classification") or getattr(item, "classification_type", "") or ""
     ).strip()
@@ -803,7 +804,8 @@ def _reconcile_matching_blockers(item: MailStageItem) -> None:
         item.matching_quality = "green"
         if matching_status not in {"not_relevant"}:
             item.matching_status = "matched"
-    item.matching_reasons = reasons
+    if patch:
+        write_entscheidung(item, patch)
 
 
 def _reconcile_matching_blockers_with_contact(db: Session, item: MailStageItem) -> None:
@@ -1105,41 +1107,15 @@ def _enrich_matching_reasons_for_display(
     mail_preview: dict[str, Any],
     attachments: list[Any],
 ) -> dict[str, Any]:
-    """Expose coerced mail classification + invoice mandant in API/live-log without DB writes."""
-    from app.services.mail_stage_matching import _invoice_mandant_from_cached_preview
+    """Compose API/live-log matching_reasons without persisting to the stage item."""
+    from app.services.mail_stage_matching_contract import compose_matching_reasons_for_api
 
-    reasons = dict(item.matching_reasons or {})
-    preview_contact_id = str(mail_preview.get("prematch_contact_id") or "").strip()
-    preview_contact_label = str(mail_preview.get("prematch_contact_label") or "").strip() or None
-    if preview_contact_id:
-        if not str(reasons.get("prematch_contact_id") or "").strip():
-            reasons["prematch_contact_id"] = preview_contact_id
-        if preview_contact_label and not str(reasons.get("prematch_contact_label") or "").strip():
-            reasons["prematch_contact_label"] = preview_contact_label
-        entity_kind = str(getattr(item, "entity_kind", "") or "").strip()
-        if entity_kind == "mandant" and not str(reasons.get("mandant_contact_id") or "").strip():
-            reasons["mandant_contact_id"] = preview_contact_id
-    mail_class = str(mail_preview.get("mail_classification") or "").strip()
-    entity_locked = bool(reasons.get("mail_classification_entity_lock"))
-    existing_mail = str(reasons.get("mail_classification") or "").strip()
-    if entity_locked and existing_mail:
-        mail_class = existing_mail
-    if mail_class:
-        reasons["mail_classification"] = mail_class
-        reasons["mail_classification_label"] = _document_type_label_de(db, code=mail_class)
-    for att in attachments:
-        features = dict(getattr(att, "extracted_features", None) or {})
-        cached = dict(features.get("invoice_preview_cached") or {})
-        mandant_id, mandant_label, _status = _invoice_mandant_from_cached_preview(cached)
-        if mandant_id:
-            reasons["invoice_mandant_id"] = mandant_id
-            if mandant_label:
-                reasons["invoice_mandant_label"] = mandant_label
-            break
-        if mandant_label:
-            reasons["invoice_mandant_label"] = mandant_label
-            break
-    return reasons
+    return compose_matching_reasons_for_api(
+        db,
+        item=item,
+        mail_preview=mail_preview,
+        attachments=attachments,
+    )
 
 INVOICE_AUTO_EXTRACTION_FIELDS = {
     "invoice_nr",
@@ -4209,103 +4185,6 @@ def get_or_create_mailbox_state(db: Session, *, mailbox: str) -> MailStageMailbo
     return row
 
 
-def _prematch_entity(
-    db: Session,
-    *,
-    entity_kind: str,
-    sender_email: str | None,
-    subject: str | None,
-    body_preview: str | None,
-    attachment_names: list[str],
-    signature_text: str | None,
-    recipient_hints: list[str] | None = None,
-) -> tuple[str | None, str | None, float | None, str | None, str]:
-    tokens = [
-        _normalize(sender_email),
-        _normalize(subject),
-        _normalize(body_preview),
-        _normalize(" ".join(attachment_names)),
-        _normalize(signature_text),
-        _normalize(" ".join(recipient_hints or [])),
-    ]
-    token_blob = " ".join(t for t in tokens if t)
-
-    if entity_kind == "subunternehmer":
-        rows = db.execute(select(Contractor).where(Contractor.deleted_at.is_(None))).scalars().all()
-        best = None
-        score = 0.0
-        for c in rows:
-            keys = [_normalize(c.contractor_name), _normalize(c.contractor_first_name), _normalize(c.contractor_email)]
-            local = 0.0
-            for k in keys:
-                if k and k in token_blob:
-                    local += 0.35
-            if local > score:
-                best = c
-                score = min(local, 0.99)
-        if best and score >= 0.35:
-            return str(best.id), f"{best.contractor_name} {best.contractor_first_name or ''}".strip(), score, "sql-name-email-token-match", "matched"
-        return None, None, None, "no_subunternehmer_match", "unmatched"
-
-    if entity_kind == "kunde":
-        rows = db.execute(select(Customer).where(Customer.deleted_at.is_(None))).scalars().all()
-        best = None
-        score = 0.0
-        for c in rows:
-            keys = [_normalize(c.company_name), _normalize(c.company_name_normalized)]
-            local = 0.0
-            for k in keys:
-                if k and k in token_blob:
-                    local += 0.45
-            if local > score:
-                best = c
-                score = min(local, 0.99)
-        if best and score >= 0.45:
-            return str(best.id), _format_customer_display_label(best), score, "sql-company-token-match", "matched"
-        return None, None, None, "no_kunde_match", "unmatched"
-
-    if entity_kind == "mandant":
-        rows = db.execute(select(Mandant).where(Mandant.deleted_at.is_(None))).scalars().all()
-        best = None
-        score = 0.0
-        for m in rows:
-            keys = [_normalize(m.company_name), _normalize(m.company_name_normalized)]
-            local = 0.0
-            for k in keys:
-                if k and k in token_blob:
-                    local += 0.45
-            if local > score:
-                best = m
-                score = min(local, 0.99)
-        if best and score >= 0.45:
-            return str(best.id), best.company_name, score, "sql-mandant-token-match", "matched"
-        return None, None, None, "no_mandant_match", "unmatched"
-
-    if entity_kind == "lieferant":
-        rows = db.execute(select(Supplier).where(Supplier.deleted_at.is_(None))).scalars().all()
-        best = None
-        score = 0.0
-        for s in rows:
-            keys = [
-                _normalize(s.company),
-                _normalize(s.name),
-                _normalize(s.name_normalized),
-                _normalize(s.email),
-            ]
-            local = 0.0
-            for k in keys:
-                if k and k in token_blob:
-                    local += 0.4
-            if local > score:
-                best = s
-                score = min(local, 0.99)
-        if best and score >= 0.4:
-            return str(best.id), _format_supplier_display_label(best), score, "sql-supplier-token-match", "matched"
-        return None, None, None, "no_lieferant_match", "unmatched"
-
-    return None, None, None, "entity_kind_unknown", "needs_review"
-
-
 def preflight_mailbox(mailbox: str) -> dict[str, Any]:
     client = GraphMailClient()
     client.preflight(mailbox)
@@ -4368,6 +4247,42 @@ def _live_phase_reason(*, run_id: UUID, mailbox: str, reason: str) -> None:
     state = _ensure_run_live_state(run_id=run_id, mailbox=mailbox)
     with _RUN_LIVE_LOCK:
         state["phase_reason"] = reason
+        state["last_event_at"] = datetime.now(UTC)
+
+
+def _maybe_set_run_ocr_quota_alert(
+    *,
+    run_id: UUID,
+    mailbox: str,
+    flags: list[str],
+    attachment_id: str,
+) -> None:
+    """Surface the first OpenAI-quota OCR failure on the active run (live-log + progress)."""
+    if classify_ocr_failure_bucket(flags) != "vision_quota_429":
+        return
+    state = _ensure_run_live_state(run_id=run_id, mailbox=mailbox)
+    with _RUN_LIVE_LOCK:
+        existing = state.get("ocr_alert")
+        if isinstance(existing, dict) and str(existing.get("code") or "").startswith("openai_quota"):
+            existing["count"] = int(existing.get("count") or 0) + 1
+            state["last_event_at"] = datetime.now(UTC)
+            return
+        live = probe_openai_live_status()
+        alert = build_ocr_alert(
+            {"vision_quota_429": 1},
+            sample_attachment_ids=[attachment_id],
+            live_openai=live,
+        ) or {
+            "level": "critical",
+            "code": "openai_quota_exhausted",
+            "message": "OpenAI-Quota erschöpft — Vision-OCR blockiert; lokale OCR oder Billing prüfen",
+            "count": 1,
+            "sample_attachment_ids": [attachment_id],
+        }
+        state["ocr_blocked_reason"] = "openai_quota"
+        state["ocr_alert"] = alert
+        if not live.get("quota_ok"):
+            state["phase_reason"] = "ocr_blocked_openai_quota"
         state["last_event_at"] = datetime.now(UTC)
 
 
@@ -4632,6 +4547,7 @@ def _live_mail_sync_from_item(
         row["matching_quality"] = item.matching_quality
         row["matching_score"] = item.matching_score
         row["prematch_confidence"] = item.prematch_confidence
+        row["prematch_reason"] = item.prematch_reason
         row["attachment_count"] = int(display_count)
         row["has_attachments"] = bool(has_attachments)
         row["ocr_ready"] = bool(ocr_ready)
@@ -5660,6 +5576,8 @@ def build_run_live_log(*, run_id: UUID) -> dict[str, Any]:
             "mails_per_second": mails_per_second,
             "currently_processing_message_id": current_msg_id,
             "phase_reason": state.get("phase_reason"),
+            "ocr_blocked_reason": state.get("ocr_blocked_reason"),
+            "ocr_alert": state.get("ocr_alert"),
             "items": out_items,
         }
 
@@ -5826,6 +5744,39 @@ def build_run_progress(db: Session, *, run_id: UUID) -> dict[str, Any]:
         },
     }
     reconstruction_gate = _compute_reconstruction_gate(db, run_id=run.id)
+    ocr_alert = live.get("ocr_alert")
+    ocr_blocked_reason = live.get("ocr_blocked_reason")
+    if attachment_failed > 0 and not ocr_alert:
+        failed_flag_rows: list[list[str]] = []
+        failed_sample_ids: list[str] = []
+        failed_rows = db.execute(
+            select(MailStageAttachment.id, MailStageAttachment.extracted_features)
+            .join(MailStageItem, MailStageAttachment.mail_stage_item_id == MailStageItem.id)
+            .where(
+                MailStageItem.run_id == run.id,
+                MailStageItem.deleted_at.is_(None),
+                MailStageAttachment.deleted_at.is_(None),
+                MailStageAttachment.ocr_status == "failed",
+            )
+            .limit(100)
+        ).all()
+        for att_id, features in failed_rows:
+            feats = features if isinstance(features, dict) else {}
+            flags = [str(x) for x in list(feats.get("analysis_flags") or [])]
+            failed_flag_rows.append(flags)
+            if len(failed_sample_ids) < 5:
+                bucket = classify_ocr_failure_bucket(flags)
+                if bucket in {"vision_quota_429", "local_ocr_error", "vision_api_error"}:
+                    failed_sample_ids.append(str(att_id))
+        if failed_flag_rows:
+            breakdown = build_ocr_failure_breakdown(failed_flag_rows)
+            ocr_alert = build_ocr_alert(
+                breakdown,
+                sample_attachment_ids=failed_sample_ids,
+                live_openai=probe_openai_live_status(),
+            )
+            if int(breakdown.get("vision_quota_429") or 0) > 0:
+                ocr_blocked_reason = "openai_quota"
     return {
         "run_id": run.id,
         "mailbox": run.mailbox,
@@ -5837,6 +5788,8 @@ def build_run_progress(db: Session, *, run_id: UUID) -> dict[str, Any]:
         "stale_for_seconds": stale_for_seconds,
         "phases": phases,
         "reconstruction_gate": reconstruction_gate,
+        "ocr_blocked_reason": ocr_blocked_reason,
+        "ocr_alert": ocr_alert,
         "counters": {
             "messages_seen": int(run.total_messages_seen or 0),
             "messages_with_attachments": int(run.total_messages_with_attachments or 0),
@@ -7170,12 +7123,6 @@ def list_stage_items(
         )
         row.document_matching_summary = doc_summary
         row.invoice_duplicate_preview = _extract_row_invoice_duplicate_preview(row, att_entities)
-        row.matching_reasons = _enrich_matching_reasons_for_display(
-            db,
-            item=row,
-            mail_preview=row.mail_matching_preview,
-            attachments=att_entities,
-        )
         for gap in list(row.mail_matching_preview.get("match_gaps") or []) + list(
             row.document_matching_summary.get("match_gaps") or []
         ):
@@ -7294,9 +7241,15 @@ def update_stage_item(db: Session, *, item_id: UUID, patch: dict[str, Any]) -> M
             raise ValueError("Unsupported matching_status")
         item.matching_status = v
     if "matching_reasons" in patch and isinstance(patch.get("matching_reasons"), dict):
-        merged = dict(item.matching_reasons or {})
-        merged.update(dict(patch["matching_reasons"]))
-        item.matching_reasons = merged
+        from app.services.mail_stage_matching_contract import set_manual_contact_override, write_entscheidung
+
+        patch_reasons = dict(patch["matching_reasons"])
+        if any(
+            key in patch_reasons
+            for key in ("prematch_contact_id", "mandant_contact_id", "prematch_contact_label")
+        ):
+            set_manual_contact_override(item)
+        write_entscheidung(item, patch_reasons)
         _reconcile_matching_blockers_with_contact(db, item)
 
     if any(
@@ -7330,6 +7283,11 @@ def update_stage_item(db: Session, *, item_id: UUID, patch: dict[str, Any]) -> M
             item.matching_score = score
             item.matching_quality = _quality_from_score(score)
             item.prematch_reason = "manual_entity_selected"
+        elif "entity_kind" in patch:
+            item.matching_status = "needs_review"
+            item.matching_score = None
+            item.matching_quality = None
+            item.prematch_reason = "manual_entity_kind_selected"
         else:
             item.matching_status = "unmatched"
             item.matching_score = None
@@ -7387,12 +7345,6 @@ def update_stage_item(db: Session, *, item_id: UUID, patch: dict[str, Any]) -> M
         attachments=patch_attachments,
     )
     item.document_matching_summary = patch_doc_summary
-    item.matching_reasons = _enrich_matching_reasons_for_display(
-        db,
-        item=item,
-        mail_preview=item.mail_matching_preview,
-        attachments=patch_attachments,
-    )
     return item
 
 
@@ -8491,6 +8443,13 @@ def _analyze_attachment(
             for prefix in ("vision_error:", "local_ocr_error:", "scan_ocr_error:")
         )
         att.ocr_status = "done" if not text_is_empty else ("failed" if vision_failed else "queued")
+        if vision_failed and item.run_id:
+            _maybe_set_run_ocr_quota_alert(
+                run_id=item.run_id,
+                mailbox=item.mailbox,
+                flags=merged_flags,
+                attachment_id=str(att.id),
+            )
         hash_key = str(att.file_hash or "").strip()
         if not text_is_empty and hash_key and any(str(f) == "local_ocr_success" for f in merged_flags):
             from app.tools.reclassify.ocr_cache import upsert_ocr_cache
@@ -12027,6 +11986,55 @@ def list_stage_action_events(db: Session, *, item_id: UUID) -> list[MailStageAct
     ).scalars().all()
 
 
+def _counterparty_email_for_stage_item(item: MailStageItem) -> str | None:
+    """Primary probe email (sent→recipient, received→sender) for contact create/link."""
+    from app.services.matchers.email_bool import resolve_matching_context
+
+    reasons = dict(item.matching_reasons or {})
+    counterparty = [str(e or "").strip().lower() for e in (reasons.get("counterparty_emails") or []) if str(e or "").strip()]
+    if counterparty:
+        return counterparty[0]
+    ctx = resolve_matching_context(item=item, mailbox=item.mailbox)
+    probe = [str(e or "").strip().lower() for e in (ctx.get("counterparty_emails") or []) if str(e or "").strip()]
+    return probe[0] if probe else None
+
+
+def _contact_label_from_names(first_name: str | None, last_name: str | None) -> str | None:
+    label = f"{last_name or ''}, {first_name or ''}".strip(", ")
+    return label or None
+
+
+def _link_created_contact_to_stage_item(
+    db: Session,
+    item: MailStageItem,
+    *,
+    contact_id: str,
+    contact_label: str | None,
+    contact_kind: str,
+) -> None:
+    reasons = dict(item.matching_reasons or {})
+    reasons["prematch_contact_id"] = contact_id
+    reasons["prematch_contact_label"] = contact_label
+    reasons["prematch_contact_inherited_from_entity"] = False
+    reasons["identity_selected_kind"] = contact_kind
+    if contact_kind == "mandantkontakt":
+        reasons["mandant_contact_id"] = contact_id
+    item.matching_reasons = reasons
+    from app.services.matchers.email_bool import (
+        build_mail_matching_preview,
+        reapply_missing_prematch_contact_if_exact_email,
+    )
+
+    attachments = list_stage_attachments(db, item.id)
+    reapply_missing_prematch_contact_if_exact_email(
+        db,
+        item,
+        attachment_names=[str(a.attachment_name or "") for a in attachments if str(a.attachment_name or "").strip()],
+    )
+    _reconcile_matching_blockers_with_contact(db, item)
+    item.mail_matching_preview = build_mail_matching_preview(db, item=item)
+
+
 def apply_stage_item_action(
     db: Session,
     *,
@@ -12198,7 +12206,10 @@ def apply_stage_item_action(
             customer_id=UUID(customer_id),
             first_name=str(data.get("first_name") or "").strip() or None,
             last_name=last_name[:255],
-            email=str(data.get("email") or item.sender_email or "").strip() or None,
+            email=str(data.get("email") or "").strip().lower()
+            or _counterparty_email_for_stage_item(item)
+            or str(item.sender_email or "").strip().lower()
+            or None,
             phone=str(data.get("phone") or "").strip() or None,
             position=str(data.get("position") or "").strip() or None,
             notes=str(data.get("notes") or "").strip() or None,
@@ -12210,6 +12221,13 @@ def apply_stage_item_action(
         item.prematch_entity_id = str(customer.id)
         item.prematch_label = customer.company_name
         item.matching_status = "matched"
+        _link_created_contact_to_stage_item(
+            db,
+            item,
+            contact_id=str(contact.id),
+            contact_label=_contact_label_from_names(contact.first_name, contact.last_name),
+            contact_kind="kundenkontakt",
+        )
         message = "kundenkontakt created and customer linked"
         from app.services.entity_crm_enrichment_jobs import schedule_customer_contact_crm_enrichment
 
@@ -12227,7 +12245,10 @@ def apply_stage_item_action(
             contractor_id=UUID(contractor_id),
             first_name=str(data.get("first_name") or "").strip() or None,
             last_name=last_name[:255],
-            email=str(data.get("email") or item.sender_email or "").strip() or None,
+            email=str(data.get("email") or "").strip().lower()
+            or _counterparty_email_for_stage_item(item)
+            or str(item.sender_email or "").strip().lower()
+            or None,
             phone=str(data.get("phone") or "").strip() or None,
             position=str(data.get("position") or "").strip() or None,
             notes=str(data.get("notes") or "").strip() or None,
@@ -12239,6 +12260,13 @@ def apply_stage_item_action(
         item.prematch_entity_id = str(contractor.id)
         item.prematch_label = f"{contractor.contractor_name} {contractor.contractor_first_name or ''}".strip()
         item.matching_status = "matched"
+        _link_created_contact_to_stage_item(
+            db,
+            item,
+            contact_id=str(contact.id),
+            contact_label=_contact_label_from_names(contact.first_name, contact.last_name),
+            contact_kind="subunternehmerkontakt",
+        )
         message = "subunternehmerkontakt created and contractor linked"
 
     elif action_type == "create_lieferantenkontakt":
@@ -12253,7 +12281,10 @@ def apply_stage_item_action(
             supplier_id=UUID(supplier_id),
             first_name=str(data.get("first_name") or "").strip() or None,
             last_name=last_name[:255],
-            email=str(data.get("email") or item.sender_email or "").strip() or None,
+            email=str(data.get("email") or "").strip().lower()
+            or _counterparty_email_for_stage_item(item)
+            or str(item.sender_email or "").strip().lower()
+            or None,
             phone=str(data.get("phone") or "").strip() or None,
             position=str(data.get("position") or "").strip() or None,
             notes=str(data.get("notes") or "").strip() or None,
@@ -12265,6 +12296,13 @@ def apply_stage_item_action(
         item.prematch_entity_id = str(supplier.id)
         item.prematch_label = supplier.name
         item.matching_status = "matched"
+        _link_created_contact_to_stage_item(
+            db,
+            item,
+            contact_id=str(contact.id),
+            contact_label=_contact_label_from_names(contact.first_name, contact.last_name),
+            contact_kind="lieferantenkontakt",
+        )
         message = "lieferantenkontakt created and supplier linked"
 
     elif action_type == "create_eingangsrechnung":

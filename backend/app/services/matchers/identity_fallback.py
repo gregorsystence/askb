@@ -19,7 +19,7 @@ from app.models.supplier import Supplier
 from app.models.supplier_contact import SupplierContact
 
 CONTACT_KINDS = frozenset(
-    {"kundenkontakt", "subunternehmerkontakt", "lieferantenkontakt", "mandantkontakt"}
+    {"kundenkontakt", "subunternehmerkontakt", "lieferantenkontakt", "mandantkontakt", "finanzamtkontakt"}
 )
 
 INVOICE_CLASSIFICATIONS = frozenset(
