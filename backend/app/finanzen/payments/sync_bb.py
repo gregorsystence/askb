@@ -163,6 +163,7 @@ def sync_payments_from_bb(
                 "endpoint": endpoint,
                 "last_batch_id": batch_id,
                 "last_seen": seen,
+                "last_inserted": inserted,
                 "min_sync_date": MIN_SYNC_DATE,
                 "historical_from": sync_from if full_backfill or sync_from == MIN_SYNC_DATE else (state.meta or {}).get("historical_from"),
             }
@@ -175,6 +176,8 @@ def sync_payments_from_bb(
         state.lock_until = None
         db.commit()
 
+    bb_reachable = error is None
+    interpretation = _sync_interpretation(seen=seen, inserted=inserted, skipped=skipped, error=error)
     return {
         "dry_run": dry_run,
         "endpoint": endpoint,
@@ -184,5 +187,20 @@ def sync_payments_from_bb(
         "seen": seen,
         "inserted": inserted,
         "skipped": skipped,
+        "already_in_db": skipped,
+        "bb_reachable": bb_reachable,
+        "interpretation": interpretation,
         "error": error,
     }
+
+
+def _sync_interpretation(*, seen: int, inserted: int, skipped: int, error: str | None) -> str:
+    if error:
+        return "error"
+    if seen == 0:
+        return "empty_window"
+    if inserted == 0 and skipped > 0:
+        return "all_known"
+    if inserted > 0:
+        return "new_rows"
+    return "unknown"

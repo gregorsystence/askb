@@ -11,6 +11,7 @@ mailstage-master-konsolidiert OCR policy
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,6 +21,18 @@ _TEXT_STUB_MARKERS = (
     "(kompletne dane z dokumentu)",
     "(complete data from document)",
     "kompletne dane z dokumentu",
+)
+
+_PDF_NAME_TOKEN = re.compile(r"/(?:\d+|[A-Za-z][\w]*)")
+_REAL_WORD = re.compile(
+    r"\b[A-Za-zÄÖÜäöüßąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{4,}\b",
+)
+_INVOICE_HINT = re.compile(
+    r"\b("
+    r"rechnung|invoice|faktura|faktury|netto|brutto|vat|ust|nip|ksef|"
+    r"amount|betrag|total|summe|nabywca|sprzedawca|faktura\s*vat"
+    r")\b",
+    re.IGNORECASE,
 )
 
 
@@ -83,6 +96,25 @@ def ocr_engine_label(engine: str | None) -> str:
     return labels.get(str(engine or "").strip(), str(engine or "—"))
 
 
+def pdf_textlayer_looks_garbled(text: str | None) -> bool:
+    """Detect pypdf glyph/name garbage (KSeF/custom-font PDFs with broken ToUnicode)."""
+    sample = str(text or "").strip()
+    if len(sample) < 120:
+        return False
+    window = sample[:12000]
+    pdf_names = len(_PDF_NAME_TOKEN.findall(window))
+    if pdf_names < 25:
+        return False
+    real_words = len(_REAL_WORD.findall(window))
+    if real_words >= 25:
+        return False
+    if _INVOICE_HINT.search(window) and real_words >= 8:
+        return False
+    if pdf_names >= 40 and real_words < 15:
+        return True
+    return pdf_names / max(real_words, 1) >= 6.0
+
+
 def text_is_usable(
     text: str | None,
     *,
@@ -97,6 +129,8 @@ def text_is_usable(
         return False
     low = candidate.lower()
     if any(marker in low for marker in _TEXT_STUB_MARKERS):
+        return False
+    if pdf_textlayer_looks_garbled(candidate):
         return False
     if "..." in candidate and len(candidate) < 400:
         return False
@@ -138,9 +172,15 @@ def should_run_vision(
             text_was_available=True,
         )
     if text_original_norm or text_german_norm:
+        probe = text_original_norm or text_german_norm
+        reason = (
+            "text_garbage_vision_fallback"
+            if pdf_textlayer_looks_garbled(probe)
+            else "text_unusable_vision_fallback"
+        )
         return FallbackDecision(
             should_run_vision=True,
-            reason_code="text_unusable_vision_fallback",
+            reason_code=reason,
             text_was_available=False,
         )
     return FallbackDecision(
@@ -173,6 +213,8 @@ def run_scan_ocr_fallback(
         filename=filename,
     )
     flags.append(f"vision_gate:{gate.reason_code}")
+    if pdf_textlayer_looks_garbled(str(text_original or text_german or "")):
+        flags.append("pdf_textlayer_garbage")
     if not gate.should_run_vision:
         return ScanOcrResult(
             skipped=True,
@@ -283,4 +325,5 @@ __all__ = [
     "run_scan_ocr_fallback",
     "should_run_vision",
     "text_is_usable",
+    "pdf_textlayer_looks_garbled",
 ]

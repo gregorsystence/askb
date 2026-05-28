@@ -21,6 +21,7 @@ from app.finanzen.bb_invoices.service import (
 from app.finanzen.payments.service import (
     cancel_payment_run,
     commit_payment_batch,
+    get_payment_bb_status,
     get_payment_classification_bundle,
     get_payment_queue_stats,
     get_payment_run_live_log,
@@ -90,6 +91,15 @@ def main() -> int:
         print("G-sync_bb_dry:", sync)
         if "seen" not in sync:
             errors.append("G5:sync_bb_missing_seen")
+        if "already_in_db" not in sync:
+            errors.append("G5:sync_bb_missing_already_in_db")
+        if "interpretation" not in sync:
+            errors.append("G5:sync_bb_missing_interpretation")
+
+        bb_status = get_payment_bb_status(db)
+        print("G5:bb_status:", bb_status.bb_reachable, "queue_total:", bb_status.queue_total)
+        if bb_status.queue_total < 0:
+            errors.append("G5:invalid_queue_total")
 
         stats_after = get_payment_queue_stats(db)
         print("G-queue_stats_after_dry:", stats_after.pending, "pending", stats_after.staged, "staged")
@@ -133,6 +143,8 @@ def main() -> int:
                 errors.append("G3:no_live_log_items_in_45s")
             prog = get_payment_run_progress(db, run_id=run_id)
             print("G4:progress:", prog.status, prog.cursor_index, prog.total_inserted)
+            if getattr(log, "currently_processing_queue_id", None) is None and log.status == "running":
+                print("G4:currently_processing_queue_id: optional during idle cursor")
             if log.status not in {"running", "done", "paused", "cancelled", "error"}:
                 errors.append(f"G3:unexpected_run_status:{log.status}")
 

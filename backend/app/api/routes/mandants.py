@@ -83,6 +83,8 @@ def create_mandant(
         status=payload.status,
         notes=_trim_or_none(payload.notes),
         email_domain=_normalize_email_domain(payload.email_domain),
+        owner_first_name=_trim_or_none(payload.owner_first_name),
+        owner_last_name=_trim_or_none(payload.owner_last_name),
     )
     db.add(row)
     db.commit()
@@ -136,6 +138,10 @@ def update_mandant(
         row.notes = _trim_or_none(data["notes"])
     if "email_domain" in data:
         row.email_domain = _normalize_email_domain(data["email_domain"])
+    if "owner_first_name" in data:
+        row.owner_first_name = _trim_or_none(data["owner_first_name"])
+    if "owner_last_name" in data:
+        row.owner_last_name = _trim_or_none(data["owner_last_name"])
 
     db.commit()
     db.refresh(row)

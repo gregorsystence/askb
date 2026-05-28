@@ -31,16 +31,19 @@ from app.finanzen.payments.service import (
     cancel_payment_run,
     cancel_running_payment_runs,
     commit_payment_batch,
+    get_payment_bb_status,
     get_payment_classification_bundle,
     get_payment_queue_errors,
     get_payment_queue_stats,
     get_payment_run,
     get_payment_run_live_log,
     get_payment_run_progress,
+    get_payment_reconnect_candidate,
     get_csv_candidates_for_queue_id,
     link_csv_reference_to_queue,
     rematch_csv_references,
     list_committed_payments,
+    delete_committed_payment,
     list_active_payment_runs,
     list_payment_stage_items,
     pause_payment_run,
@@ -64,6 +67,8 @@ def run_finanzen_action(action: str, ctx: dict[str, Any], db: Session) -> Any:
             full_backfill=bool(ctx.get("full_backfill")),
         )
         return result
+    if action == "payments.bb_status":
+        return get_payment_bb_status(db)
     if action == "payments.queue_stats":
         return get_payment_queue_stats(
             db,
@@ -114,6 +119,8 @@ def run_finanzen_action(action: str, ctx: dict[str, Any], db: Session) -> Any:
         return cancel_payment_run(db, run_id=ctx["run_id"])
     if action == "payments.list_active_runs":
         return list_active_payment_runs(db)
+    if action == "payments.reconnect_candidate":
+        return get_payment_reconnect_candidate(db)
     if action == "payments.cancel_running_runs":
         return cancel_running_payment_runs(db)
     if action == "payments.update_stage_item":
@@ -132,6 +139,8 @@ def run_finanzen_action(action: str, ctx: dict[str, Any], db: Session) -> Any:
         )
     if action == "payments.list":
         return list_committed_payments(db, filters=ctx)
+    if action == "payments.delete_committed":
+        return delete_committed_payment(db, payment_id=ctx["payment_id"])
     if action == "bb_invoices.start_run":
         return start_bb_invoice_sync_run(
             db,

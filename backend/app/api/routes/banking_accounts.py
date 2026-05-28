@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import uuid
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -13,7 +14,7 @@ from app.core.db import get_db
 from app.models.banking_account import BankingAccount
 from app.models.user import User
 from app.schemas.banking_account import BankingAccountCreate, BankingAccountRead, BankingAccountUpdate
-from app.services.bank_lookup import lookup_bic_metadata, merge_bank_prefill
+from app.services.bank_lookup import lookup_bic_metadata, lookup_entity_bank_hints_from_invoices, merge_bank_prefill
 
 router = APIRouter(prefix="/banking-accounts", tags=["banking-accounts"])
 
@@ -21,6 +22,20 @@ router = APIRouter(prefix="/banking-accounts", tags=["banking-accounts"])
 def _normalize_iban(value: str | None) -> str | None:
     raw = re.sub(r"\s+", "", str(value or "").strip().upper())
     return raw or None
+
+
+def _owner_kind_aliases(owner_kind: str | None) -> tuple[str, ...]:
+    kind = str(owner_kind or "").strip().lower()
+    aliases = {
+        "subunternehmer": ("subunternehmer", "contractor"),
+        "contractor": ("subunternehmer", "contractor"),
+        "lieferant": ("lieferant", "supplier"),
+        "supplier": ("lieferant", "supplier"),
+        "kunde": ("kunde", "customer"),
+        "customer": ("kunde", "customer"),
+        "mandant": ("mandant",),
+    }
+    return aliases.get(kind, (kind,)) if kind else tuple()
 
 
 @router.get("", response_model=list[BankingAccountRead], summary="List banking accounts")
@@ -33,7 +48,8 @@ def list_banking_accounts(
 ) -> list[BankingAccountRead]:
     stmt = select(BankingAccount).where(BankingAccount.deleted_at.is_(None))
     if owner_kind:
-        stmt = stmt.where(BankingAccount.owner_kind == owner_kind.strip().lower())
+        kinds = _owner_kind_aliases(owner_kind)
+        stmt = stmt.where(BankingAccount.owner_kind.in_(kinds))
     if owner_id:
         stmt = stmt.where(BankingAccount.owner_id == owner_id)
     if q and q.strip():
@@ -77,6 +93,27 @@ def bic_lookup(
     return lookup_bic_metadata(db, cleaned)
 
 
+@router.get("/entity-bank-hints", summary="Bank hints from entity invoices and banking_accounts")
+def entity_bank_hints(
+    entity_kind: str,
+    entity_id: UUID,
+    invoice_id: UUID | None = None,
+    iban: str | None = None,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    kind = (entity_kind or "").strip().lower()
+    if kind not in {"subunternehmer", "lieferant", "kunde", "mandant"}:
+        raise HTTPException(status_code=422, detail="entity_kind ungültig")
+    return lookup_entity_bank_hints_from_invoices(
+        db,
+        entity_kind=kind,
+        entity_id=entity_id,
+        invoice_id=invoice_id,
+        preferred_iban=iban,
+    )
+
+
 @router.post("", response_model=BankingAccountRead, status_code=201, summary="Create banking account")
 def create_banking_account(
     payload: BankingAccountCreate,
@@ -84,6 +121,7 @@ def create_banking_account(
     _: User = Depends(get_current_user),
 ) -> BankingAccountRead:
     row = BankingAccount(
+        id=uuid.uuid4(),
         owner_kind=payload.owner_kind.strip().lower(),
         owner_id=payload.owner_id,
         blz=(payload.blz or "").strip() or None,

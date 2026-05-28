@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user
 from app.core.db import get_db
 from app.finanzen.entry import run_finanzen_action
+from app.finanzen.payments.service import list_payment_posting_accounts
 from app.models.user import User
 from app.schemas.finanzen.finanzamt import (
     FinanzamtCaseCreate,
@@ -25,6 +26,7 @@ from app.schemas.finanzen.finanzamt import (
     FinanzamtUpdate,
 )
 from app.schemas.finanzen.payments import (
+    PaymentBbStatusResponse,
     PaymentCommitBatchResponse,
     PaymentCsvLinkRequest,
     PaymentCsvReferenceRead,
@@ -52,6 +54,7 @@ def list_payments(
     entity_kind: str | None = None,
     direction: str | None = None,
     matching_status: str | None = None,
+    mandant_id: UUID | None = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     db: Session = Depends(get_db),
@@ -65,12 +68,25 @@ def list_payments(
             "entity_kind": entity_kind,
             "direction": direction,
             "matching_status": matching_status,
+            "mandant_id": str(mandant_id) if mandant_id else None,
             "page": page,
             "page_size": page_size,
         },
         db,
     )
     return PaymentListResponse.model_validate(result)
+
+
+@router.delete("/payments/{payment_id}")
+def delete_committed_payment(
+    payment_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return run_finanzen_action("payments.delete_committed", {"payment_id": payment_id}, db)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="payment_not_found") from None
 
 
 @router.post("/payments/runs/start", response_model=PaymentRunStartResponse)
@@ -99,6 +115,14 @@ def start_payment_run(
             raise HTTPException(status_code=422, detail="queue_empty") from None
         raise HTTPException(status_code=409, detail=code) from None
     return PaymentRunStartResponse.model_validate(result)
+
+
+@router.get("/payments/bb-status", response_model=PaymentBbStatusResponse)
+def payments_bb_status(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> PaymentBbStatusResponse:
+    return run_finanzen_action("payments.bb_status", {}, db)
 
 
 @router.get("/payments/queue-stats", response_model=PaymentQueueStatsResponse)
@@ -141,6 +165,14 @@ def payment_csv_rematch_unmatched(
     _: User = Depends(get_current_user),
 ) -> dict:
     return run_finanzen_action("payments.rematch_csv", {}, db)
+
+
+@router.get("/payments/posting-accounts")
+def list_payment_posting_accounts_route(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict]:
+    return list_payment_posting_accounts(db)
 
 
 @router.get("/payments/stage-items", response_model=PaymentStageItemsListResponse)
@@ -204,6 +236,14 @@ def list_active_payment_runs(
     _: User = Depends(get_current_user),
 ) -> dict:
     return run_finanzen_action("payments.list_active_runs", {}, db)
+
+
+@router.get("/payments/runs/reconnect-candidate")
+def payment_reconnect_candidate(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    return run_finanzen_action("payments.reconnect_candidate", {}, db)
 
 
 @router.post("/payments/runs/cancel-running")
@@ -335,12 +375,16 @@ def commit_payment_batch(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> PaymentCommitBatchResponse:
-    result = run_finanzen_action(
-        "payments.commit_batch",
-        {"run_id": run_id, "item_ids": item_ids or [], "dry_run": dry_run},
-        db,
-    )
-    return PaymentCommitBatchResponse.model_validate(result)
+    try:
+        result = run_finanzen_action(
+            "payments.commit_batch",
+            {"run_id": run_id, "item_ids": item_ids or [], "dry_run": dry_run},
+            db,
+        )
+        return PaymentCommitBatchResponse.model_validate(result)
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        raise HTTPException(status_code=422, detail=f"commit_failed: {exc}") from exc
 
 
 @router.post("/payments/sync-bb")

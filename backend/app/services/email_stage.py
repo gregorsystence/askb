@@ -86,6 +86,7 @@ from app.services.text_extraction import (
     translate_to_german,
 )
 from app.services.ocr_fallback import (
+    pdf_textlayer_looks_garbled,
     resolve_attachment_ocr_engine,
     run_scan_ocr_fallback,
     should_run_vision,
@@ -2015,6 +2016,7 @@ def build_attachment_invoice_preview(
             invoice_type=invoice_type,
             ocr_party=party_fields,
             matching_context=matching_ctx,
+            filename_hint=attachment.attachment_name,
         )
         invoice_type = str(party_result.get("invoice_type") or invoice_type)
         matched_mandant = party_result.get("mandant") or party_result.get("matched_mandant")
@@ -3963,6 +3965,8 @@ def _ingest_stage_item_attachments(
             if name_low.endswith(".pdf") or "pdf" in mime_low:
                 try:
                     quick_text = (extract_text_from_pdf_bytes(working_payload) or "").strip()
+                    if pdf_textlayer_looks_garbled(quick_text):
+                        ingest_flags.append("pdf_textlayer_garbage")
                     if text_is_usable(
                         quick_text,
                         file_size_bytes=len(working_payload),
@@ -4137,6 +4141,47 @@ def _folder_path_map(client: GraphMailClient, mailbox: str) -> dict[str, str]:
     return cache
 
 
+def _folder_path_blocked(folder_path: str, blocked_names: set[str]) -> bool:
+    if not blocked_names:
+        return False
+    path_parts = [part for part in (folder_path or "").split("/") if part]
+    normalized_parts = {_normalize(part) for part in path_parts}
+    blocked_normalized = {_normalize(name) for name in blocked_names if str(name or "").strip()}
+    return bool(normalized_parts.intersection(blocked_normalized))
+
+
+def _mail_folder_row_blocked(
+    *,
+    source_folder_path: str | None,
+    source_folder_name: str | None = None,
+    blocked_names: set[str] | None = None,
+) -> bool:
+    """True when a stage/queue row belongs to a blocked folder (Postausgang/Sent)."""
+    blocked = blocked_names if blocked_names is not None else set(settings.ms_graph_mail_folder_blocklist_names)
+    if not blocked:
+        return False
+    if _folder_path_blocked(source_folder_path or "", blocked):
+        return True
+    if _folder_path_blocked(source_folder_name or "", blocked):
+        return True
+    return False
+
+
+def _filter_blocked_folder_ids(
+    folder_ids: list[str],
+    path_map: dict[str, str],
+    *,
+    blocked_names: set[str],
+) -> list[str]:
+    if not blocked_names:
+        return folder_ids
+    return [
+        folder_id
+        for folder_id in folder_ids
+        if not _folder_path_blocked(path_map.get(folder_id) or "", blocked_names)
+    ]
+
+
 def _allowed_folder_scope(
     client: GraphMailClient,
     mailbox: str,
@@ -4144,20 +4189,21 @@ def _allowed_folder_scope(
     path_map = _folder_path_map(client, mailbox)
     allow_mode = (settings.ms_graph_mail_folder_scope_mode or "allowlist").strip().lower()
     allowed_names = {_normalize(name) for name in settings.ms_graph_mail_folder_allowlist_names}
+    blocked_names = set(settings.ms_graph_mail_folder_blocklist_names)
 
     if allow_mode != "allowlist" or not allowed_names:
         ids = [folder_id for folder_id in path_map if folder_id]
-        return ids, path_map
+    else:
+        ids = []
+        for folder_id, folder_path in path_map.items():
+            if not folder_id:
+                continue
+            path_parts = [part for part in (folder_path or "").split("/") if part]
+            normalized_parts = {_normalize(part) for part in path_parts}
+            if normalized_parts.intersection(allowed_names):
+                ids.append(folder_id)
 
-    allowed_ids: list[str] = []
-    for folder_id, folder_path in path_map.items():
-        if not folder_id:
-            continue
-        path_parts = [part for part in (folder_path or "").split("/") if part]
-        normalized_parts = {_normalize(part) for part in path_parts}
-        if normalized_parts.intersection(allowed_names):
-            allowed_ids.append(folder_id)
-    return allowed_ids, path_map
+    return _filter_blocked_folder_ids(ids, path_map, blocked_names=blocked_names), path_map
 
 
 def _parse_received(value: str | None) -> datetime | None:
@@ -4906,6 +4952,100 @@ def _backfill_queue_from_stage_item(db: Session, *, queue_row: MailToClassify, i
         queue_row.status = "staged"
 
 
+def purge_blocked_folder_stage_and_queue(
+    db: Session,
+    *,
+    mailbox: str | None = None,
+    apply: bool = False,
+) -> dict[str, Any]:
+    """Remove Postausgang/Sent rows from mail_stage_items and mail_to_classify."""
+    blocked_names = set(settings.ms_graph_mail_folder_blocklist_names)
+    report: dict[str, Any] = {
+        "mailbox": mailbox,
+        "apply": bool(apply),
+        "blocked_folders": sorted(blocked_names),
+        "queue_rows_matched": 0,
+        "queue_rows_removed": 0,
+        "stage_items_matched": 0,
+        "stage_items_removed": 0,
+        "stage_files_removed": 0,
+        "samples": [],
+    }
+
+    queue_stmt = select(MailToClassify)
+    if mailbox:
+        queue_stmt = queue_stmt.where(MailToClassify.mailbox == mailbox)
+    blocked_queue_ids: set[UUID] = set()
+    for row in db.execute(queue_stmt).scalars().all():
+        if not _mail_folder_row_blocked(
+            source_folder_path=row.source_folder_path,
+            blocked_names=blocked_names,
+        ):
+            continue
+        blocked_queue_ids.add(row.id)
+        if len(report["samples"]) < 12:
+            report["samples"].append(
+                {
+                    "kind": "queue",
+                    "subject": row.subject,
+                    "folder": row.source_folder_path,
+                    "status": row.status,
+                    "message_id": row.message_id_o365,
+                }
+            )
+
+    stage_stmt = select(MailStageItem).where(MailStageItem.deleted_at.is_(None))
+    if mailbox:
+        stage_stmt = stage_stmt.where(MailStageItem.mailbox == mailbox)
+    blocked_stage_ids: list[UUID] = []
+    for item in db.execute(stage_stmt).scalars().all():
+        if not _mail_folder_row_blocked(
+            source_folder_path=item.source_folder_path,
+            source_folder_name=item.source_folder_name,
+            blocked_names=blocked_names,
+        ):
+            continue
+        blocked_stage_ids.append(item.id)
+        if len(report["samples"]) < 12:
+            report["samples"].append(
+                {
+                    "kind": "stage",
+                    "subject": item.subject,
+                    "folder": item.source_folder_path or item.source_folder_name,
+                    "processing_state": item.processing_state,
+                    "message_id": item.message_id,
+                }
+            )
+
+    report["queue_rows_matched"] = len(blocked_queue_ids)
+    report["stage_items_matched"] = len(blocked_stage_ids)
+
+    if not apply:
+        return report
+
+    stage_paths: list[Path] = []
+    for item_id in blocked_stage_ids:
+        stage_paths.extend(_collect_stage_attachment_paths(db, item_id=item_id))
+        _hard_delete_stage_runtime_data(db, item_id=item_id)
+    if stage_paths:
+        _cleanup_stage_files(stage_paths)
+    report["stage_files_removed"] = len(stage_paths)
+    report["stage_items_removed"] = len(blocked_stage_ids)
+
+    queue_delete_ids = set(blocked_queue_ids)
+    if blocked_stage_ids:
+        linked_queue_ids = db.execute(
+            select(MailToClassify.id).where(MailToClassify.stage_item_id.in_(blocked_stage_ids))
+        ).all()
+        queue_delete_ids.update(row[0] for row in linked_queue_ids)
+    if queue_delete_ids:
+        deleted = db.execute(delete(MailToClassify).where(MailToClassify.id.in_(queue_delete_ids)))
+        report["queue_rows_removed"] = int(deleted.rowcount or 0)
+
+    db.commit()
+    return report
+
+
 def sync_mailbox_to_classify_queue(
     db: Session,
     *,
@@ -5183,6 +5323,11 @@ def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> M
 
             message_id = str(queue_row.message_id_o365 or "").strip()
             if not message_id:
+                continue
+
+            if _mail_folder_row_blocked(source_folder_path=queue_row.source_folder_path):
+                db.execute(delete(MailToClassify).where(MailToClassify.id == queue_row.id))
+                db.commit()
                 continue
 
             queue_row.status = "staging"
@@ -5831,6 +5976,22 @@ def _ingest_single_mail_into_stage(
     queue_row: Any | None = None,
 ) -> None:
     run = get_stage_run(db, run_id)
+    if _mail_folder_row_blocked(source_folder_path=folder_path, source_folder_name=folder_path.split("/")[-1] if folder_path else None):
+        if queue_row is not None:
+            db.execute(delete(MailToClassify).where(MailToClassify.id == queue_row.id))
+            db.flush()
+        _live_mail_upsert(
+            run_id=run.id,
+            mailbox=run.mailbox,
+            message_id=msg.id,
+            subject=getattr(msg, "subject", None),
+            sender=getattr(msg, "sender_email", None) or getattr(msg, "sender_name", None),
+            received_at=str(getattr(msg, "received_at", "") or "").strip() or None,
+            mail_state="skipped_blocked_folder",
+            in_stage=False,
+            stage_match_reason="folder_blocklist",
+        )
+        return
     try:
         # === UNIFIED SCAN PIPELINE ===
         # Every mail goes through the same steps. Dedup happens
@@ -8256,6 +8417,8 @@ def _analyze_attachment(
             )
             if name_low.endswith(".pdf") or "pdf" in mime_low:
                 pdf_text = (extract_text_from_pdf_bytes(payload) or "")[:20000]
+                if pdf_textlayer_looks_garbled(pdf_text):
+                    flags.append("pdf_textlayer_garbage")
                 if text_is_usable(
                     pdf_text,
                     file_size_bytes=att.size_bytes or len(payload),
@@ -9278,6 +9441,7 @@ def _build_takeover_suggestion(db: Session, item: MailStageItem, attachments: li
     sender_type_hint = "mandant" if str(item.entity_kind or "").strip() == "mandant" else "subunternehmer"
     invoice_type = _resolve_invoice_type(item=item, sender_type=sender_type_hint)
     matching_ctx = resolve_matching_context(item)
+    attachment_name = attachments[0].attachment_name if attachments else None
     party_result = resolve_invoice_parties(
         db,
         item=item,
@@ -9285,6 +9449,7 @@ def _build_takeover_suggestion(db: Session, item: MailStageItem, attachments: li
         invoice_type=invoice_type,
         ocr_party=party_fields,
         matching_context=matching_ctx,
+        filename_hint=attachment_name,
     )
     invoice_type = str(party_result.get("invoice_type") or invoice_type)
     matched_mandant = party_result.get("mandant") or party_result.get("matched_mandant")
@@ -9943,6 +10108,7 @@ def _sync_invoice_documents_from_stage_item(
             invoice_type=invoice_type or "incoming",
             ocr_party=party_fields,
             matching_context=resolve_matching_context(item),
+            filename_hint=att.attachment_name,
         )
         if party_result.get("sender_fields"):
             for key, value in dict(party_result["sender_fields"] or {}).items():

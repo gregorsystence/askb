@@ -26,6 +26,8 @@ updated AS (
         country = 'Deutschland',
         status = 'active',
         notes = COALESCE(NULLIF(m.notes, ''), 'seed_main_mandant_sql'),
+        owner_first_name = COALESCE(m.owner_first_name, 'Kai'),
+        owner_last_name = COALESCE(m.owner_last_name, 'Bischoff'),
         updated_at = now()
     WHERE m.id IN (SELECT id FROM existing)
     RETURNING m.id
@@ -40,7 +42,9 @@ inserted AS (
         city,
         country,
         status,
-        notes
+        notes,
+        owner_first_name,
+        owner_last_name
     )
     SELECT
         'ASKB Anlagenservice',
@@ -51,7 +55,9 @@ inserted AS (
         'Kemberg',
         'Deutschland',
         'active',
-        'seed_main_mandant_sql'
+        'seed_main_mandant_sql',
+        'Kai',
+        'Bischoff'
     WHERE NOT EXISTS (SELECT 1 FROM existing)
     RETURNING id
 ),

@@ -46,6 +46,7 @@ from app.models.finanzen import (
     Finanzamt,
     FinanzamtContact,
     PaymentToClassify,
+    PaymentPostingAccount,
     PaymentsCsvReference,
     PaymentsImportState,
     PaymentsStageItem,

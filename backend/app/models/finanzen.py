@@ -95,6 +95,9 @@ class PaymentsStageItem(Base, TimestampMixin, SoftDeleteMixin):
     own_iban: Mapped[str | None] = mapped_column(String(64), nullable=True)
     own_bic: Mapped[str | None] = mapped_column(String(32), nullable=True)
     own_account_holder: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    own_bank_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("banking_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     entity_kind: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     entity_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
     entity_role: Mapped[str | None] = mapped_column(String(16), nullable=True)
@@ -117,8 +120,24 @@ class PaymentsStageItem(Base, TimestampMixin, SoftDeleteMixin):
     processing_state: Mapped[str] = mapped_column(String(24), nullable=False, default="ready", index=True)
 
 
+class PaymentPostingAccount(Base, TimestampMixin, SoftDeleteMixin):
+    __tablename__ = "payment_posting_accounts"
+
+    id: Mapped[uuid.UUID] = uuid_pk()
+    account_number: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    label_de: Mapped[str] = mapped_column(String(255), nullable=False)
+    label_short: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    description_de: Mapped[str | None] = mapped_column(Text, nullable=True)
+    direction: Mapped[str] = mapped_column(String(16), nullable=False, default="both")
+    entity_kinds: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    purpose_patterns: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    is_top_match: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    priority: Mapped[int] = mapped_column(Integer, nullable=False, default=100)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
 class AccountPayment(Base, TimestampMixin, SoftDeleteMixin):
-    __tablename__ = "accounts_payments"
+    __tablename__ = "banking_account_payments"
 
     id: Mapped[uuid.UUID] = uuid_pk()
     booking_date: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
@@ -133,6 +152,9 @@ class AccountPayment(Base, TimestampMixin, SoftDeleteMixin):
     own_iban: Mapped[str | None] = mapped_column(String(64), nullable=True)
     own_bic: Mapped[str | None] = mapped_column(String(32), nullable=True)
     own_account_holder: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    own_bank_account_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("banking_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     purpose: Mapped[str | None] = mapped_column(Text, nullable=True)
     entity_kind: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
     entity_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
@@ -306,7 +328,7 @@ class PaymentsCsvReference(Base, TimestampMixin):
         PGUUID(as_uuid=True), ForeignKey("payments_to_classify.id", ondelete="SET NULL"), nullable=True, index=True
     )
     matched_account_payment_id: Mapped[uuid.UUID | None] = mapped_column(
-        PGUUID(as_uuid=True), ForeignKey("accounts_payments.id", ondelete="SET NULL"), nullable=True, index=True
+        PGUUID(as_uuid=True), ForeignKey("banking_account_payments.id", ondelete="SET NULL"), nullable=True, index=True
     )
     enriched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     match_notes: Mapped[str | None] = mapped_column(Text, nullable=True)

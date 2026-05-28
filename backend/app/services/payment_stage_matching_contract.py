@@ -178,6 +178,91 @@ def write_entscheidung(item: PaymentsStageItem, patch: dict[str, Any], *, merge:
 
 PAYMENT_MATCH_KEYS = frozenset({"entity_kind", "entity_id", "prematch_contact_id"})
 
+# Soft flags: visible in UI as review hints, never block manual commit when entity is set.
+PAYMENT_SOFT_COMMIT_REASONS = frozenset(
+    {
+        "bank_account_missing",
+        "bank_account_unlinked",
+        "entity_needs_review",
+        "multiple_entity_candidates",
+        "prematch_contact_missing",
+    }
+)
+_NON_BLOCKING_BANK_REASONS = frozenset({"bank_account_missing", "bank_account_unlinked"})
+
+
+def sanitize_payment_blocking_reasons(reasons: list[str] | None) -> list[str]:
+    return [str(r) for r in (reasons or []) if str(r) not in _NON_BLOCKING_BANK_REASONS]
+
+
+def payment_has_commit_entity(
+    item: PaymentsStageItem | None = None,
+    *,
+    entity_kind: str | None = None,
+    entity_id: Any = None,
+) -> bool:
+    if item is not None:
+        entity_kind = getattr(item, "entity_kind", None)
+        entity_id = getattr(item, "entity_id", None)
+    kind = str(entity_kind or "").strip()
+    return kind not in {"", "unknown"} and bool(entity_id)
+
+
+def payment_commit_eligible_from_fields(
+    *,
+    entity_kind: str | None,
+    entity_id: Any,
+    blocking_reasons: list[str] | None,
+    invoice_entity_conflict: bool = False,
+) -> bool:
+    """Manual commit: entity chosen + no hard conflict. Review flags are non-blocking."""
+    if not payment_has_commit_entity(entity_kind=entity_kind, entity_id=entity_id):
+        return False
+    raw = [str(r) for r in (blocking_reasons or [])]
+    if invoice_entity_conflict or "invoice_entity_conflict" in raw:
+        return False
+    if "direction_missing" in raw:
+        return False
+    return True
+
+
+def payment_commit_blockers(
+    item: PaymentsStageItem,
+    *,
+    blocking_reasons: list[str] | None = None,
+) -> list[str]:
+    """Hard reasons that block manual commit (excludes soft review hints)."""
+    raw = [str(r) for r in (blocking_reasons if blocking_reasons is not None else item.blocking_reasons or [])]
+    hard: list[str] = []
+    if not payment_has_commit_entity(item):
+        if "entity_missing" in raw or not raw:
+            hard.append("entity_missing")
+        elif any(r not in PAYMENT_SOFT_COMMIT_REASONS for r in raw):
+            hard.extend(r for r in raw if r not in PAYMENT_SOFT_COMMIT_REASONS)
+        else:
+            hard.append("entity_missing")
+    invoice_conflict = bool(read_entscheidung(item).get("invoice_entity_conflict"))
+    if invoice_conflict and "invoice_entity_conflict" not in hard:
+        hard.append("invoice_entity_conflict")
+    if "direction_missing" in raw and "direction_missing" not in hard:
+        hard.append("direction_missing")
+    return list(dict.fromkeys(hard))
+
+
+def payment_commit_eligible(
+    item: PaymentsStageItem,
+    *,
+    blocking_reasons: list[str] | None = None,
+) -> bool:
+    raw = [str(r) for r in (blocking_reasons if blocking_reasons is not None else item.blocking_reasons or [])]
+    invoice_conflict = bool(read_entscheidung(item).get("invoice_entity_conflict"))
+    return payment_commit_eligible_from_fields(
+        entity_kind=getattr(item, "entity_kind", None),
+        entity_id=getattr(item, "entity_id", None),
+        blocking_reasons=raw,
+        invoice_entity_conflict=invoice_conflict,
+    )
+
 
 def _percent_from_field_status(field_status: dict[str, str], keys: list[str], *, optional_keys: list[str] | None = None) -> int:
     optional = set(optional_keys or [])
@@ -193,15 +278,27 @@ def _percent_from_field_status(field_status: dict[str, str], keys: list[str], *,
     return round((score / len(keys)) * 100)
 
 
-def build_payment_matching_preview(item: PaymentsStageItem) -> dict[str, Any]:
+def build_payment_matching_preview(db: Session, item: PaymentsStageItem) -> dict[str, Any]:
     """Build payment-level matching preview with per-field traffic-light status."""
+    from app.services.payment_bank_state import resolve_payment_bank_state
+
     entity_kind = str(getattr(item, "entity_kind", "") or "").strip()
     entity_id = getattr(item, "entity_id", None)
-    bank_account_id = getattr(item, "bank_account_id", None)
+    bank_state = resolve_payment_bank_state(
+        db,
+        bank_account_id=getattr(item, "bank_account_id", None),
+        counterparty_iban=getattr(item, "counterparty_iban", None),
+        counterparty_bic=getattr(item, "counterparty_bic", None),
+        account_holder_name=getattr(item, "account_holder_name", None),
+        entity_kind=entity_kind,
+        entity_id=entity_id,
+        suggested_bank_account=getattr(item, "suggested_bank_account", None),
+    )
+    bank_account_id = bank_state.bank_account_id or getattr(item, "bank_account_id", None)
     invoice_id = getattr(item, "invoice_id", None)
     invoice_nr = str(getattr(item, "invoice_nr_extracted", "") or "").strip()
     matching_status = str(getattr(item, "matching_status", "") or "").strip()
-    blocking = [str(x) for x in (getattr(item, "blocking_reasons", None) or [])]
+    blocking = sanitize_payment_blocking_reasons(getattr(item, "blocking_reasons", None))
     entscheidung = read_entscheidung(item)
     invoice_conflict = bool(entscheidung.get("invoice_entity_conflict"))
     prematch_contact_id = entscheidung.get("prematch_contact_id")
@@ -220,6 +317,8 @@ def build_payment_matching_preview(item: PaymentsStageItem) -> dict[str, Any]:
     invoice_hint = bool(invoice_nr) or invoice_signal in {"match", "conflict", "pending"} or "invoice" in " ".join(blocking).lower()
     invoice_optional = not invoice_hint
     invoice_ok = bool(invoice_id) if not invoice_optional else True
+    posting_account = str(getattr(item, "bb_posting_account", "") or entscheidung.get("bb_posting_account") or "").strip()
+    posting_source = entscheidung.get("bb_posting_account_source")
 
     field_status: dict[str, str] = {
         "entity_kind": "match" if entity_kind_ok else "no_match",
@@ -227,8 +326,9 @@ def build_payment_matching_preview(item: PaymentsStageItem) -> dict[str, Any]:
         "prematch_contact_id": (
             "match" if contact_ok else ("pending" if contact_required and entity_id_ok else "none")
         ),
-        "bank_account_id": "match" if bank_ok else ("pending" if item.suggested_bank_account else "no_match"),
+        "bank_account_id": "match" if bank_ok else ("pending" if bank_state.is_known_in_db or item.suggested_bank_account else "no_match"),
         "invoice_id": "none" if invoice_optional else ("match" if invoice_ok else "pending"),
+        "bb_posting_account": "match" if posting_account else "pending",
     }
 
     if invoice_conflict:
@@ -250,8 +350,6 @@ def build_payment_matching_preview(item: PaymentsStageItem) -> dict[str, Any]:
         match_gaps.append("entity_missing")
     if contact_required and not contact_ok:
         match_gaps.append("prematch_contact_missing")
-    if not bank_ok:
-        match_gaps.append("bank_account_missing")
     if not invoice_optional and not invoice_ok:
         match_gaps.append("invoice_missing")
     if invoice_conflict:
@@ -268,7 +366,7 @@ def build_payment_matching_preview(item: PaymentsStageItem) -> dict[str, Any]:
     match_percent = _percent_from_field_status(
         field_status,
         list(PAYMENT_MATCH_KEYS),
-        optional_keys=["invoice_id"] if invoice_optional else [],
+        optional_keys=(["invoice_id"] if invoice_optional else []) + ["bank_account_id"],
     )
     entity_percent = _percent_from_field_status(field_status, entity_keys)
     contact_percent = _percent_from_field_status(field_status, contact_keys) if contact_keys else 100
@@ -298,8 +396,10 @@ def build_payment_matching_preview(item: PaymentsStageItem) -> dict[str, Any]:
         "invoice_percent": invoice_percent,
         "match_score": float(match_score) if match_score is not None else None,
         "match_source": entscheidung.get("match_source"),
-        "commit_eligible": bool(getattr(item, "commit_eligible", False)),
+        "commit_eligible": payment_commit_eligible(item, blocking_reasons=blocking),
         "invoice_optional": invoice_optional,
+        "bb_posting_account": posting_account or None,
+        "bb_posting_account_source": posting_source,
     }
 
 

@@ -17,6 +17,8 @@ class MandantBase(BaseModel):
     status: str = Field(default="active", max_length=32)
     notes: str | None = Field(default=None, max_length=20000)
     email_domain: str | None = Field(default=None, max_length=255)
+    owner_first_name: str | None = Field(default=None, max_length=255)
+    owner_last_name: str | None = Field(default=None, max_length=255)
 
 
 class MandantCreate(MandantBase):
@@ -33,6 +35,8 @@ class MandantUpdate(BaseModel):
     status: str | None = Field(default=None, max_length=32)
     notes: str | None = Field(default=None, max_length=20000)
     email_domain: str | None = Field(default=None, max_length=255)
+    owner_first_name: str | None = Field(default=None, max_length=255)
+    owner_last_name: str | None = Field(default=None, max_length=255)
 
 
 class MandantRead(MandantBase):

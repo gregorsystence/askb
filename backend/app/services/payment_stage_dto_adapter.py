@@ -133,5 +133,5 @@ def build_payment_classification_bundle(db: Session, item: PaymentsStageItem) ->
         entscheidung=entscheidung,
         ziel=ziel,
         matching_reasons=compose_matching_reasons_for_api(item),
-        payment_matching_preview=build_payment_matching_preview(item),
+        payment_matching_preview=build_payment_matching_preview(db, item),
     )

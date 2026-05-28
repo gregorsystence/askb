@@ -7,7 +7,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from app.services.ocr_fallback import run_scan_ocr_fallback, should_run_vision, text_is_usable
+from app.services.ocr_fallback import (
+    pdf_textlayer_looks_garbled,
+    run_scan_ocr_fallback,
+    should_run_vision,
+    text_is_usable,
+)
 from app.services.text_extraction import (
     extract_text_from_pdf_bytes,
     translate_to_german,
@@ -40,6 +45,9 @@ def read_pdf_for_classification(
     flags: list[str] = []
     text_original = (extract_text_from_pdf_bytes(pdf_bytes) or "")[:max_chars]
     text_german: str | None = None
+
+    if pdf_textlayer_looks_garbled(text_original):
+        flags.append("pdf_textlayer_garbage")
 
     if text_is_usable(
         text_original,

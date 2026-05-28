@@ -49,6 +49,8 @@ class PaymentCsvReferenceRead(BaseModel):
     amount: float | None = None
     counterparty_name: str | None = None
     counterparty_iban: str | None = None
+    account_holder_name: str | None = None
+    own_account_label: str | None = None
     match_status: str
     match_method: str | None = None
     match_confidence: float | None = None
@@ -58,6 +60,43 @@ class PaymentCsvReferenceRead(BaseModel):
     matched_account_payment_id: str | None = None
     candidate_confidence: float | None = None
     candidate_notes: str | None = None
+
+
+class PaymentBankAccountDisplay(BaseModel):
+    """Resolved banking_accounts row for stage list (linked / recorded / missing)."""
+    status: str
+    bank_account_id: str | None = None
+    iban: str | None = None
+    bankname: str | None = None
+    bic: str | None = None
+    account_holder_name: str | None = None
+    owner_kind: str | None = None
+    owner_matches_entity: bool = False
+    source: str | None = None
+
+
+class PaymentOwnBankDisplay(BaseModel):
+    bankname: str | None = None
+    iban: str | None = None
+    account_holder_name: str | None = None
+    mandant_id: UUID | None = None
+    mandant_label: str | None = None
+    own_bank_account_id: UUID | None = None
+
+
+class PaymentBbStatusResponse(BaseModel):
+    bb_reachable: bool = False
+    bb_configured: bool = False
+    bb_error: str | None = None
+    pending: int = 0
+    staged: int = 0
+    committed: int = 0
+    error: int = 0
+    queue_total: int = 0
+    last_sync_at: datetime | None = None
+    last_sync_error: str | None = None
+    last_seen: int = 0
+    last_inserted: int = 0
 
 
 class PaymentQueueStatsResponse(BaseModel):
@@ -118,12 +157,16 @@ class PaymentStageItemRead(BaseModel):
     own_iban: str | None = None
     own_bic: str | None = None
     own_account_holder: str | None = None
+    own_bank_account_id: UUID | None = None
+    mandant_id: UUID | None = None
+    own_bank_display: PaymentOwnBankDisplay | None = None
     entity_kind: str | None
     entity_id: UUID | None
     entity_label: str | None = None
     entity_role: str | None
     bank_account_id: UUID | None
     bank_account_status: str | None = None
+    bank_account_display: PaymentBankAccountDisplay | None = None
     invoice_id: UUID | None = None
     invoice_nr_extracted: str | None = None
     invoice_match_confidence: Decimal | None = None
@@ -192,6 +235,7 @@ class PaymentRunLiveLogRead(BaseModel):
     total_inserted: int
     total_failed: int = 0
     last_error: str | None = None
+    currently_processing_queue_id: UUID | None = None
     items: list[PaymentStageItemRead]
 
 
@@ -218,6 +262,11 @@ class PaymentListItemRead(BaseModel):
     entity_kind: str | None
     entity_id: UUID | None
     account_holder_name: str | None = None
+    own_iban: str | None = None
+    own_account_holder: str | None = None
+    own_bank_account_id: UUID | None = None
+    mandant_id: UUID | None = None
+    own_bank_display: PaymentOwnBankDisplay | None = None
     invoice_nr_extracted: str | None = None
     bb_posting_account: str | None = None
     matching_status: str
@@ -247,6 +296,7 @@ class PaymentCommitItemResult(BaseModel):
 
 class PaymentCommitBatchResponse(BaseModel):
     committed: int
+    already_committed: int = 0
     skipped: int
     errors: list[str]
     item_results: list[PaymentCommitItemResult] = Field(default_factory=list)

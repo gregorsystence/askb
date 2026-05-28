@@ -1232,6 +1232,132 @@ def customer_recipient_db_fields(customer: Any) -> dict[str, Any]:
     }
 
 
+def _party_field_has_value(value: Any) -> bool:
+    if value is None:
+        return False
+    return bool(str(value).strip())
+
+
+def _party_fields_have_meaningful_data(fields: dict[str, Any] | None, *, role: str) -> bool:
+    """True when at least one display-relevant party field is non-empty."""
+    party = dict(fields or {})
+    prefix = "sender_" if str(role or "").strip().lower() == "sender" else "recipient_"
+    if _party_field_has_value(party.get(f"{prefix}company")):
+        return True
+    if _party_field_has_value(party.get(f"{prefix}name")):
+        return True
+    if _party_field_has_value(party.get(f"{prefix}email")):
+        return True
+    if _party_field_has_value(party.get(f"{prefix}street")) and _party_field_has_value(party.get(f"{prefix}plz")):
+        return True
+    if _party_field_has_value(party.get(f"{prefix}plz")) and _party_field_has_value(party.get(f"{prefix}city")):
+        return True
+    return False
+
+
+def _merge_empty_party_fields(
+    base: dict[str, Any] | None,
+    supplement: dict[str, Any] | None,
+    *,
+    role: str,
+) -> dict[str, Any]:
+    """Fill empty role-prefixed keys in base from supplement (buzzword OCR / text match)."""
+    out = dict(base or {})
+    prefix = "sender_" if str(role or "").strip().lower() == "sender" else "recipient_"
+    for key, value in dict(supplement or {}).items():
+        if not str(key).startswith(prefix):
+            continue
+        if _party_field_has_value(out.get(key)):
+            continue
+        if _party_field_has_value(value):
+            out[key] = value
+    return out
+
+
+def _enrich_recipient_after_db_match(
+    db: Session,
+    *,
+    mandant: Any | None,
+    recipient_db: dict[str, Any],
+    meta: dict[str, Any],
+    invoice_text: str,
+    ocr_party: dict[str, Any] | None,
+) -> tuple[Any | None, dict[str, Any], dict[str, Any]]:
+    """When mandant matched from DB/email but recipient columns are empty, enrich from buzzwords/text."""
+    ocr = dict(ocr_party or {})
+    enriched = _merge_empty_party_fields(recipient_db, ocr, role="recipient")
+    out_meta = dict(meta)
+    if enriched != recipient_db:
+        out_meta["buzzword_ocr_enriched"] = True
+    if _party_fields_have_meaningful_data(enriched, role="recipient"):
+        return mandant, enriched, out_meta
+
+    text_mandant, text_recipient, text_meta = resolve_validated_mandant_recipient(
+        db,
+        invoice_text=invoice_text,
+        ocr_party=ocr,
+    )
+    if text_mandant is None:
+        return mandant, enriched, out_meta
+    if mandant is not None and str(text_mandant.id) != str(mandant.id):
+        out_meta["text_match_skipped_mandant_lock"] = str(text_mandant.id)
+        enriched = _merge_empty_party_fields(enriched, text_recipient, role="recipient")
+        return mandant, enriched, out_meta
+    resolved_mandant = mandant or text_mandant
+    enriched = _merge_empty_party_fields(enriched, text_recipient, role="recipient")
+    out_meta = {**out_meta, **text_meta, "enriched_from": "invoice_text_buzzword"}
+    return resolved_mandant, enriched, out_meta
+
+
+def _enrich_sender_after_db_match(
+    db: Session,
+    *,
+    entity_kind: str,
+    locked_entity_id: str | None,
+    sender_fields: dict[str, Any],
+    match_meta: dict[str, Any],
+    invoice_text: str,
+    ocr_party: dict[str, Any] | None,
+    filename_hint: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """When sender entity matched from DB but columns are empty, enrich from buzzwords/text."""
+    ocr = dict(ocr_party or {})
+    enriched = _merge_empty_party_fields(sender_fields, ocr, role="sender")
+    out_meta = dict(match_meta)
+    if enriched != sender_fields:
+        out_meta["buzzword_ocr_enriched"] = True
+    if _party_fields_have_meaningful_data(enriched, role="sender"):
+        return enriched, out_meta
+
+    kind = str(entity_kind or "").strip()
+    text_entity = None
+    text_sender: dict[str, Any] = {}
+    text_meta: dict[str, Any] = {}
+    if kind == "subunternehmer":
+        text_entity, text_sender, text_meta = resolve_validated_contractor_sender(
+            db,
+            invoice_text=invoice_text,
+            ocr_party=ocr,
+            filename_hint=filename_hint,
+        )
+    elif kind == "lieferant":
+        text_entity, text_sender, text_meta = resolve_validated_supplier_sender(
+            db,
+            invoice_text=invoice_text,
+            ocr_party=ocr,
+        )
+
+    if text_entity is not None and locked_entity_id and str(text_entity.id) != str(locked_entity_id):
+        out_meta["text_match_skipped_entity_lock"] = str(text_entity.id)
+        enriched = _merge_empty_party_fields(enriched, text_sender, role="sender")
+        return enriched, out_meta
+
+    enriched = _merge_empty_party_fields(enriched, text_sender, role="sender")
+    if text_meta:
+        out_meta = {**out_meta, **text_meta, "enriched_from": "invoice_text_buzzword"}
+    return enriched, out_meta
+
+
 def _field_token_in_invoice_text(invoice_text: str, value: str | None) -> bool:
     token = _normalize_name_token(value)
     blob = _normalize_name_token(invoice_text)
@@ -1866,9 +1992,11 @@ def resolve_invoice_parties(
     invoice_type: str,
     ocr_party: dict[str, Any] | None = None,
     matching_context: dict[str, Any] | None = None,
+    filename_hint: str | None = None,
 ) -> dict[str, Any]:
     """Orchestrate party resolution for incoming vs outgoing invoice preview/commit."""
     ctx = dict(matching_context or {})
+    ocr = dict(ocr_party or {})
     direction = str(ctx.get("direction") or "").strip().lower()
     resolved_type = str(invoice_type or "").strip().lower()
     if resolved_type != "outgoing" and direction == "sent":
@@ -1881,14 +2009,32 @@ def resolve_invoice_parties(
             sender_email=getattr(item, "sender_email", None),
             invoice_text=invoice_text,
         )
+        sender_db = _merge_empty_party_fields(sender_db, ocr, role="sender")
         sender_db, sender_flags = validate_party_fields_against_text(sender_db, invoice_text, role="sender")
         customer, recipient_db, customer_meta = resolve_validated_customer_recipient(
             db,
             invoice_text=invoice_text,
             counterparty_emails=list(ctx.get("counterparty_emails") or []),
             mailbox=getattr(item, "mailbox", None),
-            ocr_party=ocr_party,
+            ocr_party=ocr,
         )
+        if customer is not None and not _party_fields_have_meaningful_data(recipient_db, role="recipient"):
+            recipient_db = _merge_empty_party_fields(recipient_db, ocr, role="recipient")
+            if not _party_fields_have_meaningful_data(recipient_db, role="recipient"):
+                text_customer, text_meta = find_best_customer_by_invoice_text(
+                    db,
+                    invoice_text=invoice_text,
+                    ocr_party=ocr,
+                )
+                if text_customer is not None and str(text_customer.id) == str(customer.id):
+                    recipient_db = _merge_empty_party_fields(
+                        recipient_db,
+                        customer_recipient_db_fields(text_customer),
+                        role="recipient",
+                    )
+                    customer_meta = {**customer_meta, **text_meta, "enriched_from": "invoice_text_buzzword"}
+                elif text_customer is not None:
+                    customer_meta = {**customer_meta, "text_match_skipped_customer_lock": str(text_customer.id)}
         recipient_db, recipient_flags = validate_party_fields_against_text(recipient_db, invoice_text, role="recipient")
         return {
             "invoice_type": "outgoing",
@@ -1907,12 +2053,12 @@ def resolve_invoice_parties(
     mail_sender = str(getattr(item, "sender_email", "") or "").strip()
     if is_thomas_baeumel_mail_sender(mail_sender) and not invoice_mentions_thomas_baeumel_or_askb_party(
         invoice_text,
-        ocr_party,
+        ocr,
     ):
         return resolve_thomas_baeumel_proxy_invoice_parties(
             db,
             invoice_text=invoice_text,
-            ocr_party=ocr_party,
+            ocr_party=ocr,
         )
 
     mandant, recipient_db, meta = resolve_mandant_recipient_by_email(
@@ -1925,13 +2071,24 @@ def resolve_invoice_parties(
         mandant, recipient_db, meta = resolve_validated_mandant_recipient(
             db,
             invoice_text=invoice_text,
-            ocr_party=ocr_party,
+            ocr_party=ocr,
         )
+    elif not _party_fields_have_meaningful_data(recipient_db, role="recipient"):
+        mandant, recipient_db, meta = _enrich_recipient_after_db_match(
+            db,
+            mandant=mandant,
+            recipient_db=recipient_db,
+            meta=meta,
+            invoice_text=invoice_text,
+            ocr_party=ocr,
+        )
+    recipient_db = _merge_empty_party_fields(recipient_db, ocr, role="recipient")
     recipient_db, recipient_flags = validate_party_fields_against_text(recipient_db, invoice_text, role="recipient")
     sender_fields: dict[str, Any] = {}
     contractor_match_meta: dict[str, Any] = {"score": 0, "reasons": [], "validated": False}
     entity_kind = str(getattr(item, "entity_kind", "") or "").strip()
     identity_source = str(ctx.get("identity_source") or "").strip().lower()
+    locked_sender_id: str | None = None
     if entity_kind == "subunternehmer":
         contractor_id = resolve_subcontractor_contractor_id(
             db,
@@ -1943,23 +2100,73 @@ def resolve_invoice_parties(
 
             contractor = db.get(Contractor, contractor_id)
             if contractor is not None and contractor.deleted_at is None:
+                locked_sender_id = str(contractor.id)
                 sender_fields = contractor_sender_db_fields(contractor)
                 contractor_match_meta = {
                     "score": 99,
                     "reasons": ["prematch_contractor_db"],
                     "validated": True,
                 }
-        if not sender_fields and identity_source != "exact_email":
-            _matched_contractor, sender_fields, contractor_match_meta = resolve_validated_contractor_sender(
+        if not _party_fields_have_meaningful_data(sender_fields, role="sender"):
+            sender_fields, contractor_match_meta = _enrich_sender_after_db_match(
                 db,
+                entity_kind=entity_kind,
+                locked_entity_id=locked_sender_id,
+                sender_fields=sender_fields,
+                match_meta=contractor_match_meta,
                 invoice_text=invoice_text,
-                ocr_party=ocr_party,
+                ocr_party=ocr,
+                filename_hint=filename_hint,
             )
-        elif identity_source == "exact_email" and sender_fields:
+        elif identity_source == "exact_email" and _party_fields_have_meaningful_data(sender_fields, role="sender"):
             contractor_match_meta = {
                 **contractor_match_meta,
                 "reasons": list(dict(contractor_match_meta).get("reasons") or []) + ["exact_email_db_sender_lock"],
             }
+        sender_fields = _merge_empty_party_fields(sender_fields, ocr, role="sender")
+        if sender_fields:
+            sender_fields, sender_flags = validate_party_fields_against_text(
+                sender_fields, invoice_text, role="sender"
+            )
+            recipient_flags.extend(sender_flags)
+    elif entity_kind == "lieferant":
+        from uuid import UUID
+
+        from app.models.supplier import Supplier
+
+        supplier_id_raw = str(getattr(item, "prematch_entity_id", "") or "").strip()
+        supplier = None
+        try:
+            supplier_uuid = UUID(supplier_id_raw) if supplier_id_raw else None
+        except (ValueError, TypeError):
+            supplier_uuid = None
+        if supplier_uuid is not None:
+            supplier = db.get(Supplier, supplier_uuid)
+            if supplier is not None and supplier.deleted_at is None:
+                locked_sender_id = str(supplier.id)
+                sender_fields = supplier_sender_db_fields(supplier)
+                contractor_match_meta = {
+                    "score": 99,
+                    "reasons": ["prematch_supplier_db"],
+                    "validated": True,
+                }
+        if not _party_fields_have_meaningful_data(sender_fields, role="sender"):
+            sender_fields, contractor_match_meta = _enrich_sender_after_db_match(
+                db,
+                entity_kind=entity_kind,
+                locked_entity_id=locked_sender_id,
+                sender_fields=sender_fields,
+                match_meta=contractor_match_meta,
+                invoice_text=invoice_text,
+                ocr_party=ocr,
+                filename_hint=filename_hint,
+            )
+        elif identity_source == "exact_email" and _party_fields_have_meaningful_data(sender_fields, role="sender"):
+            contractor_match_meta = {
+                **contractor_match_meta,
+                "reasons": list(dict(contractor_match_meta).get("reasons") or []) + ["exact_email_db_sender_lock"],
+            }
+        sender_fields = _merge_empty_party_fields(sender_fields, ocr, role="sender")
         if sender_fields:
             sender_fields, sender_flags = validate_party_fields_against_text(
                 sender_fields, invoice_text, role="sender"

@@ -53,7 +53,8 @@ class Settings(BaseSettings):
     ms_graph_root_path: str = "/"
     ms_graph_mailbox_user: str = "kai@askb.eu"
     ms_graph_mail_folder_scope_mode: str = "allowlist"
-    ms_graph_mail_folder_allowlist: str = "Posteingang,polnische mitarbeiter,Rene Eisner,Gesendete Elemente,Sent Items"
+    ms_graph_mail_folder_allowlist: str = "Posteingang,polnische mitarbeiter,Rene Eisner"
+    ms_graph_mail_folder_blocklist: str = "Postausgang,Gesendete Elemente,Sent Items,Sent"
 
     openai_api_key: str | None = None
     openai_model: str = "gpt-4o-mini"
@@ -95,6 +96,10 @@ class Settings(BaseSettings):
     @property
     def ms_graph_mail_folder_allowlist_names(self) -> list[str]:
         return [o.strip() for o in self.ms_graph_mail_folder_allowlist.split(",") if o.strip()]
+
+    @property
+    def ms_graph_mail_folder_blocklist_names(self) -> list[str]:
+        return [o.strip() for o in self.ms_graph_mail_folder_blocklist.split(",") if o.strip()]
 
 
 @lru_cache(maxsize=1)

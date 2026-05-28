@@ -1,0 +1,55 @@
+{
+  "dry_run": false,
+  "seed": {
+    "kai_other_contact_id": "be4fafcd-f773-4038-ad3d-800cb763d72c",
+    "accounts": [
+      {
+        "bankname": "N26 Bank (Hauptkonto)",
+        "iban": null,
+        "owner_kind": "mandant",
+        "id": "395afd6c-52b3-4d48-a20c-8bcfb69d7f2a"
+      },
+      {
+        "bankname": "Deutsche Kreditbank (Geschäft)",
+        "iban": "DE22120300001072060518",
+        "owner_kind": "mandant",
+        "id": "85d2d85d-aab2-492a-bfc4-d2bf41de6073"
+      },
+      {
+        "bankname": "Sparkasse (privat)",
+        "iban": "DE75500240246381060801",
+        "owner_kind": "other_contact",
+        "id": "fc11e780-6f7b-4def-b69c-2e15ad4db990"
+      },
+      {
+        "bankname": "Santander Consumer (privat)",
+        "iban": "DE37100101780571790649",
+        "owner_kind": "other_contact",
+        "id": "3fc86e6d-084b-478c-98db-d0d6b0c8af67"
+      },
+      {
+        "bankname": "DKB Darlehen (privat)",
+        "iban": "DE75120300006704607743",
+        "owner_kind": "other_contact",
+        "id": "7c752e63-0ee9-4d3e-aaf3-08c73df5eec8"
+      }
+    ]
+  },
+  "committed": {
+    "total": 181,
+    "n26": 180,
+    "profile_n26_db": 180,
+    "updated": 2,
+    "already_ok": 178,
+    "unresolved": 1,
+    "unresolved_samples": [
+      {
+        "id": "9312b377-8f89-44da-813f-eb99fc41f432",
+        "booking_date": "2025-09-24",
+        "amount": 10000.0,
+        "counterparty": "Kai Bischoff",
+        "bb_external_id": "1376"
+      }
+    ]
+  }
+}

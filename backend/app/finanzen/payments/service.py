@@ -10,21 +10,27 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.db import SessionLocal
+from app.services.payment_bank_state import resolve_payment_bank_state, sync_stage_item_bank_link
+from app.services.payment_posting_match import sync_stage_item_posting_account
 from app.models.banking_account import BankingAccount
 from app.models.contractor import Contractor
 from app.models.customer import Customer
 from app.models.finanzen import (
     AccountPayment,
     PaymentToClassify,
+    PaymentsCsvReference,
     PaymentsImportState,
     PaymentsStageItem,
     PaymentsStageRun,
 )
 from app.models.mandant import Mandant
+from app.models.other_contact import OtherContact
 from app.models.supplier import Supplier
 from app.schemas.finanzen.payments import (
+    PaymentBbStatusResponse,
     PaymentListItemRead,
     PaymentMatchCandidateRead,
+    PaymentOwnBankDisplay,
     PaymentQueueErrorItem,
     PaymentQueuePreviewItem,
     PaymentQueueStatsResponse,
@@ -40,10 +46,20 @@ from app.services.payment_stage_dto_adapter import build_payment_classification_
 from app.services.payment_stage_matching_contract import (
     build_payment_matching_preview,
     compose_matching_reasons_for_api,
+    payment_commit_eligible,
     read_entscheidung,
+    sanitize_payment_blocking_reasons,
     write_entscheidung,
 )
-from app.services.payments_stage import classify_queue_row, commit_payment_classification, reclassify_stage_item
+from app.services.payments_stage import (
+    classify_queue_row,
+    commit_payment_classification,
+    find_existing_committed_payment,
+    reclassify_stage_item,
+    sync_payment_own_house_bank,
+)
+from app.finanzen.payments.sync_bb import SOURCE
+from app.services.buchhaltungsbutler_sync.actions import preflight
 from app.finanzen.payments.csv_reference_match import (
     csv_cross_reference_stats,
     csv_reference_to_summary,
@@ -52,8 +68,6 @@ from app.finanzen.payments.csv_reference_match import (
     manual_link_csv_to_queue,
     rematch_unmatched_csv_references,
 )
-
-SOURCE = "buchhaltungsbutler"
 
 
 def _parse_date(value: str | None) -> date | None:
@@ -120,6 +134,16 @@ def _entity_label(db: Session, entity_kind: str | None, entity_id: UUID | None) 
     if entity_kind == "mandant":
         row = db.get(Mandant, entity_id)
         return row.company_name if row else None
+    if entity_kind == "other_contact":
+        row = db.get(OtherContact, entity_id)
+        if not row:
+            return None
+        return row.contact_label or row.firma or row.email
+    if entity_kind == "finanzamt":
+        from app.models.finanzen import Finanzamt
+
+        row = db.get(Finanzamt, entity_id)
+        return (row.name or row.company) if row else None
     return None
 
 
@@ -131,9 +155,49 @@ def _owner_kind_matches(entity_kind: str | None, owner_kind: str | None) -> bool
         "lieferant": {"lieferant", "supplier"},
         "subunternehmer": {"subunternehmer", "contractor"},
         "mandant": {"mandant"},
+        "other_contact": {"other_contact"},
     }
-    allowed = kind_map.get(entity_kind, set())
+    allowed = kind_map.get(str(entity_kind).strip().lower(), set())
     return str(owner_kind).lower() in allowed
+
+
+def _entity_bank_owner_kinds(entity_kind: str | None) -> tuple[str, ...]:
+    kind = str(entity_kind or "").strip().lower()
+    mapping = {
+        "subunternehmer": ("subunternehmer", "contractor"),
+        "lieferant": ("lieferant", "supplier"),
+        "kunde": ("kunde", "customer"),
+        "mandant": ("mandant",),
+        "other_contact": ("other_contact",),
+    }
+    return mapping.get(kind, (kind,)) if kind else tuple()
+
+
+def _resolve_bank_account_display(db: Session, item: PaymentsStageItem) -> dict | None:
+    state = resolve_payment_bank_state(
+        db,
+        bank_account_id=item.bank_account_id,
+        counterparty_iban=item.counterparty_iban,
+        counterparty_bic=item.counterparty_bic,
+        account_holder_name=item.account_holder_name,
+        entity_kind=item.entity_kind,
+        entity_id=item.entity_id,
+        suggested_bank_account=item.suggested_bank_account if isinstance(item.suggested_bank_account, dict) else None,
+    )
+    return state.display
+
+
+def _bank_status_from_display(item: PaymentsStageItem, display: dict | None) -> str:
+    if item.bank_account_id:
+        return "linked"
+    status = str((display or {}).get("status") or "")
+    if status in {"linked", "recorded", "entity_recorded"}:
+        return "linked" if status == "linked" else "recorded"
+    if status == "missing":
+        return "suggested"
+    if item.suggested_bank_account:
+        return "suggested"
+    return "missing"
 
 
 def _validate_bank_owner(db: Session, *, bank_account_id: UUID, entity_kind: str | None, entity_id: UUID | None) -> None:
@@ -171,7 +235,23 @@ def _entscheidung_dict(item: PaymentsStageItem) -> dict:
     return read_entscheidung(item)
 
 
+def _repair_stale_stage_matching(db: Session, item: PaymentsStageItem) -> None:
+    """Persist bank link + Buchungskonto + house bank + commit gate from UI resolvers."""
+    if item.deleted_at is not None:
+        return
+    sync_stage_item_bank_link(db, item)
+    sync_stage_item_posting_account(db, item)
+    sync_payment_own_house_bank(db, item)
+    item.blocking_reasons = sanitize_payment_blocking_reasons(item.blocking_reasons) or None
+    item.commit_eligible = payment_commit_eligible(item)
+
+
+def _repair_stale_bank_link(db: Session, item: PaymentsStageItem) -> None:
+    _repair_stale_stage_matching(db, item)
+
+
 def _stage_item_to_read(db: Session, item: PaymentsStageItem, *, queue_error: str | None = None) -> PaymentStageItemRead:
+    _repair_stale_bank_link(db, item)
     signals = item.field_signals or {}
     entscheidung = _entscheidung_dict(item)
     entity_match = signals.get("entity_match")
@@ -184,12 +264,13 @@ def _stage_item_to_read(db: Session, item: PaymentsStageItem, *, queue_error: st
         candidates = _match_candidates_from_item(item)
         if candidates:
             match_score = candidates[0].score
-    bank_status = "linked" if item.bank_account_id else ("suggested" if item.suggested_bank_account else "missing")
+    bank_display = _resolve_bank_account_display(db, item)
+    bank_status = _bank_status_from_display(item, bank_display)
     match_source = entscheidung.get("match_source")
     if not match_source and isinstance(item.matching_reasons, dict):
         match_source = item.matching_reasons.get("match_source")
     review_complete = bool(item.entity_kind and item.entity_id and item.bank_account_id)
-    payment_preview = build_payment_matching_preview(item)
+    payment_preview = build_payment_matching_preview(db, item)
     csv_ref = get_linked_csv_reference(db, queue_id=item.queue_id, bb_payload=item.bb_payload)
     csv_summary = csv_reference_to_summary(csv_ref) if csv_ref else None
     csv_candidates: list[dict] = []
@@ -197,16 +278,29 @@ def _stage_item_to_read(db: Session, item: PaymentsStageItem, *, queue_error: st
         queue_row = db.get(PaymentToClassify, item.queue_id)
         if queue_row:
             csv_candidates = find_csv_candidates_for_queue(db, queue_row, limit=5)
+    cleaned_blocking = sanitize_payment_blocking_reasons(item.blocking_reasons)
+    commit_eligible = payment_commit_eligible(item, blocking_reasons=cleaned_blocking)
+    effective_bank_id = item.bank_account_id
+    if not effective_bank_id and bank_display and bank_display.get("bank_account_id"):
+        try:
+            effective_bank_id = UUID(str(bank_display["bank_account_id"]))
+        except (ValueError, TypeError):
+            effective_bank_id = None
     data = PaymentStageItemRead.model_validate(item)
     return data.model_copy(
         update={
             "entity_label": _entity_label(db, item.entity_kind, item.entity_id),
+            "own_bank_display": _own_bank_display(db, item),
             "match_score": float(match_score) if match_score is not None else payment_preview.get("match_score"),
             "bank_account_status": bank_status,
+            "bank_account_display": bank_display,
             "last_error": queue_error,
             "match_candidates": _match_candidates_from_item(item),
             "match_source": match_source,
             "review_complete": review_complete,
+            "commit_eligible": commit_eligible,
+            "blocking_reasons": cleaned_blocking or None,
+            "bank_account_id": str(effective_bank_id) if effective_bank_id else None,
             "matching_reasons": compose_matching_reasons_for_api(item),
             "payment_matching_preview": payment_preview,
             "csv_reference": csv_summary,
@@ -277,6 +371,32 @@ def get_payment_queue_stats(
         csv_conflict=csv_stats["csv_conflict"],
         bb_with_csv_match=csv_stats["bb_with_csv_match"],
         bb_without_csv_match=csv_stats["bb_without_csv_match"],
+    )
+
+
+def get_payment_bb_status(db: Session) -> PaymentBbStatusResponse:
+    stats = get_payment_queue_stats(db, preview_limit=0)
+    state = db.execute(
+        select(PaymentsImportState).where(PaymentsImportState.source == SOURCE)
+    ).scalar_one_or_none()
+    meta = dict(state.meta or {}) if state else {}
+    queue_total = int(
+        db.execute(select(func.count()).select_from(PaymentToClassify)).scalar_one() or 0
+    )
+    pf = preflight(db)
+    return PaymentBbStatusResponse(
+        bb_reachable=bool(pf.get("reachable")),
+        bb_configured=bool(pf.get("configured")),
+        bb_error=pf.get("error") or (state.last_error if state else None),
+        pending=stats.pending,
+        staged=stats.staged,
+        committed=stats.committed,
+        error=stats.error,
+        queue_total=queue_total,
+        last_sync_at=stats.last_synced_at,
+        last_sync_error=stats.last_sync_error,
+        last_seen=int(meta.get("last_seen") or 0),
+        last_inserted=int(meta.get("last_inserted") or 0),
     )
 
 
@@ -487,6 +607,43 @@ def list_active_payment_runs(db: Session) -> dict:
     }
 
 
+def get_payment_reconnect_candidate(db: Session) -> dict:
+    """Prefer active runs; else latest done run that still has commit-eligible stage rows."""
+    active = list_active_payment_runs(db)
+    if active["count"] > 0:
+        return {"run_id": active["runs"][0]["run_id"], "status": active["runs"][0]["status"], "source": "active"}
+
+    row = db.execute(
+        select(PaymentsStageRun)
+        .join(PaymentsStageItem, PaymentsStageItem.run_id == PaymentsStageRun.id)
+        .where(
+            PaymentsStageRun.deleted_at.is_(None),
+            PaymentsStageRun.status.in_(["done", "paused", "cancelled", "error"]),
+            PaymentsStageItem.deleted_at.is_(None),
+            PaymentsStageItem.commit_eligible.is_(True),
+        )
+        .order_by(PaymentsStageRun.finished_at.desc().nullslast(), PaymentsStageRun.started_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if row is None:
+        return {"run_id": None, "status": None, "source": "none"}
+    pending = db.execute(
+        select(func.count())
+        .select_from(PaymentsStageItem)
+        .where(
+            PaymentsStageItem.run_id == row.id,
+            PaymentsStageItem.deleted_at.is_(None),
+            PaymentsStageItem.commit_eligible.is_(True),
+        )
+    ).scalar_one()
+    return {
+        "run_id": str(row.id),
+        "status": row.status,
+        "source": "done_with_pending",
+        "pending_commit": int(pending or 0),
+    }
+
+
 def cancel_running_payment_runs(db: Session) -> dict:
     rows = db.execute(
         select(PaymentsStageRun).where(
@@ -530,6 +687,8 @@ def get_payment_run_live_log(db: Session, *, run_id: UUID, limit: int = 150) -> 
                 q = db.get(PaymentToClassify, item.queue_id)
                 if q and q.last_error:
                     queue_errors[item.id] = q.last_error
+    progress = get_payment_run_progress(db, run_id=run_id)
+    current_queue_id = progress.current_row.queue_id if progress.current_row else None
     return PaymentRunLiveLogRead(
         run_id=run.id,
         status=run.status,
@@ -537,6 +696,7 @@ def get_payment_run_live_log(db: Session, *, run_id: UUID, limit: int = 150) -> 
         total_inserted=run.total_inserted,
         total_failed=run.total_failed,
         last_error=run.last_error,
+        currently_processing_queue_id=current_queue_id,
         items=[_stage_item_to_read(db, i, queue_error=queue_errors.get(i.id)) for i in items],
     )
 
@@ -576,6 +736,8 @@ def update_payment_stage_item(
         item.entity_kind = entity_kind or None
     if entity_id is not None:
         item.entity_id = entity_id
+    if entity_kind is not None or entity_id is not None:
+        write_entscheidung(item, {"manual_override": True})
     if bank_account_id is not None:
         if bank_account_id and item.entity_kind and item.entity_id:
             _validate_bank_owner(
@@ -589,6 +751,14 @@ def update_payment_stage_item(
         item.invoice_id = invoice_id
     if bb_posting_account is not None:
         item.bb_posting_account = bb_posting_account or None
+        write_entscheidung(
+            item,
+            {
+                "bb_posting_account": item.bb_posting_account,
+                "bb_posting_account_source": "manual",
+                "manual_posting_override": bool(str(bb_posting_account or "").strip()),
+            },
+        )
     if prematch_contact_id is not None or prematch_contact_label is not None:
         write_entscheidung(
             item,
@@ -635,6 +805,7 @@ def commit_payment_batch(db: Session, *, run_id: UUID, item_ids: list[UUID], dry
     if not dry_run and not PAYMENTS_COMMIT_ENABLED:
         return {
             "committed": 0,
+            "already_committed": 0,
             "skipped": len(item_ids) if item_ids else 0,
             "errors": ["payments_commit_disabled"],
             "item_results": [
@@ -646,64 +817,198 @@ def commit_payment_batch(db: Session, *, run_id: UUID, item_ids: list[UUID], dry
         }
     committed = 0
     skipped = 0
+    already = 0
     errors: list[str] = []
     item_results: list[dict] = []
-    stmt = select(PaymentsStageItem).where(
-        PaymentsStageItem.run_id == run_id,
-        PaymentsStageItem.deleted_at.is_(None),
-    )
     if item_ids:
-        stmt = stmt.where(PaymentsStageItem.id.in_(item_ids))
-    rows = db.execute(stmt).scalars().all()
+        rows = db.execute(
+            select(PaymentsStageItem).where(
+                PaymentsStageItem.id.in_(item_ids),
+                PaymentsStageItem.deleted_at.is_(None),
+            )
+        ).scalars().all()
+        rows_by_id = {row.id: row for row in rows}
+        target_ids = list(item_ids)
+    else:
+        rows = db.execute(
+            select(PaymentsStageItem).where(
+                PaymentsStageItem.run_id == run_id,
+                PaymentsStageItem.deleted_at.is_(None),
+            )
+        ).scalars().all()
+        rows_by_id = {row.id: row for row in rows}
+        target_ids = list(rows_by_id.keys())
+
     if dry_run:
         item_results = []
         for row in rows:
             sid = str(row.id)
-            if not row.commit_eligible:
+            sync_stage_item_bank_link(db, row)
+            row.blocking_reasons = sanitize_payment_blocking_reasons(row.blocking_reasons) or None
+            row.commit_eligible = payment_commit_eligible(row)
+            if not payment_commit_eligible(row):
                 item_results.append(
                     {
                         "stage_item_id": sid,
                         "status": "would_skip",
-                        "message": ", ".join(row.blocking_reasons or ["not_eligible"]),
+                        "message": ", ".join(sanitize_payment_blocking_reasons(row.blocking_reasons) or ["not_eligible"]),
                     }
                 )
             else:
-                item_results.append({"stage_item_id": sid, "status": "would_commit", "message": ""})
+                existing = find_existing_committed_payment(
+                    db, stage_item_id=row.id, bb_external_id=row.bb_external_id
+                )
+                if existing:
+                    item_results.append({"stage_item_id": sid, "status": "would_commit", "message": "already_in_db"})
+                else:
+                    item_results.append({"stage_item_id": sid, "status": "would_commit", "message": ""})
         return {
             "committed": 0,
             "skipped": len(rows),
+            "already_committed": 0,
             "errors": [],
             "item_results": item_results,
             "dry_run": True,
             "commit_enabled": PAYMENTS_COMMIT_ENABLED,
         }
-    for row in rows:
-        sid = str(row.id)
-        try:
-            if not row.commit_eligible:
-                skipped += 1
-                msg = ", ".join(row.blocking_reasons or ["not_eligible"])
-                item_results.append({"stage_item_id": sid, "status": "skipped", "message": msg})
-                continue
-            ok = commit_payment_classification(db, row)
-            if ok:
-                committed += 1
-                item_results.append({"stage_item_id": sid, "status": "committed", "message": ""})
+
+    for item_id in target_ids:
+        sid = str(item_id)
+        row = rows_by_id.get(item_id)
+        if row is None:
+            existing = find_existing_committed_payment(db, stage_item_id=item_id, bb_external_id=None)
+            if existing is not None:
+                already += 1
+                item_results.append(
+                    {
+                        "stage_item_id": sid,
+                        "status": "already_committed",
+                        "message": "bereits in banking_account_payments",
+                    }
+                )
             else:
                 skipped += 1
-                item_results.append({"stage_item_id": sid, "status": "skipped", "message": "commit_gate_failed"})
+                item_results.append({"stage_item_id": sid, "status": "skipped", "message": "stage_item_not_found"})
+            continue
+        try:
+            with db.begin_nested():
+                reclassify_stage_item(db, item=row)
+                sync_stage_item_bank_link(db, row)
+                sync_payment_own_house_bank(db, row)
+                row.blocking_reasons = sanitize_payment_blocking_reasons(row.blocking_reasons) or None
+                row.commit_eligible = payment_commit_eligible(row)
+                result = commit_payment_classification(db, row)
+                if result == "committed":
+                    committed += 1
+                    item_results.append({"stage_item_id": sid, "status": "committed", "message": ""})
+                elif result == "already_committed":
+                    already += 1
+                    item_results.append(
+                        {
+                            "stage_item_id": sid,
+                            "status": "already_committed",
+                            "message": "bereits in banking_account_payments",
+                        }
+                    )
+                else:
+                    skipped += 1
+                    msg = ", ".join(sanitize_payment_blocking_reasons(row.blocking_reasons) or ["not_eligible"])
+                    item_results.append({"stage_item_id": sid, "status": "skipped", "message": msg or "commit_gate_failed"})
         except Exception as exc:  # noqa: BLE001
             errors.append(f"{row.id}: {exc}")
             item_results.append({"stage_item_id": sid, "status": "failed", "message": str(exc)})
-    db.commit()
+    try:
+        db.commit()
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        msg = str(exc)
+        errors.append(msg)
+        for entry in item_results:
+            if entry.get("status") in {"committed", "already_committed"}:
+                entry["status"] = "failed"
+                entry["message"] = msg
+        committed = 0
+        already = 0
     return {
         "committed": committed,
+        "already_committed": already,
         "skipped": skipped,
         "errors": errors,
         "item_results": item_results,
         "dry_run": False,
         "commit_enabled": PAYMENTS_COMMIT_ENABLED,
     }
+
+
+def delete_committed_payment(db: Session, *, payment_id: UUID) -> dict:
+    """Soft-delete committed payment and restore linked stage row for re-commit."""
+    payment = db.get(AccountPayment, payment_id)
+    if not payment or payment.deleted_at is not None:
+        raise LookupError("payment_not_found")
+    now = datetime.now(UTC)
+    payment.deleted_at = now
+
+    restored_stage_item_id: UUID | None = None
+    stage_item = db.get(PaymentsStageItem, payment.stage_item_id) if payment.stage_item_id else None
+    if stage_item is not None:
+        stage_item.deleted_at = None
+        reclassify_stage_item(db, item=stage_item)
+        restored_stage_item_id = stage_item.id
+        if stage_item.queue_id:
+            queue = db.get(PaymentToClassify, stage_item.queue_id)
+            if queue:
+                queue.status = "staged"
+                queue.stage_item_id = stage_item.id
+    elif payment.bb_external_id:
+        queue = db.execute(
+            select(PaymentToClassify).where(PaymentToClassify.bb_external_id == payment.bb_external_id)
+        ).scalar_one_or_none()
+        if queue and queue.status == "committed":
+            queue.status = "pending"
+            queue.stage_item_id = None
+
+    refs = db.execute(
+        select(PaymentsCsvReference).where(PaymentsCsvReference.matched_account_payment_id == payment.id)
+    ).scalars().all()
+    for ref in refs:
+        ref.matched_account_payment_id = None
+
+    db.commit()
+    return {
+        "payment_id": str(payment_id),
+        "restored_stage_item_id": str(restored_stage_item_id) if restored_stage_item_id else None,
+        "run_id": str(stage_item.run_id) if stage_item and stage_item.run_id else None,
+    }
+
+
+def _own_bank_display(db: Session, row) -> PaymentOwnBankDisplay | None:
+    bank_id = getattr(row, "own_bank_account_id", None)
+    if bank_id:
+        bank = db.get(BankingAccount, bank_id)
+        if bank and bank.deleted_at is None:
+            mandant_label = None
+            mandant_id = None
+            if str(bank.owner_kind or "").strip().lower() == "mandant" and bank.owner_id:
+                mandant_id = bank.owner_id
+                mandant = db.get(Mandant, bank.owner_id)
+                mandant_label = mandant.company_name if mandant else None
+            return PaymentOwnBankDisplay(
+                bankname=bank.bankname,
+                iban=bank.iban,
+                account_holder_name=bank.account_holder_name,
+                mandant_id=mandant_id,
+                mandant_label=mandant_label,
+                own_bank_account_id=bank.id,
+            )
+    own_iban = getattr(row, "own_iban", None)
+    own_holder = getattr(row, "own_account_holder", None)
+    if own_iban or own_holder:
+        return PaymentOwnBankDisplay(
+            iban=own_iban,
+            account_holder_name=own_holder,
+            mandant_id=getattr(row, "mandant_id", None),
+        )
+    return None
 
 
 def list_committed_payments(db: Session, *, filters: dict) -> dict:
@@ -718,6 +1023,8 @@ def list_committed_payments(db: Session, *, filters: dict) -> dict:
         stmt = stmt.where(AccountPayment.direction == filters["direction"])
     if filters.get("matching_status"):
         stmt = stmt.where(AccountPayment.matching_status == filters["matching_status"])
+    if filters.get("mandant_id"):
+        stmt = stmt.where(AccountPayment.mandant_id == UUID(str(filters["mandant_id"])))
 
     page = max(int(filters.get("page") or 1), 1)
     page_size = min(max(int(filters.get("page_size") or 50), 1), 200)
@@ -725,8 +1032,12 @@ def list_committed_payments(db: Session, *, filters: dict) -> dict:
     rows = db.execute(
         stmt.order_by(AccountPayment.booking_date.desc().nullslast()).offset((page - 1) * page_size).limit(page_size)
     ).scalars().all()
+    items: list[PaymentListItemRead] = []
+    for row in rows:
+        base = PaymentListItemRead.model_validate(row)
+        items.append(base.model_copy(update={"own_bank_display": _own_bank_display(db, row)}))
     return {
-        "items": [PaymentListItemRead.model_validate(r) for r in rows],
+        "items": items,
         "total": total,
         "page": page,
         "page_size": page_size,
@@ -753,3 +1064,23 @@ def rematch_csv_references(db: Session) -> dict:
     stats = rematch_unmatched_csv_references(db)
     db.commit()
     return stats
+
+
+def list_payment_posting_accounts(db: Session) -> list[dict]:
+    from app.services.payment_posting_match import list_active_posting_accounts
+
+    rows = list_active_posting_accounts(db)
+    return [
+        {
+            "account_number": row.account_number,
+            "label_de": row.label_de,
+            "label_short": row.label_short,
+            "description_de": row.description_de,
+            "direction": row.direction,
+            "entity_kinds": row.entity_kinds,
+            "purpose_patterns": row.purpose_patterns,
+            "is_top_match": row.is_top_match,
+            "priority": row.priority,
+        }
+        for row in rows
+    ]

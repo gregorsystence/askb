@@ -144,6 +144,7 @@ from app.services.email_stage import (
     store_mailbox_compose_upload,
     preflight_mailbox,
     reset_staged_items_for_mailbox,
+    purge_blocked_folder_stage_and_queue,
     run_mailbox_live_read_test,
     run_stage_ingestion_full,
     scan_mailbox_stage1,
@@ -1684,6 +1685,16 @@ def queue_reset_errors(
         count += 1
     db.commit()
     return {"reset": count}
+
+
+@router.post("/queue/purge-blocked-folders", summary="Remove Postausgang/Sent from stage + classify queue")
+def queue_purge_blocked_folders(
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+    apply: bool = Query(default=True, description="False = dry-run counts only"),
+) -> dict:
+    mailbox = _default_mailbox()
+    return purge_blocked_folder_stage_and_queue(db, mailbox=mailbox, apply=apply)
 
 
 @router.post("/orders/sharepoint-sync", summary="Run one batch SharePoint copy for orders")
