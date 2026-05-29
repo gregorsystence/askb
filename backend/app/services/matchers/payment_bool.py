@@ -33,6 +33,7 @@ from app.services.payment_posting_match import (
     resolve_posting_account_suggestion,
 )
 from app.services.iban_utils import enrich_iban_from_db, parse_iban_details
+from app.services.payment_atm_detect import atm_detection_context_from_payment_context, is_atm_cash_withdrawal
 from app.services.payment_stage_matching_contract import (
     ensure_abgleich_snapshot,
     payment_commit_eligible_from_fields,
@@ -81,7 +82,21 @@ _N26_BANK_FEE_PATTERN = re.compile(
 )
 _MICROSOFT_COUNTERPARTY_PATTERN = re.compile(r"msft\s*\*|microsoft(\s|$)", re.I)
 _MICROSOFT_PURPOSE_PATTERN = re.compile(r"office\s*365|o365|microsoft\s*365", re.I)
+_MOPLA_PATTERN = re.compile(r"mo\.?pla|mopla\s+bewegt|d-ticket|deutschland\s*ticket", re.I)
 _MANDANT_NAME_HINTS = ("askb anlagenservice", "askb deutschland")
+_AUTHORITATIVE_ENTITY_SOURCES = frozenset(
+    {
+        "counterparty_iban",
+        "manual",
+        "bank_entity_confirmed",
+        "bank_entity_authoritative",
+        "posting_bank_crosscheck",
+        "rule_microsoft_o365",
+        "rule_mopla_dticket",
+        "rule_n26_bank_fee_lieferant",
+    }
+)
+_CANDIDATE_TIE_BREAK_GAP = 0.08
 
 
 def normalize_iban(value: str | None) -> str | None:
@@ -112,6 +127,7 @@ class PaymentContext:
     existing_entscheidung: dict | None = None
     bb_posting_account_override: str | None = None
     bb_posting_account_manual_override: bool = False
+    account_holder_name: str | None = None
 
 
 @dataclass
@@ -485,6 +501,7 @@ _NON_BLOCKING_BANK_REASONS = frozenset({"bank_account_missing", "bank_account_un
 
 
 def _finalize_payment_decision_gates(decision: PaymentDecision) -> None:
+    _clear_invoice_entity_conflict(decision)
     decision.blocking_reasons = [
         reason
         for reason in dict.fromkeys(decision.blocking_reasons)
@@ -618,14 +635,17 @@ def _entity_from_bank_account(bank: BankingAccount) -> tuple[str | None, UUID | 
 def _apply_private_owner_from_counterparty_bank(
     decision: PaymentDecision,
     *,
+    db: Session,
     counterparty_bank: BankingAccount | None,
     match_source: str,
     signals: dict,
 ) -> bool:
-    """When counterparty IBAN belongs to other_contact (Inhaber-Privatkonto), match entity there."""
+    """When counterparty IBAN belongs to Kai Bischoff Inhaber-Privatkonto, match entity there."""
+    from app.finanzen.payments.house_accounts import is_inhaber_private_bank
+
     if not counterparty_bank:
         return False
-    if str(counterparty_bank.owner_kind or "").strip().lower() != "other_contact":
+    if not is_inhaber_private_bank(db, counterparty_bank):
         return False
     kind, entity_id = _entity_from_bank_account(counterparty_bank)
     if not kind or not entity_id:
@@ -874,6 +894,10 @@ def _is_privatentnahme_context(ctx: PaymentContext) -> bool:
     return bool(_PRIVATENTNAHME_PATTERN.search(purpose) and dir_norm == "outbound")
 
 
+def _is_atm_cash_withdrawal_context(ctx: PaymentContext) -> bool:
+    return is_atm_cash_withdrawal(**atm_detection_context_from_payment_context(ctx))
+
+
 def _is_n26_credit_repayment_context(ctx: PaymentContext) -> bool:
     if _normalize_payment_direction(ctx.direction) == "inbound":
         return False
@@ -914,6 +938,73 @@ def _is_microsoft_o365_context(ctx: PaymentContext) -> bool:
     if _MICROSOFT_COUNTERPARTY_PATTERN.search(counterparty):
         return True
     return bool(_MICROSOFT_PURPOSE_PATTERN.search(purpose))
+
+
+def _resolve_n26_supplier(db: Session) -> tuple[str | None, UUID | None]:
+    row = db.execute(
+        select(Supplier)
+        .where(
+            Supplier.deleted_at.is_(None),
+            or_(
+                func.lower(Supplier.company).contains("n26"),
+                func.lower(Supplier.name).contains("n26"),
+            ),
+        )
+        .order_by(Supplier.updated_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if row:
+        return "lieferant", row.id
+    return None, None
+
+
+def _resolve_mopla_supplier(db: Session) -> tuple[str | None, UUID | None]:
+    row = db.execute(
+        select(Supplier)
+        .where(
+            Supplier.deleted_at.is_(None),
+            or_(
+                func.lower(Supplier.company).ilike("%MoPla%"),
+                func.lower(Supplier.name).ilike("%MoPla%"),
+            ),
+        )
+        .order_by(Supplier.updated_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if row:
+        return "lieferant", row.id
+    return None, None
+
+
+def _apply_supplier_entity_rule(
+    decision: PaymentDecision,
+    *,
+    supplier_kind: str | None,
+    supplier_id: UUID | None,
+    match_source: str,
+    signals: dict,
+) -> bool:
+    if not supplier_kind or not supplier_id:
+        return False
+    decision.entity_kind = supplier_kind
+    decision.entity_id = supplier_id
+    decision.matching_status = "matched"
+    decision.match_score = 0.98
+    decision.match_source = match_source
+    decision.blocking_reasons = [
+        reason
+        for reason in decision.blocking_reasons
+        if reason not in {"entity_needs_review", "multiple_entity_candidates", "entity_missing"}
+    ]
+    signals["entity_match"] = {"kind": supplier_kind, "source": match_source, "score": 0.98}
+    return True
+
+
+def _is_mopla_context(ctx: PaymentContext) -> bool:
+    if _normalize_payment_direction(ctx.direction) == "inbound":
+        return False
+    blob = f"{ctx.counterparty_name or ''}\n{ctx.purpose or ''}"
+    return bool(_MOPLA_PATTERN.search(blob))
 
 
 def _resolve_microsoft_supplier(db: Session) -> tuple[str | None, UUID | None]:
@@ -1127,23 +1218,94 @@ def _invoice_entity_from_row(db: Session, row: DocumentInvoice) -> tuple[str | N
     return kind, eid, label
 
 
-def _match_invoice_by_purpose(db: Session, purpose: str | None, *, mandant_id: UUID | None = None) -> list[dict]:
+def _is_ambiguous_invoice_ref(ref: str) -> bool:
+    """Short numeric refs like 9/2025 match many invoice_nr substrings — never use for entity."""
+    token = str(ref or "").strip()
+    return bool(re.fullmatch(r"\d{1,4}/\d{4}", token))
+
+
+def _invoice_text_blob(row: DocumentInvoice) -> str:
+    parts = [
+        row.invoices_text_original,
+        row.invoice_text_german,
+        row.sender_name,
+        row.sender_company,
+        row.sender_street,
+        row.sender_email,
+        row.notes,
+    ]
+    return " ".join(str(p) for p in parts if p)
+
+
+def _invoice_text_contains_iban(row: DocumentInvoice, iban: str | None) -> bool:
+    norm = normalize_iban(iban)
+    if not norm:
+        return False
+    raw = _invoice_text_blob(row)
+    compact = re.sub(r"\s+", "", raw.upper())
+    if norm in compact:
+        return True
+    grouped = " ".join(norm[i : i + 4] for i in range(0, len(norm), 4))
+    return grouped.upper() in raw.upper()
+
+
+def _invoice_candidate_confirmed(
+    db: Session,
+    row: DocumentInvoice,
+    *,
+    counterparty_iban: str | None,
+    entity_kind: str | None,
+    entity_id: UUID | None,
+) -> bool:
+    """RG-NR filter: keep hint only when sender matches IBAN entity or IBAN is on the invoice."""
+    if not entity_kind or not entity_id:
+        return True
+    inv_kind, inv_eid, _ = _invoice_entity_from_row(db, row)
+    if (
+        inv_kind
+        and inv_eid
+        and str(inv_kind) == str(entity_kind)
+        and str(inv_eid) == str(entity_id)
+    ):
+        return True
+    return _invoice_text_contains_iban(row, counterparty_iban)
+
+
+def _match_invoice_by_purpose(
+    db: Session,
+    purpose: str | None,
+    *,
+    mandant_id: UUID | None = None,
+    counterparty_iban: str | None = None,
+    entity_kind: str | None = None,
+    entity_id: UUID | None = None,
+) -> list[dict]:
     refs = _extract_invoice_refs(purpose)
     if not refs:
         return []
     candidates: list[dict] = []
     for ref in refs[:5]:
+        ref_norm = str(ref or "").strip()
+        if len(ref_norm) < 3:
+            continue
         stmt = select(DocumentInvoice).where(
             DocumentInvoice.deleted_at.is_(None),
-            or_(
-                DocumentInvoice.invoice_nr.ilike(ref),
-                DocumentInvoice.invoice_nr.ilike(f"%{ref}%"),
-            ),
+            func.lower(func.trim(DocumentInvoice.invoice_nr)) == ref_norm.lower(),
         )
         if mandant_id:
             stmt = stmt.where(DocumentInvoice.mandant_id == mandant_id)
         rows = db.execute(stmt.limit(5)).scalars().all()
+        if _is_ambiguous_invoice_ref(ref_norm) and len(rows) != 1:
+            continue
         for row in rows:
+            if not _invoice_candidate_confirmed(
+                db,
+                row,
+                counterparty_iban=counterparty_iban,
+                entity_kind=entity_kind,
+                entity_id=entity_id,
+            ):
+                continue
             kind, eid, label = _invoice_entity_from_row(db, row)
             if not kind or not eid:
                 continue
@@ -1186,14 +1348,16 @@ def run_payment_abgleich(ctx: PaymentContext, db: Session) -> dict:
     entity_candidates: list[dict] = []
 
     counterparty_bank = _match_bank_by_iban(db, counterparty_iban) if counterparty_iban else None
+    iban_entity_kind: str | None = None
+    iban_entity_id: UUID | None = None
     if counterparty_bank:
-        iban_kind, iban_eid = _entity_from_bank_account(counterparty_bank)
-        if iban_kind and iban_eid:
-            label = counterparty_bank.account_holder_name or ctx.counterparty_name or iban_kind
+        iban_entity_kind, iban_entity_id = _entity_from_bank_account(counterparty_bank)
+        if iban_entity_kind and iban_entity_id:
+            label = counterparty_bank.account_holder_name or ctx.counterparty_name or iban_entity_kind
             bank_candidates.append(
                 {
-                    "kind": iban_kind,
-                    "id": str(iban_eid),
+                    "kind": iban_entity_kind,
+                    "id": str(iban_entity_id),
                     "label": label,
                     "score": 1.0,
                     "source": "counterparty_iban",
@@ -1222,7 +1386,14 @@ def run_payment_abgleich(ctx: PaymentContext, db: Session) -> dict:
     ):
         entity_candidates.append(cand)
 
-    invoice_candidates = _match_invoice_by_purpose(db, ctx.purpose, mandant_id=ctx.mandant_id)
+    invoice_candidates = _match_invoice_by_purpose(
+        db,
+        ctx.purpose,
+        mandant_id=ctx.mandant_id,
+        counterparty_iban=counterparty_iban,
+        entity_kind=iban_entity_kind,
+        entity_id=iban_entity_id,
+    )
 
     entity_candidates.sort(key=lambda c: float(c.get("score") or 0), reverse=True)
     seen_entity: set[tuple[str, str]] = set()
@@ -1272,6 +1443,24 @@ def _fill_entity_from_candidate(decision: PaymentDecision, cand: dict) -> None:
         decision.invoice_match_confidence = Decimal("0.92")
 
 
+def _candidate_authority_rank(source: str | None) -> int:
+    src = str(source or "").strip().lower()
+    if src in {"counterparty_iban", "manual"}:
+        return 100
+    if src.startswith("bank_entity_") or src.startswith("rule_"):
+        return 90
+    if src == "invoice_reference":
+        return 40
+    if src == "buzzword_db":
+        return 30
+    return 50
+
+
+def _entity_status_candidates(candidates: list[dict]) -> list[dict]:
+    """Invoice hints compete separately — not as entity multimatch peers."""
+    return [c for c in candidates if str(c.get("source") or "") != "invoice_reference"]
+
+
 def _should_prefill_entity_from_candidate(cand: dict) -> bool:
     source = str(cand.get("source") or "").strip()
     score = float(cand.get("score") or 0)
@@ -1282,21 +1471,77 @@ def _should_prefill_entity_from_candidate(cand: dict) -> bool:
     return source in _PREFILL_REVIEW_SOURCES or source.startswith("bank_entity_")
 
 
+def _apply_single_strong_candidate(decision: PaymentDecision, cand: dict) -> None:
+    decision.entity_kind = cand.get("kind")
+    try:
+        decision.entity_id = UUID(str(cand.get("id")))
+    except (ValueError, TypeError):
+        decision.entity_id = None
+    decision.matching_status = "matched"
+    decision.match_score = float(cand["score"])
+    decision.match_source = cand.get("source")
+    if cand.get("bank_account_id"):
+        try:
+            decision.bank_account_id = UUID(str(cand["bank_account_id"]))
+        except (ValueError, TypeError):
+            pass
+    if cand.get("invoice_id"):
+        try:
+            decision.invoice_id = UUID(str(cand["invoice_id"]))
+        except (ValueError, TypeError):
+            pass
+        decision.invoice_nr_extracted = cand.get("invoice_nr") or cand.get("reference")
+        decision.invoice_match_confidence = Decimal("0.92")
+
+
 def _apply_candidate_status(decision: PaymentDecision, candidates: list[dict], *, manual: bool) -> None:
-    strong = [c for c in candidates if float(c.get("score") or 0) >= MATCH_THRESHOLD]
-    review = [c for c in candidates if REVIEW_THRESHOLD <= float(c.get("score") or 0) < MATCH_THRESHOLD]
+    status_candidates = _entity_status_candidates(candidates)
+    strong = [c for c in status_candidates if float(c.get("score") or 0) >= MATCH_THRESHOLD]
+    review = [c for c in status_candidates if REVIEW_THRESHOLD <= float(c.get("score") or 0) < MATCH_THRESHOLD]
 
     if manual and decision.entity_id:
         decision.matching_status = "matched"
         decision.match_score = 1.0
         decision.match_source = "manual"
+        decision.blocking_reasons = [
+            reason
+            for reason in decision.blocking_reasons
+            if reason
+            not in {
+                "entity_needs_review",
+                "multiple_entity_candidates",
+                "entity_missing",
+                "invoice_entity_conflict",
+            }
+        ]
+        decision.invoice_entity_conflict = False
         return
 
     if len(strong) >= 2:
+        ranked = sorted(
+            strong,
+            key=lambda c: (
+                -float(c.get("score") or 0),
+                -_candidate_authority_rank(c.get("source")),
+            ),
+        )
+        top = ranked[0]
+        second = ranked[1]
+        top_score = float(top.get("score") or 0)
+        second_score = float(second.get("score") or 0)
+        top_source = str(top.get("source") or "")
+        clear_winner = (
+            top_source in {"counterparty_iban", "manual"}
+            or (top_score >= 1.0 and top_source in _AUTHORITATIVE_ENTITY_SOURCES)
+            or top_score - second_score >= _CANDIDATE_TIE_BREAK_GAP
+        )
+        if clear_winner:
+            _apply_single_strong_candidate(decision, top)
+            return
         decision.matching_status = "needs_review"
-        decision.match_score = float(strong[0]["score"])
-        decision.match_source = strong[0].get("source")
-        _fill_entity_from_candidate(decision, strong[0])
+        decision.match_score = top_score
+        decision.match_source = top.get("source")
+        _fill_entity_from_candidate(decision, top)
         if "multiple_entity_candidates" not in decision.blocking_reasons:
             decision.blocking_reasons.append("multiple_entity_candidates")
         if "entity_needs_review" not in decision.blocking_reasons:
@@ -1305,26 +1550,7 @@ def _apply_candidate_status(decision: PaymentDecision, candidates: list[dict], *
 
     if len(strong) == 1:
         cand = strong[0]
-        decision.entity_kind = cand.get("kind")
-        try:
-            decision.entity_id = UUID(str(cand.get("id")))
-        except (ValueError, TypeError):
-            decision.entity_id = None
-        decision.matching_status = "matched"
-        decision.match_score = float(cand["score"])
-        decision.match_source = cand.get("source")
-        if cand.get("bank_account_id"):
-            try:
-                decision.bank_account_id = UUID(str(cand["bank_account_id"]))
-            except (ValueError, TypeError):
-                pass
-        if cand.get("invoice_id"):
-            try:
-                decision.invoice_id = UUID(str(cand["invoice_id"]))
-            except (ValueError, TypeError):
-                pass
-            decision.invoice_nr_extracted = cand.get("invoice_nr") or cand.get("reference")
-            decision.invoice_match_confidence = Decimal("0.92")
+        _apply_single_strong_candidate(decision, cand)
         return
 
     if review:
@@ -1349,38 +1575,75 @@ def _apply_candidate_status(decision: PaymentDecision, candidates: list[dict], *
         decision.blocking_reasons.append("entity_missing")
 
 
-def validate_payment_decision(decision: PaymentDecision, abgleich: dict) -> None:
-    """Step 5: invoice vs entity cross-check."""
+def _entity_match_is_authoritative(decision: PaymentDecision, *, manual_override: bool = False) -> bool:
+    if manual_override or str(decision.match_source or "") == "manual":
+        return True
+    source = str(decision.match_source or "")
+    if source in _AUTHORITATIVE_ENTITY_SOURCES:
+        return True
+    if decision.bank_account_id and float(decision.match_score or 0) >= 1.0:
+        return True
+    return float(decision.match_score or 0) >= 1.0 and source == "counterparty_iban"
+
+
+def _clear_invoice_entity_conflict(decision: PaymentDecision) -> None:
+    """Invoice hints from Verwendungszweck never block IBAN/manual entity."""
+    decision.invoice_entity_conflict = False
+    decision.blocking_reasons = [
+        reason for reason in decision.blocking_reasons if reason != "invoice_entity_conflict"
+    ]
+
+
+def validate_payment_decision(
+    decision: PaymentDecision,
+    abgleich: dict,
+    *,
+    manual_override: bool = False,
+) -> None:
+    """Step 5: invoice reference is hint-only — IBAN/manual entity is authoritative."""
     invoice_candidates = abgleich.get("invoice_candidates") or []
     if not invoice_candidates:
         decision.field_signals["invoice"] = "none"
+        _clear_invoice_entity_conflict(decision)
         return
 
     top_invoice = invoice_candidates[0]
     inv_kind = top_invoice.get("kind")
     inv_id = top_invoice.get("id")
-    if top_invoice.get("invoice_id") and not decision.invoice_id:
+    invoice_hint = {
+        "invoice_id": top_invoice.get("invoice_id"),
+        "invoice_nr": top_invoice.get("invoice_nr"),
+        "reference": top_invoice.get("reference"),
+    }
+
+    _clear_invoice_entity_conflict(decision)
+
+    entity_matches_invoice = (
+        decision.entity_id
+        and inv_kind
+        and inv_id
+        and str(decision.entity_kind) == str(inv_kind)
+        and str(decision.entity_id) == str(inv_id)
+    )
+
+    if top_invoice.get("invoice_id") and not decision.invoice_id and entity_matches_invoice:
         try:
             decision.invoice_id = UUID(str(top_invoice["invoice_id"]))
         except (ValueError, TypeError):
             pass
         decision.invoice_nr_extracted = top_invoice.get("invoice_nr") or top_invoice.get("reference")
         decision.invoice_match_confidence = Decimal("0.92")
-        decision.invoice_hint = {
-            "invoice_id": top_invoice.get("invoice_id"),
-            "invoice_nr": top_invoice.get("invoice_nr"),
-            "reference": top_invoice.get("reference"),
-        }
+        decision.invoice_hint = invoice_hint
+        decision.field_signals["invoice"] = "matched" if decision.invoice_id else "hint"
+        return
 
-    if decision.entity_id and inv_kind and inv_id:
-        if str(decision.entity_kind) != str(inv_kind) or str(decision.entity_id) != str(inv_id):
-            decision.invoice_entity_conflict = True
-            decision.matching_status = "needs_review"
-            if "invoice_entity_conflict" not in decision.blocking_reasons:
-                decision.blocking_reasons.append("invoice_entity_conflict")
-            decision.field_signals["invoice"] = "conflict"
-            return
+    if decision.entity_id and inv_kind and inv_id and not entity_matches_invoice:
+        decision.invoice_hint = invoice_hint
+        decision.field_signals["invoice"] = "hint"
+        return
 
+    if manual_override and top_invoice.get("invoice_id"):
+        decision.invoice_hint = invoice_hint
     decision.field_signals["invoice"] = "matched" if decision.invoice_id else "hint"
 
 
@@ -1424,11 +1687,12 @@ def evaluate_payment(ctx: PaymentContext, db: Session) -> PaymentDecision:
     abgleich = run_payment_abgleich(ctx, db)
     decision.abgleich = abgleich
 
-    candidates: list[dict] = list(abgleich.get("entity_candidates") or [])
-    for inv in abgleich.get("invoice_candidates") or []:
-        if not any(c.get("kind") == inv.get("kind") and c.get("id") == inv.get("id") for c in candidates):
-            candidates.append(inv)
-    candidates.sort(key=lambda c: float(c.get("score") or 0), reverse=True)
+    entity_candidates: list[dict] = list(abgleich.get("entity_candidates") or [])
+    candidates: list[dict] = sorted(
+        entity_candidates,
+        key=lambda c: float(c.get("score") or 0),
+        reverse=True,
+    )
 
     counterparty_iban = normalize_iban(ctx.counterparty_iban)
     counterparty_bank = _match_bank_by_iban(db, counterparty_iban) if counterparty_iban else None
@@ -1449,6 +1713,7 @@ def evaluate_payment(ctx: PaymentContext, db: Session) -> PaymentDecision:
 
     privateinlage_ctx = _is_privateinlage_context(ctx)
     privatentnahme_ctx = _is_privatentnahme_context(ctx)
+    atm_cash_withdrawal_ctx = _is_atm_cash_withdrawal_context(ctx)
     private_owner_source = (
         "rule_privateinlage_private_owner"
         if privateinlage_ctx
@@ -1457,6 +1722,7 @@ def evaluate_payment(ctx: PaymentContext, db: Session) -> PaymentDecision:
 
     if (privateinlage_ctx or privatentnahme_ctx) and _apply_private_owner_from_counterparty_bank(
         decision,
+        db=db,
         counterparty_bank=counterparty_bank,
         match_source=private_owner_source,
         signals=signals,
@@ -1468,10 +1734,17 @@ def evaluate_payment(ctx: PaymentContext, db: Session) -> PaymentDecision:
         decision.match_score = 1.0
         decision.match_source = "manual"
         decision.matching_status = "matched"
+        decision.invoice_entity_conflict = False
         decision.blocking_reasons = [
             reason
             for reason in decision.blocking_reasons
-            if reason not in {"entity_needs_review", "multiple_entity_candidates", "entity_missing"}
+            if reason
+            not in {
+                "entity_needs_review",
+                "multiple_entity_candidates",
+                "entity_missing",
+                "invoice_entity_conflict",
+            }
         ]
         signals["entity_match"] = {"kind": ctx.entity_kind_override, "source": "manual", "score": 1.0}
     elif privateinlage_ctx:
@@ -1484,6 +1757,13 @@ def evaluate_payment(ctx: PaymentContext, db: Session) -> PaymentDecision:
             decision, db=db, match_source="rule_privatentnahme_owner", signals=signals
         ) and not decision.entity_id:
             _apply_candidate_status(decision, candidates, manual=False)
+    elif atm_cash_withdrawal_ctx:
+        if _apply_owner_other_contact_rule(
+            decision, db=db, match_source="rule_atm_privatentnahme", signals=signals
+        ):
+            signals["atm_cash_withdrawal"] = True
+        elif not decision.entity_id:
+            _apply_candidate_status(decision, candidates, manual=False)
     elif _normalize_payment_direction(ctx.direction) == "outbound" and _is_owner_counterparty(ctx, db):
         if not _apply_owner_other_contact_rule(
             decision, db=db, match_source="rule_outbound_owner_transfer", signals=signals
@@ -1495,8 +1775,23 @@ def evaluate_payment(ctx: PaymentContext, db: Session) -> PaymentDecision:
         ) and not decision.entity_id:
             _apply_candidate_status(decision, candidates, manual=False)
     elif _is_n26_bank_fee_context(ctx):
-        if not _apply_mandant_entity_rule(
-            decision, db=db, ctx=ctx, match_source="rule_n26_bank_fee_mandant", signals=signals
+        supplier_kind, supplier_id = _resolve_n26_supplier(db)
+        if not _apply_supplier_entity_rule(
+            decision,
+            supplier_kind=supplier_kind,
+            supplier_id=supplier_id,
+            match_source="rule_n26_bank_fee_lieferant",
+            signals=signals,
+        ) and not decision.entity_id:
+            _apply_candidate_status(decision, candidates, manual=False)
+    elif _is_mopla_context(ctx):
+        supplier_kind, supplier_id = _resolve_mopla_supplier(db)
+        if not _apply_supplier_entity_rule(
+            decision,
+            supplier_kind=supplier_kind,
+            supplier_id=supplier_id,
+            match_source="rule_mopla_dticket",
+            signals=signals,
         ) and not decision.entity_id:
             _apply_candidate_status(decision, candidates, manual=False)
     elif _is_microsoft_o365_context(ctx):
@@ -1563,8 +1858,6 @@ def evaluate_payment(ctx: PaymentContext, db: Session) -> PaymentDecision:
             signals=signals,
         )
 
-    validate_payment_decision(decision, abgleich)
-
     dir_norm = _normalize_payment_direction(ctx.direction)
     if dir_norm:
         decision.entity_role = "sender" if dir_norm == "inbound" else "recipient"
@@ -1600,6 +1893,8 @@ def evaluate_payment(ctx: PaymentContext, db: Session) -> PaymentDecision:
         candidates=candidates,
         manual_override=manual,
     )
+    validate_payment_decision(decision, abgleich, manual_override=manual)
+    _clear_invoice_entity_conflict(decision)
     if not decision.bank_account_id and decision.entity_id and counterparty_iban:
         parsed = parse_iban_details(counterparty_iban)
         bank_prefill = enrich_iban_from_db(db, parsed)
@@ -1621,12 +1916,15 @@ def evaluate_payment(ctx: PaymentContext, db: Session) -> PaymentDecision:
         }
         signals["suggested_bank_account"] = "counterparty_iban_new"
 
-    decision.match_candidates = candidates[:12]
+    decision.match_candidates = _entity_status_candidates(candidates)[:12]
     decision.field_signals = {**signals, **decision.field_signals}
     decision.blocking_reasons = list(dict.fromkeys(blocking + decision.blocking_reasons))
 
     invoice_status = decision.field_signals.get("invoice", "none")
-    bank_status = "linked" if decision.bank_account_id else ("suggested" if decision.suggested_bank_account else "missing")
+    if decision.field_signals.get("atm_cash_withdrawal"):
+        bank_status = "not_required"
+    else:
+        bank_status = "linked" if decision.bank_account_id else ("suggested" if decision.suggested_bank_account else "missing")
     entity_status = decision.matching_status
     decision.field_signals["ampel"] = {
         "entity": entity_status,
@@ -1660,6 +1958,7 @@ def evaluate_payment(ctx: PaymentContext, db: Session) -> PaymentDecision:
         purpose=ctx.purpose,
         counterparty_name=ctx.counterparty_name,
         counterparty_iban=ctx.counterparty_iban,
+        account_holder_name=ctx.account_holder_name,
         direction=posting_direction,
         entity_kind=decision.entity_kind,
         entity_id=decision.entity_id,

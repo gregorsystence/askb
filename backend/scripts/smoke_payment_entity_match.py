@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 
 from app.core.db import SessionLocal
 from app.models.banking_account import BankingAccount
@@ -216,6 +216,59 @@ def run_smoke(db) -> None:
         )
     print(f"OK  MoPla D-Ticket posting: 4673 source={mopla_posting.get('bb_posting_account_source')}")
 
+    mopla_bewegt_decision = evaluate_payment(
+        PaymentContext(
+            counterparty_name="MOPLA BEWEGT",
+            direction="outbound",
+            purpose="",
+            bb_payload={"csv_source_bank_profile": "n26"},
+        ),
+        db,
+    )
+    _assert_case("MoPla BEWEGT", mopla_bewegt_decision, kind="lieferant", entity_id=mopla.id)
+
+    mopla_bewegt_posting = resolve_posting_account_suggestion(
+        db,
+        purpose="",
+        counterparty_name="MOPLA BEWEGT",
+        direction="outbound",
+        entity_kind=mopla_bewegt_decision.entity_kind,
+        entity_id=mopla_bewegt_decision.entity_id,
+        invoice_id=None,
+        invoice_entity_conflict=False,
+        manual_override=False,
+        existing_account=None,
+        bb_payload={"csv_source_bank_profile": "n26"},
+    )
+    if str(mopla_bewegt_posting.get("bb_posting_account") or "") != "4673":
+        raise AssertionError(
+            f"MoPla BEWEGT posting: expected 4673, got {mopla_bewegt_posting.get('bb_posting_account')!r}"
+        )
+    print(f"OK  MoPla BEWEGT posting: 4673 source={mopla_bewegt_posting.get('bb_posting_account_source')}")
+
+    n26 = db.execute(
+        select(Supplier).where(
+            Supplier.deleted_at.is_(None),
+            or_(
+                func.lower(Supplier.company).contains("n26"),
+                func.lower(Supplier.name).contains("n26"),
+            ),
+        )
+    ).scalar_one_or_none()
+    if n26 is not None:
+        n26_decision = evaluate_payment(
+            PaymentContext(
+                counterparty_name="N26 Bank GmbH",
+                direction="outbound",
+                purpose="N26 Metal Mitgliedschaft",
+                bb_payload={"csv_source_bank_profile": "n26"},
+            ),
+            db,
+        )
+        _assert_case("N26 Metal Mitgliedschaft", n26_decision, kind="lieferant", entity_id=n26.id, not_kind="mandant")
+    else:
+        print("SKIP N26 Metal (no N26 supplier in DB)")
+
     vhv = db.execute(
         select(Supplier).where(
             Supplier.deleted_at.is_(None),
@@ -296,6 +349,183 @@ def run_smoke(db) -> None:
             f"Exentec posting: expected 8337, got {exentec_posting.get('bb_posting_account')!r}"
         )
     print(f"OK  Exentec Kundeneingang posting: 8337 source={exentec_posting.get('bb_posting_account_source')}")
+
+    _assert_iban_beats_invoice_hint()
+    _assert_unified_bank_flow(db, hih, kai)
+    _assert_sub_iban_invoice_guard(db)
+
+
+def _assert_sub_iban_invoice_guard(db) -> None:
+    """Sub pattern: IBAN 100% + RG-NR must not attach wrong subcontractor invoice."""
+    from app.services.matchers.payment_bool import _match_invoice_by_purpose
+    from app.models.banking_account import BankingAccount
+
+    nyk_iban = "PL05109019390000000130404098"
+    bank = db.execute(
+        select(BankingAccount).where(
+            BankingAccount.deleted_at.is_(None),
+            BankingAccount.iban.ilike(f"%{nyk_iban[-8:]}%"),
+        )
+    ).scalar_one_or_none()
+    if bank is None:
+        print("SKIP sub IBAN guard: Nyk bank not in DB")
+    else:
+        wrong = _match_invoice_by_purpose(
+            db,
+            "RG-NR 15/2025",
+            counterparty_iban=nyk_iban,
+            entity_kind="subunternehmer",
+            entity_id=bank.owner_id,
+        )
+        if wrong:
+            labels = [c.get("label") for c in wrong]
+            raise AssertionError(f"Nyk IBAN + 15/2025 must not hint Walewski/other, got {labels}")
+
+        decision = evaluate_payment(
+            PaymentContext(
+                counterparty_name="Damian Nyk",
+                counterparty_iban=nyk_iban,
+                direction="outbound",
+                purpose="RG-NR 15/2025",
+            ),
+            db,
+        )
+        inv = (decision.abgleich or {}).get("invoice_candidates") or []
+        if inv:
+            raise AssertionError(f"evaluate_payment must drop unconfirmed invoice hints, got {inv[:2]}")
+        if not decision.commit_eligible:
+            raise AssertionError("Nyk IBAN outbound must be commit_eligible")
+        if decision.invoice_entity_conflict:
+            raise AssertionError("Nyk must not have invoice_entity_conflict")
+        print("OK  Sub IBAN guard: Nyk/15/2025 no wrong invoice hint, commit eligible")
+
+        confirmed = _match_invoice_by_purpose(
+            db,
+            "RG-NR 02/2026",
+            counterparty_iban=nyk_iban,
+            entity_kind="subunternehmer",
+            entity_id=bank.owner_id,
+        )
+        if not confirmed:
+            print("SKIP sub IBAN positive: no Nyk 02/2026 invoice with IBAN in text")
+        else:
+            if str(confirmed[0].get("id")) != str(bank.owner_id):
+                raise AssertionError("confirmed invoice must belong to IBAN owner")
+            print(f"OK  Sub IBAN positive: 02/2026 links to {confirmed[0].get('label')}")
+
+    paralusz_iban = "PL84102021370000940204194130"
+    par_bank = db.execute(
+        select(BankingAccount).where(
+            BankingAccount.deleted_at.is_(None),
+            BankingAccount.iban.ilike(f"%{paralusz_iban[-8:]}%"),
+        )
+    ).scalar_one_or_none()
+    if par_bank is None:
+        print("SKIP sub IBAN guard: Paralusz bank not in DB")
+    else:
+        par_wrong = _match_invoice_by_purpose(
+            db,
+            "RG-NR 15/2025",
+            counterparty_iban=paralusz_iban,
+            entity_kind="subunternehmer",
+            entity_id=par_bank.owner_id,
+        )
+        if par_wrong:
+            labels = [c.get("label") for c in par_wrong]
+            raise AssertionError(f"Paralusz IBAN + 15/2025 must not hint wrong entity, got {labels}")
+        par_decision = evaluate_payment(
+            PaymentContext(
+                counterparty_name="Bartosz Paralusz",
+                counterparty_iban=paralusz_iban,
+                direction="outbound",
+                purpose="RG-NR 15/2025",
+            ),
+            db,
+        )
+        if par_decision.invoice_entity_conflict:
+            raise AssertionError("Paralusz must not have invoice_entity_conflict")
+        if not par_decision.commit_eligible:
+            raise AssertionError("Paralusz IBAN outbound must be commit_eligible")
+        print("OK  Sub IBAN guard: Paralusz/15/2025 no wrong invoice hint, commit eligible")
+
+
+def _assert_iban_beats_invoice_hint() -> None:
+    """RG-NR hints must never block IBAN-linked entity commit."""
+    from uuid import uuid4
+
+    from app.services.matchers.payment_bool import (
+        PaymentDecision,
+        _finalize_payment_decision_gates,
+        validate_payment_decision,
+    )
+
+    decision = PaymentDecision()
+    entity_id = uuid4()
+    other_id = uuid4()
+    decision.entity_kind = "subunternehmer"
+    decision.entity_id = entity_id
+    decision.match_source = "counterparty_iban"
+    decision.match_score = 1.0
+    decision.matching_status = "matched"
+    abgleich = {
+        "invoice_candidates": [
+            {
+                "kind": "subunternehmer",
+                "id": str(other_id),
+                "score": 0.92,
+                "source": "invoice_reference",
+                "invoice_id": str(uuid4()),
+                "invoice_nr": "9/2025",
+                "reference": "9/2025",
+            }
+        ]
+    }
+    validate_payment_decision(decision, abgleich, manual_override=False)
+    _finalize_payment_decision_gates(decision)
+    if decision.invoice_entity_conflict:
+        raise AssertionError("invoice_entity_conflict must stay false for IBAN entity")
+    if not decision.commit_eligible:
+        raise AssertionError("commit must stay eligible — invoice hint is non-blocking")
+    if decision.field_signals.get("invoice") == "conflict":
+        raise AssertionError("invoice signal must be hint, not conflict")
+    print("OK  IBAN entity + RG-NR invoice hint: no conflict, commit eligible")
+
+
+def _assert_unified_bank_flow(db, hih: Supplier, kai: OtherContact) -> None:
+    from unittest.mock import patch
+
+    from app.services.banking_account_service import BankingAccountIncompleteError, create_banking_account_enriched
+    from app.services.payment_bank_state import resolve_payment_bank_state
+
+    with patch(
+        "app.services.banking_account_service.merge_bank_prefill",
+        return_value={"bankname": "", "bic": "", "account_holder_name_hint": "EOS KSI Test"},
+    ):
+        try:
+            create_banking_account_enriched(
+                db,
+                owner_kind="lieferant",
+                owner_id=hih.id,
+                iban="DE46672922000595000007",
+                account_holder_name="EOS KSI Test",
+                allow_incomplete=False,
+            )
+            raise AssertionError("enriched create must block incomplete IBAN without allow_incomplete")
+        except BankingAccountIncompleteError:
+            print("OK  enriched create blocks auto-save without bankname/bic")
+
+    foreign_state = resolve_payment_bank_state(
+        db,
+        counterparty_iban="DE46672922000595000007",
+        account_holder_name="EOS KSI",
+        entity_kind="other_contact",
+        entity_id=kai.id,
+    )
+    if foreign_state.status not in {"missing", "recorded_foreign", "incomplete"}:
+        raise AssertionError(f"EOS IBAN on Kai entity must not link as privat: status={foreign_state.status}")
+    if foreign_state.display and foreign_state.display.get("is_inhaber_private"):
+        raise AssertionError("EOS IBAN must not be labelled inhaber private")
+    print(f"OK  foreign IBAN state: {foreign_state.status} (no false Privatkonto link)")
 
 
 def reclassify_hih_rows(db) -> int:

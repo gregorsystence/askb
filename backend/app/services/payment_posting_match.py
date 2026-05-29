@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from app.models.document_invoice import DocumentInvoice
 from app.models.finanzen import PaymentPostingAccount
+from app.services.payment_atm_detect import is_atm_cash_withdrawal
 from app.services.iban_utils import normalize_iban
 
 _PRIVATENTNAHME_PATTERN = re.compile(r"privatentnahme", re.I)
@@ -17,6 +18,7 @@ _PRIVATEINLAGE_PATTERN = re.compile(r"privateinlage", re.I)
 _RG_NR_PATTERN = re.compile(r"rg[-\s]?nr\s*([0-9][0-9/\-]{2,24})", re.I)
 _KAI_BISCHOFF_PATTERN = re.compile(r"kai\s+bischoff", re.I)
 _FINANZAMT_COUNTERPARTY_PATTERN = re.compile(r"finanzamt|landesamt|steuerkasse|kasse\s+nord", re.I)
+_MOPLA_TRAVEL_PATTERN = re.compile(r"mo\.?pla|mopla\s*bewegt|d-ticket|deutschland\s*ticket", re.I)
 
 _PATTERN_MATCH_THRESHOLD = 0.55
 
@@ -168,14 +170,24 @@ def _resolve_incoming_customer_revenue_account(
     return "8337", "rule_incoming_customer_13b_default", 0.82
 
 
-def _build_match_text(*, purpose: str, counterparty: str, counterparty_iban: str | None = None) -> dict[str, str]:
+def _build_match_text(
+    *,
+    purpose: str,
+    counterparty: str,
+    counterparty_iban: str | None = None,
+    account_holder_name: str | None = None,
+) -> dict[str, str]:
     purpose_text = str(purpose or "")
     counterparty_text = str(counterparty or "")
+    holder_text = str(account_holder_name or "").strip()
     iban_text = normalize_iban(counterparty_iban) or ""
-    combined = "\n".join(part for part in (purpose_text, counterparty_text, iban_text) if part).strip()
+    combined = "\n".join(
+        part for part in (purpose_text, counterparty_text, holder_text, iban_text) if part
+    ).strip()
     return {
         "purpose": purpose_text,
         "counterparty": counterparty_text,
+        "account_holder": holder_text,
         "iban": iban_text,
         "any": combined,
     }
@@ -253,6 +265,7 @@ def resolve_posting_account_suggestion(
     purpose: str | None,
     counterparty_name: str | None,
     counterparty_iban: str | None = None,
+    account_holder_name: str | None = None,
     direction: str | None,
     entity_kind: str | None,
     entity_id: Any,
@@ -282,8 +295,10 @@ def resolve_posting_account_suggestion(
         purpose=purpose_text,
         counterparty=counterparty,
         counterparty_iban=counterparty_iban,
+        account_holder_name=account_holder_name,
     )
     has_rg_nr = bool(_RG_NR_PATTERN.search(purpose_text))
+    mopla_travel = bool(_MOPLA_TRAVEL_PATTERN.search(text_parts.get("any") or ""))
 
     # Known account number from payment/BB record — validate against reference table
     known = find_posting_account_by_number(db, existing_account)
@@ -331,6 +346,20 @@ def resolve_posting_account_suggestion(
                 "bb_posting_account_confidence": 0.98,
             }
 
+    # Hard rule: ATM Barauszahlung (Fremdbank-Automat, ohne Gegenkonto-IBAN) → 1800
+    if dir_bucket == "outgoing" and is_atm_cash_withdrawal(
+        counterparty_name=counterparty,
+        counterparty_iban=counterparty_iban,
+        purpose=purpose_text,
+        direction=direction,
+        bb_payload=bb_payload,
+    ):
+        return {
+            "bb_posting_account": "1800",
+            "bb_posting_account_source": "rule_atm_privatentnahme",
+            "bb_posting_account_confidence": 0.97,
+        }
+
     # Hard rule: Privateinlage → 1890 (Inhaber → Geschäftskonto)
     if dir_bucket == "incoming" and _PRIVATEINLAGE_PATTERN.search(purpose_text):
         if (
@@ -342,6 +371,21 @@ def resolve_posting_account_suggestion(
                 "bb_posting_account": "1890",
                 "bb_posting_account_source": "rule_privateinlage",
                 "bb_posting_account_confidence": 0.98,
+            }
+
+    # MoPla / Reisekosten pattern before generic sub rule (4673 vs 3123)
+    if mopla_travel and (dir_bucket == "outgoing" or dir_bucket is None):
+        pattern_account, pattern_score = _best_pattern_match(
+            db,
+            text_parts=text_parts,
+            dir_bucket=dir_bucket,
+            entity_kind=kind or "lieferant",
+        )
+        if pattern_account and pattern_account.account_number == "4673" and pattern_score >= _PATTERN_MATCH_THRESHOLD:
+            return {
+                "bb_posting_account": "4673",
+                "bb_posting_account_source": "rule_purpose_pattern",
+                "bb_posting_account_confidence": min(0.97, 0.6 + pattern_score * 0.35),
             }
 
     # Hard rule: Subunternehmer-Ausgang → 3123 (entity match reicht)
@@ -415,6 +459,7 @@ def sync_stage_item_posting_account(db: Session, item) -> str | None:
         purpose=getattr(item, "purpose", None),
         counterparty_name=getattr(item, "counterparty_name", None),
         counterparty_iban=getattr(item, "counterparty_iban", None),
+        account_holder_name=getattr(item, "account_holder_name", None),
         direction=direction or None,
         entity_kind=getattr(item, "entity_kind", None),
         entity_id=getattr(item, "entity_id", None),
@@ -429,13 +474,14 @@ def sync_stage_item_posting_account(db: Session, item) -> str | None:
         return None
     if acct != str(item.bb_posting_account or "").strip():
         item.bb_posting_account = acct
+        prev_manual = bool(entscheidung.get("manual_posting_override"))
         write_entscheidung(
             item,
             {
                 "bb_posting_account": acct,
                 "bb_posting_account_source": patch.get("bb_posting_account_source"),
                 "bb_posting_account_confidence": patch.get("bb_posting_account_confidence"),
-                "manual_posting_override": False,
+                "manual_posting_override": prev_manual,
             },
         )
     return acct

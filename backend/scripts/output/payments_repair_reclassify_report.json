@@ -1,0 +1,1093 @@
+{
+  "dry_run": true,
+  "stage": {
+    "total": 5824,
+    "updated": 43,
+    "skipped_manual": 143,
+    "stale_invoice_conflict_before": 9,
+    "stale_invoice_conflict_after": 0,
+    "samples": [
+      {
+        "id": "9ef743b2-b804-4570-bef8-fed572f023f8",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "c3af08df-bd9b-46d4-9d40-804ccd58315f",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "9e9d009f-3a3b-4d8d-94a4-53e3ab367959",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "ce86b073-da41-4904-accf-fdf831ed6abd",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "24cc17ff-4cab-4664-9c94-44c48f58a72a",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "d5fcad8d-0062-4684-9d7a-463ba4178dc0",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "bdd8d728-4c4b-47c0-87fd-1760b721057d",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "f74f3ead-51d6-41b2-99f0-afd7fe3ad27e",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "c353fb04-ac72-47d1-9b3e-1436d1f6e173",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "c5da1d68-42ba-47bb-a7a1-96925e936b0a",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "da7f7475-da6b-4d62-9305-3ede66e0d198",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "d9ca2a1a-8d61-4e9a-9408-37c8190ad7f0",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "0919889b-8b53-4c2e-a755-612205ac9b6b",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "7bf27942-8870-4b54-a4ae-ba3f3b350e48",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "fb20804f-866d-40c4-a78f-630ba28be02c",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "9054e409-4bc1-4b28-b5d8-942241f7e23a",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "3f0c66f2-fd21-48c1-a076-01d88e2da6d2",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "8bb8bb5f-64a2-4ff6-ab51-43da96459aa4",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "2da67e35-6252-4b5e-a760-bae4444d545e",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "fc67a728-4ed5-4dcd-92aa-98762b1f20bb",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "9a543698-a381-4985-92e3-cb702b083430",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "1c0c12df-f7d1-4bb7-a88e-6c34377bdcb2",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "4d25365d-f280-4de6-82e1-6138e631e8dc",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "dc869e23-80a6-448c-ac9e-40f19cb7a05d",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "a01a62d6-c18e-4c95-a3f6-de55497fa420",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "433c6501-094b-4853-8a07-5762e6be197e",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "a4ac2fd1-e1ef-40f2-8a54-f474327cbd42",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "29c8d367-1eec-42a8-a970-3f56e0792aa3",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "0e50561a-c5ef-4bb9-b36d-834576fe2142",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      },
+      {
+        "id": "064fd48f-d110-454e-96c9-3b8031d7ca02",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "754da63c-a482-4b56-a980-9f7d3dba7844"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "buzzword_db"
+        }
+      }
+    ]
+  },
+  "committed": {
+    "total": 589,
+    "updated": 18,
+    "skipped_manual": 37,
+    "samples": [
+      {
+        "id": "90e06780-3215-4f42-8ff4-1a9c35ca0330",
+        "date": "2025-11-10",
+        "counterparty": "Exentec Germany GmbH",
+        "before": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8400",
+          "posting_source": "rule_incoming_customer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "52d49b5d-b5b9-4951-8ff9-924310e9ff27",
+        "date": "2025-10-19",
+        "counterparty": "VHV Allgemeine Versicherung AG",
+        "before": {
+          "entity": [
+            null,
+            ""
+          ],
+          "posting": "",
+          "posting_source": null,
+          "match_source": null
+        },
+        "after": {
+          "entity": [
+            "lieferant",
+            "027e3f3a-18dd-4606-ac78-b8bb83a51c90"
+          ],
+          "posting": "4360",
+          "posting_source": "rule_purpose_pattern",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "d1294efc-0793-4a31-9e9c-6011ff6d8d2b",
+        "date": "2025-10-02",
+        "counterparty": "MO.PLA U.A. D-TICKET",
+        "before": {
+          "entity": [
+            "lieferant",
+            "9d932a3c-73d4-497c-ad0a-52f7a9b50015"
+          ],
+          "posting": "4673",
+          "posting_source": "rule_purpose_pattern",
+          "match_source": "buzzword_db"
+        },
+        "after": {
+          "entity": [
+            "lieferant",
+            "9d932a3c-73d4-497c-ad0a-52f7a9b50015"
+          ],
+          "posting": "4673",
+          "posting_source": "rule_purpose_pattern",
+          "match_source": "rule_mopla_dticket"
+        }
+      },
+      {
+        "id": "64119952-3029-49b1-a693-d30fee4971ae",
+        "date": "2025-09-23",
+        "counterparty": "Montagedienst Thomas Baumel",
+        "before": {
+          "entity": [
+            "subunternehmer",
+            "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+          ],
+          "posting": "3123",
+          "posting_source": "rule_subunternehmer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "subunternehmer",
+            "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+          ],
+          "posting": "3123",
+          "posting_source": "rule_sub_invoice",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "209a334d-e4bd-4826-bf5b-174282efaef7",
+        "date": "2025-09-09",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8400",
+          "posting_source": "rule_incoming_customer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "ba081735-f800-49d6-b637-dd98d55e6b05",
+        "date": "2025-09-09",
+        "counterparty": "Maciej Kula",
+        "before": {
+          "entity": [
+            "subunternehmer",
+            "6873bb1d-5e7e-4329-8524-628fcdfc1265"
+          ],
+          "posting": "3123",
+          "posting_source": "rule_subunternehmer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "subunternehmer",
+            "6873bb1d-5e7e-4329-8524-628fcdfc1265"
+          ],
+          "posting": "3123",
+          "posting_source": "rule_sub_invoice",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "ed7dbc6c-27b6-4311-a8e7-f1a6fb43944a",
+        "date": "2025-09-01",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8400",
+          "posting_source": "rule_incoming_customer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "27ce384e-c299-4bc8-a3c8-e86a973551c1",
+        "date": "2025-09-01",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8400",
+          "posting_source": "rule_incoming_customer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "a7fa8ed4-e130-4acf-90b4-b104e013b7a8",
+        "date": "2025-08-22",
+        "counterparty": "N26",
+        "before": {
+          "entity": [
+            "mandant",
+            "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62"
+          ],
+          "posting": "4970",
+          "posting_source": "rule_purpose_pattern",
+          "match_source": "rule_n26_bank_fee_mandant"
+        },
+        "after": {
+          "entity": [
+            "lieferant",
+            "93b61f30-1ffe-4c44-8e68-3525e491bdac"
+          ],
+          "posting": "4970",
+          "posting_source": "rule_purpose_pattern",
+          "match_source": "rule_n26_bank_fee_lieferant"
+        }
+      },
+      {
+        "id": "a629ec56-232d-47f3-a947-4ac7824c9c5d",
+        "date": "2025-08-18",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8400",
+          "posting_source": "rule_incoming_customer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "5c3d2d73-1385-4499-bbef-e6b05b5de83b",
+        "date": "2025-07-28",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8400",
+          "posting_source": "rule_incoming_customer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "d9ad46a6-9807-4fac-a225-a9eab053cdc6",
+        "date": "2025-07-22",
+        "counterparty": "N26",
+        "before": {
+          "entity": [
+            "mandant",
+            "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62"
+          ],
+          "posting": "4970",
+          "posting_source": "rule_purpose_pattern",
+          "match_source": "rule_n26_bank_fee_mandant"
+        },
+        "after": {
+          "entity": [
+            "lieferant",
+            "93b61f30-1ffe-4c44-8e68-3525e491bdac"
+          ],
+          "posting": "4970",
+          "posting_source": "rule_purpose_pattern",
+          "match_source": "rule_n26_bank_fee_lieferant"
+        }
+      },
+      {
+        "id": "7f6b7e35-c522-4013-9ed4-e0d9b665e379",
+        "date": "2025-06-22",
+        "counterparty": "N26",
+        "before": {
+          "entity": [
+            "mandant",
+            "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62"
+          ],
+          "posting": "4970",
+          "posting_source": "rule_purpose_pattern",
+          "match_source": "rule_n26_bank_fee_mandant"
+        },
+        "after": {
+          "entity": [
+            "lieferant",
+            "93b61f30-1ffe-4c44-8e68-3525e491bdac"
+          ],
+          "posting": "4970",
+          "posting_source": "rule_purpose_pattern",
+          "match_source": "rule_n26_bank_fee_lieferant"
+        }
+      },
+      {
+        "id": "553c753a-690b-4796-9558-8203c4f0104c",
+        "date": "2025-05-03",
+        "counterparty": "DKB",
+        "before": {
+          "entity": [
+            "mandant",
+            "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62"
+          ],
+          "posting": "1800",
+          "posting_source": "rule_privatentnahme",
+          "match_source": "rule_privatentnahme_mandant"
+        },
+        "after": {
+          "entity": [
+            "mandant",
+            "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62"
+          ],
+          "posting": "1800",
+          "posting_source": "rule_privatentnahme",
+          "match_source": "bank_entity_authoritative"
+        }
+      },
+      {
+        "id": "5becfee1-834e-40f2-9534-a4b3da5c86dc",
+        "date": "2025-04-23",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8400",
+          "posting_source": "rule_incoming_customer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "0d9c1650-52e7-44f5-810e-d24cffda10b0",
+        "date": "2025-04-16",
+        "counterparty": "DKB",
+        "before": {
+          "entity": [
+            "mandant",
+            "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62"
+          ],
+          "posting": "1800",
+          "posting_source": "rule_privatentnahme",
+          "match_source": "rule_privatentnahme_mandant"
+        },
+        "after": {
+          "entity": [
+            "mandant",
+            "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62"
+          ],
+          "posting": "1800",
+          "posting_source": "rule_privatentnahme",
+          "match_source": "bank_entity_authoritative"
+        }
+      },
+      {
+        "id": "a6e8ed27-3d04-4563-9f40-212928460550",
+        "date": "2025-04-02",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8400",
+          "posting_source": "rule_incoming_customer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "counterparty_iban"
+        }
+      },
+      {
+        "id": "be384bad-7335-47b4-801d-63f2640d64f4",
+        "date": "2025-02-03",
+        "counterparty": "Kinetics Germany GmbH",
+        "before": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8400",
+          "posting_source": "rule_incoming_customer",
+          "match_source": "counterparty_iban"
+        },
+        "after": {
+          "entity": [
+            "kunde",
+            "d60bb845-2dc0-436b-b2ea-06154f33c5f1"
+          ],
+          "posting": "8337",
+          "posting_source": "rule_incoming_customer_13b_default",
+          "match_source": "counterparty_iban"
+        }
+      }
+    ]
+  }
+}

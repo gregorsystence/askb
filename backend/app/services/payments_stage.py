@@ -215,6 +215,8 @@ def classify_queue_row(
         temp_payload.setdefault("csv_source_bank_profile", csv_ref.source_bank_profile)
         if csv_ref.own_account_label:
             temp_payload.setdefault("csv_own_account_label", csv_ref.own_account_label)
+        if csv_ref.transaction_type:
+            temp_payload.setdefault("csv_transaction_type", csv_ref.transaction_type)
 
     pre_item = PaymentsStageItem(
         queue_id=queue_row.id,
@@ -268,6 +270,7 @@ def reclassify_stage_item(db: Session, *, item: PaymentsStageItem, mandant_id: U
         except (ValueError, TypeError):
             contact_override_id = None
     manual_posting = bool(entscheidung.get("manual_posting_override"))
+    sync_payment_account_holder(db, item)
     own_iban = _resolve_context_own_iban(db, item)
     ctx = PaymentContext(
         counterparty_name=item.counterparty_name,
@@ -279,6 +282,7 @@ def reclassify_stage_item(db: Session, *, item: PaymentsStageItem, mandant_id: U
         mandant_id=mandant_id,
         own_iban=own_iban,
         queue_id=item.queue_id,
+        account_holder_name=item.account_holder_name,
         entity_kind_override=item.entity_kind if manual_entity and has_kind_override else None,
         entity_id_override=item.entity_id if manual_entity and item.entity_id else None,
         bank_account_id_override=item.bank_account_id,

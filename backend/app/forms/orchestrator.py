@@ -35,19 +35,26 @@ def _trim(value: Any) -> str | None:
 
 
 def _handle_banking_account_upsert(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
+    from app.services.banking_account_service import BankingAccountIncompleteError, create_banking_account_enriched
+
     fields = dict(payload.get("fields") or {})
-    row = BankingAccount(
-        owner_kind=str(fields.get("owner_kind") or "").strip().lower(),
-        owner_id=UUID(str(fields["owner_id"])),
-        bankname=(fields.get("bankname") or "").strip() or None,
-        blz=(fields.get("blz") or "").strip() or None,
-        iban=(fields.get("iban") or "").strip().replace(" ", "").upper() or None,
-        bic=(fields.get("bic") or "").strip().upper() or None,
-        account_holder_name=(fields.get("account_holder_name") or "").strip() or None,
-        is_active=True,
-    )
-    db.add(row)
-    db.flush()
+    try:
+        row = create_banking_account_enriched(
+            db,
+            owner_kind=str(fields.get("owner_kind") or "").strip().lower(),
+            owner_id=UUID(str(fields["owner_id"])),
+            iban=fields.get("iban"),
+            account_holder_name=fields.get("account_holder_name"),
+            bic_hint=fields.get("bic"),
+            bankname_hint=fields.get("bankname"),
+            blz_hint=fields.get("blz"),
+            allow_incomplete=True,
+            is_active=True,
+        )
+    except BankingAccountIncompleteError as exc:
+        return {"status": "failed", "reason": str(exc)}
+    except ValueError as exc:
+        return {"status": "failed", "reason": str(exc)}
     return {"status": "ok", "banking_account_id": str(row.id)}
 
 

@@ -52,6 +52,7 @@ def list_payments(
     date_from: date | None = None,
     date_to: date | None = None,
     entity_kind: str | None = None,
+    entity_id: UUID | None = None,
     direction: str | None = None,
     matching_status: str | None = None,
     mandant_id: UUID | None = None,
@@ -66,6 +67,7 @@ def list_payments(
             "date_from": date_from,
             "date_to": date_to,
             "entity_kind": entity_kind,
+            "entity_id": str(entity_id) if entity_id else None,
             "direction": direction,
             "matching_status": matching_status,
             "mandant_id": str(mandant_id) if mandant_id else None,
@@ -352,6 +354,18 @@ def reclassify_payment_batch_route(
     _: User = Depends(get_current_user),
 ) -> dict:
     return run_finanzen_action("payments.reclassify_batch", {"item_ids": payload.item_ids}, db)
+
+
+@router.post("/payments/runs/{run_id}/reclassify-all")
+def reclassify_payment_run_route(
+    run_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return run_finanzen_action("payments.reclassify_run", {"run_id": run_id}, db)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="run_not_found") from None
 
 
 @router.get("/payments/runs/{run_id}/live-log", response_model=PaymentRunLiveLogRead)

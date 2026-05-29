@@ -48,6 +48,7 @@ from app.finanzen.payments.service import (
     list_payment_stage_items,
     pause_payment_run,
     reclassify_payment_batch,
+    reclassify_payment_run,
     reclassify_payment_stage_item,
     requeue_staged_payments,
     resume_payment_run,
@@ -125,11 +126,13 @@ def run_finanzen_action(action: str, ctx: dict[str, Any], db: Session) -> Any:
         return cancel_running_payment_runs(db)
     if action == "payments.update_stage_item":
         payload = ctx.get("payload") or {}
-        return update_payment_stage_item(db, item_id=ctx["item_id"], **payload)
+        return update_payment_stage_item(db, item_id=ctx["item_id"], payload=payload)
     if action == "payments.reclassify_stage_item":
         return reclassify_payment_stage_item(db, item_id=ctx["item_id"])
     if action == "payments.reclassify_batch":
         return reclassify_payment_batch(db, item_ids=ctx.get("item_ids") or [])
+    if action == "payments.reclassify_run":
+        return reclassify_payment_run(db, run_id=ctx["run_id"])
     if action == "payments.commit_batch":
         return commit_payment_batch(
             db,

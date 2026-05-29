@@ -186,13 +186,46 @@ PAYMENT_SOFT_COMMIT_REASONS = frozenset(
         "entity_needs_review",
         "multiple_entity_candidates",
         "prematch_contact_missing",
+        "invoice_entity_conflict",
     }
 )
 _NON_BLOCKING_BANK_REASONS = frozenset({"bank_account_missing", "bank_account_unlinked"})
+_NON_BLOCKING_INVOICE_REASONS = frozenset({"invoice_entity_conflict"})
+_PREVIEW_IBAN_AUTHORITATIVE_SOURCES = frozenset(
+    {
+        "counterparty_iban",
+        "manual",
+        "bank_entity_confirmed",
+        "bank_entity_authoritative",
+        "posting_bank_crosscheck",
+    }
+)
 
 
 def sanitize_payment_blocking_reasons(reasons: list[str] | None) -> list[str]:
-    return [str(r) for r in (reasons or []) if str(r) not in _NON_BLOCKING_BANK_REASONS]
+    skip = _NON_BLOCKING_BANK_REASONS | _NON_BLOCKING_INVOICE_REASONS
+    return [str(r) for r in (reasons or []) if str(r) not in skip]
+
+
+def payment_iban_is_authoritative(
+    item: PaymentsStageItem,
+    *,
+    entscheidung: dict[str, Any] | None = None,
+    bank_account_id: Any = None,
+) -> bool:
+    """Linked counterparty IBAN + entity = invoice hints never block or reduce score."""
+    ents = entscheidung if entscheidung is not None else read_entscheidung(item)
+    source = str(ents.get("match_source") or "").strip()
+    score = float(ents.get("match_score") or 0)
+    if source in _PREVIEW_IBAN_AUTHORITATIVE_SOURCES and score >= 1.0:
+        return True
+    if source == "counterparty_iban" and score >= 1.0:
+        return True
+    entity_kind = str(getattr(item, "entity_kind", "") or "").strip()
+    entity_id = getattr(item, "entity_id", None)
+    iban = str(getattr(item, "counterparty_iban", "") or "").strip()
+    bank_id = bank_account_id if bank_account_id is not None else getattr(item, "bank_account_id", None)
+    return bool(iban and bank_id and entity_kind not in {"", "unknown"} and entity_id)
 
 
 def payment_has_commit_entity(
@@ -216,10 +249,12 @@ def payment_commit_eligible_from_fields(
     invoice_entity_conflict: bool = False,
 ) -> bool:
     """Manual commit: entity chosen + no hard conflict. Review flags are non-blocking."""
+    del invoice_entity_conflict  # legacy flag — invoice hints never block commit
     if not payment_has_commit_entity(entity_kind=entity_kind, entity_id=entity_id):
         return False
     raw = [str(r) for r in (blocking_reasons or [])]
-    if invoice_entity_conflict or "invoice_entity_conflict" in raw:
+    hard = [r for r in raw if r not in PAYMENT_SOFT_COMMIT_REASONS]
+    if hard:
         return False
     if "direction_missing" in raw:
         return False
@@ -243,7 +278,7 @@ def payment_commit_blockers(
             hard.append("entity_missing")
     invoice_conflict = bool(read_entscheidung(item).get("invoice_entity_conflict"))
     if invoice_conflict and "invoice_entity_conflict" not in hard:
-        hard.append("invoice_entity_conflict")
+        pass  # hint-only — never blocks commit when entity is set
     if "direction_missing" in raw and "direction_missing" not in hard:
         hard.append("direction_missing")
     return list(dict.fromkeys(hard))
@@ -300,7 +335,10 @@ def build_payment_matching_preview(db: Session, item: PaymentsStageItem) -> dict
     matching_status = str(getattr(item, "matching_status", "") or "").strip()
     blocking = sanitize_payment_blocking_reasons(getattr(item, "blocking_reasons", None))
     entscheidung = read_entscheidung(item)
-    invoice_conflict = bool(entscheidung.get("invoice_entity_conflict"))
+    iban_authoritative = payment_iban_is_authoritative(
+        item, entscheidung=entscheidung, bank_account_id=bank_account_id
+    )
+    invoice_conflict = bool(entscheidung.get("invoice_entity_conflict")) and not iban_authoritative
     prematch_contact_id = entscheidung.get("prematch_contact_id")
     contact_ok = bool(prematch_contact_id)
     contact_required = entity_kind in {"kunde", "lieferant", "mandant", "subunternehmer"}
@@ -314,8 +352,15 @@ def build_payment_matching_preview(db: Session, item: PaymentsStageItem) -> dict
     entity_kind_ok = entity_kind not in {"", "unknown"}
     entity_id_ok = bool(entity_id)
     bank_ok = bool(bank_account_id)
-    invoice_hint = bool(invoice_nr) or invoice_signal in {"match", "conflict", "pending"} or "invoice" in " ".join(blocking).lower()
-    invoice_optional = not invoice_hint
+    invoice_hint = (
+        not iban_authoritative
+        and (
+            bool(invoice_nr)
+            or invoice_signal in {"match", "conflict", "pending"}
+            or "invoice" in " ".join(blocking).lower()
+        )
+    )
+    invoice_optional = not invoice_hint or iban_authoritative
     invoice_ok = bool(invoice_id) if not invoice_optional else True
     posting_account = str(getattr(item, "bb_posting_account", "") or entscheidung.get("bb_posting_account") or "").strip()
     posting_source = entscheidung.get("bb_posting_account_source")
@@ -331,11 +376,12 @@ def build_payment_matching_preview(db: Session, item: PaymentsStageItem) -> dict
         "bb_posting_account": "match" if posting_account else "pending",
     }
 
-    if invoice_conflict:
-        field_status["invoice_id"] = "no_match"
-        field_status["entity_id"] = "no_match"
+    if invoice_conflict and not iban_authoritative:
+        field_status["invoice_id"] = "hint" if invoice_nr or invoice_signal == "hint" else field_status.get("invoice_id", "none")
+    elif iban_authoritative:
+        field_status["invoice_id"] = "none"
 
-    if matching_status == "matched" and entity_kind_ok and entity_id_ok and not invoice_conflict:
+    if matching_status == "matched" and entity_kind_ok and entity_id_ok and (not invoice_conflict or iban_authoritative):
         field_status["entity_kind"] = "match"
         field_status["entity_id"] = "match"
     if bank_ok:
@@ -352,10 +398,10 @@ def build_payment_matching_preview(db: Session, item: PaymentsStageItem) -> dict
         match_gaps.append("prematch_contact_missing")
     if not invoice_optional and not invoice_ok:
         match_gaps.append("invoice_missing")
-    if invoice_conflict:
+    if invoice_conflict and not invoice_optional and not iban_authoritative:
         match_gaps.append("invoice_entity_conflict")
     for reason in blocking:
-        if reason and reason not in match_gaps:
+        if reason and reason not in match_gaps and reason not in _NON_BLOCKING_INVOICE_REASONS:
             match_gaps.append(reason)
 
     entity_keys = ["entity_kind", "entity_id"]

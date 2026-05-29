@@ -15,6 +15,7 @@ from app.models.banking_account import BankingAccount
 from app.models.user import User
 from app.schemas.banking_account import BankingAccountCreate, BankingAccountRead, BankingAccountUpdate
 from app.services.bank_lookup import lookup_bic_metadata, lookup_entity_bank_hints_from_invoices, merge_bank_prefill
+from app.services.banking_account_service import BankingAccountIncompleteError, create_banking_account_enriched
 
 router = APIRouter(prefix="/banking-accounts", tags=["banking-accounts"])
 
@@ -120,18 +121,23 @@ def create_banking_account(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> BankingAccountRead:
-    row = BankingAccount(
-        id=uuid.uuid4(),
-        owner_kind=payload.owner_kind.strip().lower(),
-        owner_id=payload.owner_id,
-        blz=(payload.blz or "").strip() or None,
-        iban=_normalize_iban(payload.iban),
-        bic=(payload.bic or "").strip().upper() or None,
-        bankname=(payload.bankname or "").strip() or None,
-        account_holder_name=(payload.account_holder_name or "").strip() or None,
-        is_active=payload.is_active,
-    )
-    db.add(row)
+    try:
+        row = create_banking_account_enriched(
+            db,
+            owner_kind=payload.owner_kind,
+            owner_id=payload.owner_id,
+            iban=payload.iban,
+            account_holder_name=payload.account_holder_name,
+            bic_hint=payload.bic,
+            bankname_hint=payload.bankname,
+            blz_hint=payload.blz,
+            allow_incomplete=True,
+            is_active=payload.is_active,
+        )
+    except BankingAccountIncompleteError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     db.commit()
     db.refresh(row)
     return BankingAccountRead.model_validate(row)

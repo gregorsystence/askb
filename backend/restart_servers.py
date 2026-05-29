@@ -90,6 +90,8 @@ def restart_backend() -> None:
     banner("ASKB Backend — systemd")
     disable_systemd_service(LEGACY_BACKEND_SERVICE)
     stop_pkill_pattern("uvicorn app.main:app --reload --host 127.0.0.1 --port 8010")
+    stop_pkill_pattern("uvicorn app.main:app --host 127.0.0.1 --port 8010")
+    stop_port(BACKEND_PORT)
     restart_systemd_service(BACKEND_SERVICE)
     if not wait_for_port(BACKEND_PORT):
         raise RuntimeError(f"Backend lauscht nicht auf Port {BACKEND_PORT}")

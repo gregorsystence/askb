@@ -279,6 +279,7 @@ def csv_reference_to_summary(ref: PaymentsCsvReference) -> dict:
         "match_method": ref.match_method,
         "match_confidence": float(ref.match_confidence) if ref.match_confidence is not None else None,
         "match_notes": ref.match_notes,
+        "transaction_type": ref.transaction_type,
         "enriched_at": ref.enriched_at.isoformat() if ref.enriched_at else None,
         "matched_queue_id": str(ref.matched_queue_id) if ref.matched_queue_id else None,
         "matched_account_payment_id": str(ref.matched_account_payment_id) if ref.matched_account_payment_id else None,
@@ -374,6 +375,8 @@ def enrich_bb_payload_from_csv_ref(
         payload["csv_own_iban"] = normalize_iban(ref.own_iban)
     if ref.own_account_label:
         payload["csv_own_account_label"] = ref.own_account_label
+    if ref.transaction_type:
+        payload["csv_transaction_type"] = ref.transaction_type
     payload["csv_enrichment"] = {
         "reference_id": str(ref.id),
         "source_filename": ref.source_filename,

@@ -72,6 +72,7 @@ class PaymentBankAccountDisplay(BaseModel):
     account_holder_name: str | None = None
     owner_kind: str | None = None
     owner_matches_entity: bool = False
+    is_inhaber_private: bool = False
     source: str | None = None
 
 
@@ -93,6 +94,9 @@ class PaymentBbStatusResponse(BaseModel):
     committed: int = 0
     error: int = 0
     queue_total: int = 0
+    work_queue_open: int = 0
+    imported_committed: int = 0
+    payments_db_count: int = 0
     last_sync_at: datetime | None = None
     last_sync_error: str | None = None
     last_seen: int = 0
@@ -104,6 +108,9 @@ class PaymentQueueStatsResponse(BaseModel):
     staged: int = 0
     committed: int = 0
     error: int = 0
+    work_queue_open: int = 0
+    imported_committed: int = 0
+    payments_db_count: int = 0
     preview: list[PaymentQueuePreviewItem] = Field(default_factory=list)
     last_sync_error: str | None = None
     last_synced_at: datetime | None = None
@@ -259,9 +266,13 @@ class PaymentListItemRead(BaseModel):
     direction: str | None
     counterparty_name: str | None
     counterparty_iban: str | None
+    counterparty_bic: str | None = None
     entity_kind: str | None
     entity_id: UUID | None
+    entity_label: str | None = None
     account_holder_name: str | None = None
+    bank_account_id: UUID | None = None
+    bank_account_display: PaymentBankAccountDisplay | None = None
     own_iban: str | None = None
     own_account_holder: str | None = None
     own_bank_account_id: UUID | None = None

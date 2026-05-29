@@ -1,0 +1,3037 @@
+{
+  "generated_at": "2026-05-28T06:53:28.268703+00:00",
+  "dry_run": true,
+  "bucket_counts": {
+    "matcher_delta": 43,
+    "iban_invoice_entity_mismatch": 164,
+    "multiple_entity_candidates": 98,
+    "house_bank_unresolved": 23
+  },
+  "top_buckets": [
+    {
+      "bucket": "iban_invoice_entity_mismatch",
+      "count": 164
+    },
+    {
+      "bucket": "multiple_entity_candidates",
+      "count": 98
+    },
+    {
+      "bucket": "matcher_delta",
+      "count": 43
+    },
+    {
+      "bucket": "house_bank_unresolved",
+      "count": 23
+    }
+  ],
+  "sample_rows": [
+    {
+      "id": "23a3da47-4305-4d8b-b1f1-52af41498477",
+      "kind": "stage",
+      "booking_date": "2025-03-10",
+      "counterparty": "Kinetics Germany GmbH",
+      "buckets": [
+        "matcher_delta"
+      ],
+      "before_entity": [
+        null,
+        ""
+      ],
+      "after_entity": [
+        "kunde",
+        "754da63c-a482-4b56-a980-9f7d3dba7844"
+      ],
+      "before_posting": "",
+      "after_posting": "8337",
+      "before_posting_source": null,
+      "after_posting_source": "rule_incoming_customer_13b_default",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "00c3732c-6dfb-4aa9-be01-ec16ccd1b002",
+      "kind": "stage",
+      "booking_date": "2025-08-20",
+      "counterparty": "Mariusz Siatka",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "98e6e358-c3bc-4c9a-9eea-0025a482e7a0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "98e6e358-c3bc-4c9a-9eea-0025a482e7a0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "98e6e358-c3bc-4c9a-9eea-0025a482e7a0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "769cbe8b-4555-4c1c-9cd7-47daf5d22e40",
+          "label": "Majkowski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "f4f230f9-0891-485c-8f58-89be679928a4",
+      "kind": "stage",
+      "booking_date": "2025-11-12",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "f5311b05-5dc6-4e49-9be3-e03a53bb2d77",
+      "kind": "stage",
+      "booking_date": "2025-06-03",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "051601c3-bfbb-4c1e-beea-89694f9be9eb",
+      "kind": "stage",
+      "booking_date": "2025-10-27",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "0e50561a-c5ef-4bb9-b36d-834576fe2142",
+      "kind": "stage",
+      "booking_date": "2025-03-10",
+      "counterparty": "Kinetics Germany GmbH",
+      "buckets": [
+        "matcher_delta"
+      ],
+      "before_entity": [
+        null,
+        ""
+      ],
+      "after_entity": [
+        "kunde",
+        "754da63c-a482-4b56-a980-9f7d3dba7844"
+      ],
+      "before_posting": "",
+      "after_posting": "8337",
+      "before_posting_source": null,
+      "after_posting_source": "rule_incoming_customer_13b_default",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "b2f97854-2a0e-4148-a311-b0d597dccb01",
+      "kind": "stage",
+      "booking_date": "2025-05-30",
+      "counterparty": "Kai Bischoff",
+      "buckets": [
+        "house_bank_unresolved"
+      ],
+      "before_entity": [
+        "other_contact",
+        "be4fafcd-f773-4038-ad3d-800cb763d72c"
+      ],
+      "after_entity": [
+        "other_contact",
+        "be4fafcd-f773-4038-ad3d-800cb763d72c"
+      ],
+      "before_posting": "1800",
+      "after_posting": "1800",
+      "before_posting_source": "rule_privatentnahme",
+      "after_posting_source": "rule_privatentnahme",
+      "match_source": "rule_privatentnahme_owner"
+    },
+    {
+      "id": "0c03cae0-1941-45e3-ab31-26f6e8ed3f2a",
+      "kind": "stage",
+      "booking_date": "2025-07-07",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "eb9fd9af-5d1a-4ae4-9de1-c9eeb238f853",
+      "kind": "stage",
+      "booking_date": "2025-07-22",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "769cbe8b-4555-4c1c-9cd7-47daf5d22e40",
+          "label": "Majkowski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "8d3f9f37-5d15-4e61-9b08-79748976f3ec",
+      "kind": "stage",
+      "booking_date": "2025-08-20",
+      "counterparty": "Mariusz Siatka",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "98e6e358-c3bc-4c9a-9eea-0025a482e7a0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "98e6e358-c3bc-4c9a-9eea-0025a482e7a0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "98e6e358-c3bc-4c9a-9eea-0025a482e7a0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "769cbe8b-4555-4c1c-9cd7-47daf5d22e40",
+          "label": "Majkowski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "a8987a1b-abe7-4376-a6b8-a62571f9e387",
+      "kind": "stage",
+      "booking_date": "2025-08-25",
+      "counterparty": "Jakub Wiatr",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "85687330-4b1b-4c32-8885-7bc244c50dab"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "85687330-4b1b-4c32-8885-7bc244c50dab"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "85687330-4b1b-4c32-8885-7bc244c50dab"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "769cbe8b-4555-4c1c-9cd7-47daf5d22e40",
+          "label": "Majkowski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "b48856b7-d9e3-4f32-be21-b9148b03f6cc",
+      "kind": "stage",
+      "booking_date": "2025-07-28",
+      "counterparty": "Jakub Domanski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "f3812025-ef4a-401c-839c-c58d57685b84"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "f3812025-ef4a-401c-839c-c58d57685b84"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "f3812025-ef4a-401c-839c-c58d57685b84"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "5f2ec60e-872f-4e34-9e88-f0ad5decea01",
+      "kind": "stage",
+      "booking_date": "2025-08-19",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "15/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+          "label": "Walewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "6c547f09-3ee3-40a3-81ba-bad04155842f",
+      "kind": "stage",
+      "booking_date": "2025-08-18",
+      "counterparty": "Jakub Domanski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "f3812025-ef4a-401c-839c-c58d57685b84"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "f3812025-ef4a-401c-839c-c58d57685b84"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "f3812025-ef4a-401c-839c-c58d57685b84"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "769cbe8b-4555-4c1c-9cd7-47daf5d22e40",
+          "label": "Majkowski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "fa774624-2312-42ba-be4c-b4421a5c0fab",
+      "kind": "stage",
+      "booking_date": "2025-08-20",
+      "counterparty": "Jakub Wiatr",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "85687330-4b1b-4c32-8885-7bc244c50dab"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "85687330-4b1b-4c32-8885-7bc244c50dab"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "85687330-4b1b-4c32-8885-7bc244c50dab"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "3f54d1b3-f8ae-4d48-8997-005aabc4ed01",
+      "kind": "stage",
+      "booking_date": "2025-12-01",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "22/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "6873bb1d-5e7e-4329-8524-628fcdfc1265",
+          "label": "Kula"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "d7a9c1c3-2b37-4236-8b13-bee301c98f23",
+      "kind": "stage",
+      "booking_date": "2025-12-02",
+      "counterparty": "Maciej Kula",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "6873bb1d-5e7e-4329-8524-628fcdfc1265"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "6873bb1d-5e7e-4329-8524-628fcdfc1265"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "19/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "6873bb1d-5e7e-4329-8524-628fcdfc1265"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "85687330-4b1b-4c32-8885-7bc244c50dab",
+          "label": "Wiatr"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "ad316261-97b8-4922-a8e2-ba924b84aad3",
+      "kind": "stage",
+      "booking_date": "2025-12-02",
+      "counterparty": "Bartosz Paralusz",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "19/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "85687330-4b1b-4c32-8885-7bc244c50dab",
+          "label": "Wiatr"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "c6f7d283-5a99-47bd-ab7c-4bda404c1aff",
+      "kind": "stage",
+      "booking_date": "2025-12-09",
+      "counterparty": "Kamil Mielnik",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "4ed5148d-ac35-407f-b902-9987591ca4f8"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "4ed5148d-ac35-407f-b902-9987591ca4f8"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "2/11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "4ed5148d-ac35-407f-b902-9987591ca4f8"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "e9b24a23-6d78-4f68-965f-56302a5c55e1",
+          "label": "Jarzebicki"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "0eda6038-8327-4dfb-b82e-6bc29e80f7ec",
+      "kind": "stage",
+      "booking_date": "2025-12-09",
+      "counterparty": "Damian Nyk",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "8f6ccb0e-795e-4ab6-9007-d56bcea06340"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "8f6ccb0e-795e-4ab6-9007-d56bcea06340"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "23/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "8f6ccb0e-795e-4ab6-9007-d56bcea06340"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "67c2ebe7-6fb1-4203-8538-f48740826bfc",
+          "label": "Paralusz"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "225d5a4d-c79a-42be-bdf2-f523e5bc8b99",
+      "kind": "stage",
+      "booking_date": "2025-12-09",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "23/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "67c2ebe7-6fb1-4203-8538-f48740826bfc",
+          "label": "Paralusz"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "5c07392d-6b70-4985-9eb1-efc22be0d59b",
+      "kind": "stage",
+      "booking_date": "2025-12-10",
+      "counterparty": "Bartosz Paralusz",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "20/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "85687330-4b1b-4c32-8885-7bc244c50dab",
+          "label": "Wiatr"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "4ae44e18-5e5d-4640-903e-b0dcf0d34eac",
+      "kind": "stage",
+      "booking_date": "2025-12-10",
+      "counterparty": "Piotr Gadzina",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "8ff62c0b-355b-4771-89d9-bae702455db5"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "8ff62c0b-355b-4771-89d9-bae702455db5"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "2025-12-01",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "8ff62c0b-355b-4771-89d9-bae702455db5"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "4c0a5f30-5b56-4168-a250-78e4599a85bb",
+          "label": "Walczak Walczak"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "880e5108-afdb-4691-a792-e834d0c5c0f2",
+      "kind": "stage",
+      "booking_date": "2025-12-24",
+      "counterparty": "Lukasz Wilczewski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "2/11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "e9b24a23-6d78-4f68-965f-56302a5c55e1",
+          "label": "Jarzebicki"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "b7b2a235-9931-4bef-afd1-6eb76526d52b",
+      "kind": "stage",
+      "booking_date": "2025-12-24",
+      "counterparty": "Mariusz Pietrusiak",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "2/11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "e9b24a23-6d78-4f68-965f-56302a5c55e1",
+          "label": "Jarzebicki"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "9c83541e-f108-47c7-a50e-581906fef394",
+      "kind": "stage",
+      "booking_date": "2025-12-24",
+      "counterparty": "Damian Nyk",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "8f6ccb0e-795e-4ab6-9007-d56bcea06340"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "8f6ccb0e-795e-4ab6-9007-d56bcea06340"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "25/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "8f6ccb0e-795e-4ab6-9007-d56bcea06340"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0",
+          "label": "Thomas Bäumel"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "9510c597-276c-40cc-817d-69c92e6d72c6",
+      "kind": "stage",
+      "booking_date": "2025-12-24",
+      "counterparty": "Kamil Mielnik",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "4ed5148d-ac35-407f-b902-9987591ca4f8"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "4ed5148d-ac35-407f-b902-9987591ca4f8"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "4ed5148d-ac35-407f-b902-9987591ca4f8"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "16458b92-2fc8-4fbe-b452-c8fc3c462567",
+          "label": "Wilczewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "aad36b4f-facf-420b-8fc5-cad78a4b19d1",
+      "kind": "stage",
+      "booking_date": "2025-12-24",
+      "counterparty": "Rafal Majkowski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "769cbe8b-4555-4c1c-9cd7-47daf5d22e40"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "769cbe8b-4555-4c1c-9cd7-47daf5d22e40"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "769cbe8b-4555-4c1c-9cd7-47daf5d22e40"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "9b12d42a-1268-40c6-8792-c05f2e7f3506",
+      "kind": "stage",
+      "booking_date": "2025-12-30",
+      "counterparty": "Piotr Gadzina",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "8ff62c0b-355b-4771-89d9-bae702455db5"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "8ff62c0b-355b-4771-89d9-bae702455db5"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "2025-12-01",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "8ff62c0b-355b-4771-89d9-bae702455db5"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "4c0a5f30-5b56-4168-a250-78e4599a85bb",
+          "label": "Walczak Walczak"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "926b0ba3-c062-4a0a-9675-376e9dc9f355",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Szymon Jarzebicki",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e9b24a23-6d78-4f68-965f-56302a5c55e1"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e9b24a23-6d78-4f68-965f-56302a5c55e1"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e9b24a23-6d78-4f68-965f-56302a5c55e1"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "16458b92-2fc8-4fbe-b452-c8fc3c462567",
+          "label": "Wilczewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "9be3497b-b6c2-4e2a-a74d-39da0bb9cad8",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Szymon Walczak",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "9a06363e-1730-499a-ba3c-b411d95d8c96"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "9a06363e-1730-499a-ba3c-b411d95d8c96"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban"
+    },
+    {
+      "id": "bf528136-f834-4822-b37b-cd89a93a6fa2",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Bartosz Paralusz",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "22/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "6873bb1d-5e7e-4329-8524-628fcdfc1265",
+          "label": "Kula"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "f2387de9-7c23-4607-a91b-fa9f2bbd973c",
+      "kind": "stage",
+      "booking_date": "2026-01-06",
+      "counterparty": "Szymon Walczak",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "9a06363e-1730-499a-ba3c-b411d95d8c96"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "9a06363e-1730-499a-ba3c-b411d95d8c96"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban"
+    },
+    {
+      "id": "e93bc2a2-dc7e-4ff2-8fa5-71175a05cbb2",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Mateusz Sroczynski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e2207f73-2ed4-407c-bbba-d8e8974a5dc5"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e2207f73-2ed4-407c-bbba-d8e8974a5dc5"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "01/12/25",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e2207f73-2ed4-407c-bbba-d8e8974a5dc5"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "d8f4eb36-5bd4-4cba-a44c-6467f2cf06d1",
+          "label": "Sierocki"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "c6f6d406-021a-4308-bf77-79e6e92fbdab",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Patryk Sierocki",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "d8f4eb36-5bd4-4cba-a44c-6467f2cf06d1"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "d8f4eb36-5bd4-4cba-a44c-6467f2cf06d1"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "01/12/25",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "d8f4eb36-5bd4-4cba-a44c-6467f2cf06d1"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "e2207f73-2ed4-407c-bbba-d8e8974a5dc5",
+          "label": "Sroczynski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "b5dfdd50-c05d-4443-8f22-b314b35cbe7e",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Wiktor Sadowski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "fbb79dce-b178-47a7-b511-5d66c2608ed4"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "fbb79dce-b178-47a7-b511-5d66c2608ed4"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban"
+    },
+    {
+      "id": "32708822-0a70-4d5d-92bd-1960c6936f5c",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Kamil Mielnik",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "4ed5148d-ac35-407f-b902-9987591ca4f8"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "4ed5148d-ac35-407f-b902-9987591ca4f8"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "2/12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "4ed5148d-ac35-407f-b902-9987591ca4f8"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "16458b92-2fc8-4fbe-b452-c8fc3c462567",
+          "label": "Wilczewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "edb1f414-a0f8-4e30-94c2-8a9e426204e2",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Konrad Szuniewicz",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "93f0d348-27dd-450a-86cf-312dc9bfceb7"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "93f0d348-27dd-450a-86cf-312dc9bfceb7"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "2025/12/02",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "93f0d348-27dd-450a-86cf-312dc9bfceb7"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "abd9a980-1453-422d-9177-8e0db7173127",
+          "label": "Jakub Szuniewicz"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "313fdc00-7ae6-47a0-bea4-d74a5276e815",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Mariusz Pietrusiak",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "16458b92-2fc8-4fbe-b452-c8fc3c462567",
+          "label": "Wilczewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "e1bdd07b-d962-4cc6-973e-e91cea8e4c30",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Lukasz Wilczewski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "1a7b00c8-e514-4a12-b5d6-1a90f9a98243",
+          "label": "Zawrotniak"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "af1e4848-960b-4eb2-b006-0b2d2735dafb",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Patryk Zawrotniak",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "1a7b00c8-e514-4a12-b5d6-1a90f9a98243"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "1a7b00c8-e514-4a12-b5d6-1a90f9a98243"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "1a7b00c8-e514-4a12-b5d6-1a90f9a98243"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "16458b92-2fc8-4fbe-b452-c8fc3c462567",
+          "label": "Wilczewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "db37b09c-a714-42e7-87e3-f7fe31d02266",
+      "kind": "stage",
+      "booking_date": "2026-01-08",
+      "counterparty": "Jakub Szuniewicz",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "93f0d348-27dd-450a-86cf-312dc9bfceb7"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "93f0d348-27dd-450a-86cf-312dc9bfceb7"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban"
+    },
+    {
+      "id": "134bf5b8-54bd-4ebf-ba0b-17805392401f",
+      "kind": "stage",
+      "booking_date": "2026-02-03",
+      "counterparty": "Szymon Jarzebicki",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e9b24a23-6d78-4f68-965f-56302a5c55e1"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e9b24a23-6d78-4f68-965f-56302a5c55e1"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "2/12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e9b24a23-6d78-4f68-965f-56302a5c55e1"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "16458b92-2fc8-4fbe-b452-c8fc3c462567",
+          "label": "Wilczewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "7b2777af-7f43-4aae-8c52-28746b388429",
+      "kind": "stage",
+      "booking_date": "2026-02-03",
+      "counterparty": "Jakub Szuniewicz",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "93f0d348-27dd-450a-86cf-312dc9bfceb7"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "93f0d348-27dd-450a-86cf-312dc9bfceb7"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_subunternehmer",
+      "after_posting_source": "rule_subunternehmer",
+      "match_source": "counterparty_iban"
+    },
+    {
+      "id": "bb79b0bd-46ab-4395-a411-8239f21aa0ac",
+      "kind": "stage",
+      "booking_date": "2026-02-03",
+      "counterparty": "Lukasz Wilczewski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "2/12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "1a366b8d-6b13-4a24-b350-718cc8977ab1",
+          "label": "Mariusz Pietrusiak"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "0919889b-8b53-4c2e-a755-612205ac9b6b",
+      "kind": "stage",
+      "booking_date": "2025-07-07",
+      "counterparty": "Kinetics Germany GmbH",
+      "buckets": [
+        "matcher_delta"
+      ],
+      "before_entity": [
+        null,
+        ""
+      ],
+      "after_entity": [
+        "kunde",
+        "754da63c-a482-4b56-a980-9f7d3dba7844"
+      ],
+      "before_posting": "",
+      "after_posting": "8337",
+      "before_posting_source": null,
+      "after_posting_source": "rule_incoming_customer_13b_default",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "f19e07a0-8493-4c40-8266-f567d8c16656",
+      "kind": "stage",
+      "booking_date": "2026-03-09",
+      "counterparty": "BuchhaltungsButler GmbH",
+      "buckets": [
+        "house_bank_unresolved"
+      ],
+      "before_entity": [
+        null,
+        ""
+      ],
+      "after_entity": [
+        null,
+        ""
+      ],
+      "before_posting": "",
+      "after_posting": "",
+      "before_posting_source": null,
+      "after_posting_source": null,
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "27c701c8-e54d-4c12-bed4-1bded1d03650",
+      "kind": "stage",
+      "booking_date": "2025-06-03",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "29c8d367-1eec-42a8-a970-3f56e0792aa3",
+      "kind": "stage",
+      "booking_date": "2025-03-10",
+      "counterparty": "Kinetics Germany GmbH",
+      "buckets": [
+        "matcher_delta"
+      ],
+      "before_entity": [
+        null,
+        ""
+      ],
+      "after_entity": [
+        "kunde",
+        "754da63c-a482-4b56-a980-9f7d3dba7844"
+      ],
+      "before_posting": "",
+      "after_posting": "8337",
+      "before_posting_source": null,
+      "after_posting_source": "rule_incoming_customer_13b_default",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "2deed344-119f-4381-aee0-3ebbff6a464a",
+      "kind": "stage",
+      "booking_date": "2025-05-06",
+      "counterparty": "GGPLAST GRZEGORZ GAJEWSKI",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "before_posting": "",
+      "after_posting": "",
+      "before_posting_source": null,
+      "after_posting_source": null,
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "0637630a-5a73-481f-8eb0-025d01976ab7",
+      "kind": "stage",
+      "booking_date": "2025-11-12",
+      "counterparty": "Bartosz Nejman",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/10/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "f3c07ead-6ba8-44e4-8210-7fcc03a5334c",
+          "label": "Soloniewicz"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "02d291c7-70a7-498d-8892-60f1f5ab7dd9",
+      "kind": "stage",
+      "booking_date": "2025-09-23",
+      "counterparty": "Bartosz Paralusz",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "15/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+          "label": "Walewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "0467d36c-ec48-4e97-aa3c-131d161037c1",
+      "kind": "stage",
+      "booking_date": "2025-07-07",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "05ab2047-6c36-4b04-8180-4f694ce3313a",
+      "kind": "stage",
+      "booking_date": "2025-09-23",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "19/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "85687330-4b1b-4c32-8885-7bc244c50dab",
+          "label": "Wiatr"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "064fd48f-d110-454e-96c9-3b8031d7ca02",
+      "kind": "stage",
+      "booking_date": "2025-03-10",
+      "counterparty": "Kinetics Germany GmbH",
+      "buckets": [
+        "matcher_delta"
+      ],
+      "before_entity": [
+        null,
+        ""
+      ],
+      "after_entity": [
+        "kunde",
+        "754da63c-a482-4b56-a980-9f7d3dba7844"
+      ],
+      "before_posting": "",
+      "after_posting": "8337",
+      "before_posting_source": null,
+      "after_posting_source": "rule_incoming_customer_13b_default",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "08986d4f-3f59-41a7-984e-997ddc4a5980",
+      "kind": "stage",
+      "booking_date": "2025-08-20",
+      "counterparty": "Jakub Wiatr",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "85687330-4b1b-4c32-8885-7bc244c50dab"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "85687330-4b1b-4c32-8885-7bc244c50dab"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "85687330-4b1b-4c32-8885-7bc244c50dab"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "0c01c24a-cd4d-470d-a7d7-2909e9749abc",
+      "kind": "stage",
+      "booking_date": "2025-09-09",
+      "counterparty": "Damian Nyk",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "8f6ccb0e-795e-4ab6-9007-d56bcea06340"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "8f6ccb0e-795e-4ab6-9007-d56bcea06340"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "15/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "8f6ccb0e-795e-4ab6-9007-d56bcea06340"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+          "label": "Walewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "e223fb4d-d90d-4656-b707-34fc0105344b",
+      "kind": "stage",
+      "booking_date": "2025-01-14",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "e53c16b3-d51d-440a-896c-72ea6ca2a7ef",
+      "kind": "stage",
+      "booking_date": "2025-07-09",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "0d964522-2180-4b76-ac4b-bad0ff752690",
+      "kind": "stage",
+      "booking_date": "2025-08-18",
+      "counterparty": "Jakub Domanski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "f3812025-ef4a-401c-839c-c58d57685b84"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "f3812025-ef4a-401c-839c-c58d57685b84"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "f3812025-ef4a-401c-839c-c58d57685b84"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "769cbe8b-4555-4c1c-9cd7-47daf5d22e40",
+          "label": "Majkowski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "100d742a-2147-44d0-b100-25d5a3fd7ba2",
+      "kind": "stage",
+      "booking_date": "2025-08-20",
+      "counterparty": "Jakub Wiatr",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "85687330-4b1b-4c32-8885-7bc244c50dab"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "85687330-4b1b-4c32-8885-7bc244c50dab"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "85687330-4b1b-4c32-8885-7bc244c50dab"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "1048a027-27c3-4143-83be-f6b3eb27846b",
+      "kind": "stage",
+      "booking_date": "2025-03-10",
+      "counterparty": "Kinetics Germany GmbH",
+      "buckets": [
+        "matcher_delta"
+      ],
+      "before_entity": [
+        null,
+        ""
+      ],
+      "after_entity": [
+        "kunde",
+        "754da63c-a482-4b56-a980-9f7d3dba7844"
+      ],
+      "before_posting": "",
+      "after_posting": "8337",
+      "before_posting_source": null,
+      "after_posting_source": "rule_incoming_customer_13b_default",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "112bacee-c3e1-4dd3-9c8f-4af7222092cd",
+      "kind": "stage",
+      "booking_date": "2025-09-09",
+      "counterparty": "Maciej Kula",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "6873bb1d-5e7e-4329-8524-628fcdfc1265"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "6873bb1d-5e7e-4329-8524-628fcdfc1265"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "15/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "6873bb1d-5e7e-4329-8524-628fcdfc1265"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+          "label": "Walewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "11601f40-bb9b-4a78-97b9-0be882ffbb84",
+      "kind": "stage",
+      "booking_date": "2025-10-27",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "11efa28b-9efa-4301-9f88-a50e798b2b25",
+      "kind": "stage",
+      "booking_date": "2025-07-07",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "14f419fd-0c0c-4c7b-88f1-a781d13100aa",
+      "kind": "stage",
+      "booking_date": "2025-10-27",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "155b768c-ab7b-4cab-8e1d-c4cf765f932e",
+      "kind": "stage",
+      "booking_date": "2025-08-19",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "15/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+          "label": "Walewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "15cdf401-162f-45fa-a691-dc1e2b25a304",
+      "kind": "stage",
+      "booking_date": "2025-01-14",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "16048bec-17a6-49c9-9a9c-58aa5d0ccef0",
+      "kind": "stage",
+      "booking_date": "2025-11-12",
+      "counterparty": "Bartosz Nejman",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/10/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "f3c07ead-6ba8-44e4-8210-7fcc03a5334c",
+          "label": "Soloniewicz"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "1c0c12df-f7d1-4bb7-a88e-6c34377bdcb2",
+      "kind": "stage",
+      "booking_date": "2025-04-23",
+      "counterparty": "Kinetics Germany GmbH",
+      "buckets": [
+        "matcher_delta"
+      ],
+      "before_entity": [
+        null,
+        ""
+      ],
+      "after_entity": [
+        "kunde",
+        "754da63c-a482-4b56-a980-9f7d3dba7844"
+      ],
+      "before_posting": "",
+      "after_posting": "8337",
+      "before_posting_source": null,
+      "after_posting_source": "rule_incoming_customer_13b_default",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "1789777e-9618-4b5f-a93b-a4fca6a907e8",
+      "kind": "stage",
+      "booking_date": "2025-11-12",
+      "counterparty": "Mariusz Pietrusiak",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/10/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "f3c07ead-6ba8-44e4-8210-7fcc03a5334c",
+          "label": "Soloniewicz"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "18937ac0-c427-4369-a31a-25ba86433886",
+      "kind": "stage",
+      "booking_date": "2025-10-27",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "1a015b5b-eaef-4707-9686-e7532ca8e7e0",
+      "kind": "stage",
+      "booking_date": "2025-07-22",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "769cbe8b-4555-4c1c-9cd7-47daf5d22e40",
+          "label": "Majkowski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "1a189820-c507-407f-98e0-17469644b0b4",
+      "kind": "stage",
+      "booking_date": "2025-09-23",
+      "counterparty": "Bartosz Paralusz",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "15/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "67c2ebe7-6fb1-4203-8538-f48740826bfc"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+          "label": "Walewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "1a696c4a-4876-4d76-868a-82d2ef870f13",
+      "kind": "stage",
+      "booking_date": "2025-11-12",
+      "counterparty": "Lukasz Wilczewski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/10/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "16458b92-2fc8-4fbe-b452-c8fc3c462567"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "f3c07ead-6ba8-44e4-8210-7fcc03a5334c",
+          "label": "Soloniewicz"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "15a04c44-fe06-4b23-aded-d5b71e7ab720",
+      "kind": "stage",
+      "booking_date": "2025-11-12",
+      "counterparty": "Bartosz Nejman",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/10/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "f3c07ead-6ba8-44e4-8210-7fcc03a5334c",
+          "label": "Soloniewicz"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "1aa5a3c9-6b86-42c3-a41b-1f6f44c0e7bf",
+      "kind": "stage",
+      "booking_date": "2025-08-27",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "1bf95a11-31d1-46c8-bae1-e1a683bac97b",
+      "kind": "stage",
+      "booking_date": "2025-07-09",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "1d374a09-c1f5-4843-bf78-ff9e6283529c",
+      "kind": "stage",
+      "booking_date": "2025-01-14",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "032dc079-9722-40c6-a86f-d513e08ef107",
+      "kind": "stage",
+      "booking_date": "2025-11-11",
+      "counterparty": "Patryk Zawrotniak",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "1a7b00c8-e514-4a12-b5d6-1a90f9a98243"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "1a7b00c8-e514-4a12-b5d6-1a90f9a98243"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/10/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "1a7b00c8-e514-4a12-b5d6-1a90f9a98243"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "f3c07ead-6ba8-44e4-8210-7fcc03a5334c",
+          "label": "Soloniewicz"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "1f111c1c-06d4-49c2-9f6e-03410d9c54f9",
+      "kind": "stage",
+      "booking_date": "2025-08-19",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "15/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "70f40020-3b54-4a2a-aed4-d4f452414e0b",
+          "label": "Walewski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "045aac35-b33f-479a-84d0-550e1ff25872",
+      "kind": "stage",
+      "booking_date": "2025-07-10",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "1f73a62f-15da-458c-a02b-e19ebd6b5200",
+      "kind": "stage",
+      "booking_date": "2025-07-09",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "20923afc-8bbb-4d3d-a4d5-3c0e24117471",
+      "kind": "stage",
+      "booking_date": "2025-07-07",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "21bb6e44-5dde-4807-86d0-c8ee1e9d831f",
+      "kind": "stage",
+      "booking_date": "2025-07-22",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "12/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "769cbe8b-4555-4c1c-9cd7-47daf5d22e40",
+          "label": "Majkowski"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "22aac1c0-9e89-461d-a46d-b29fe219f6e8",
+      "kind": "stage",
+      "booking_date": "2025-07-28",
+      "counterparty": "Jakub Domanski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "f3812025-ef4a-401c-839c-c58d57685b84"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "f3812025-ef4a-401c-839c-c58d57685b84"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "f3812025-ef4a-401c-839c-c58d57685b84"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "f810a4b2-d6b4-4a45-af27-a5e037b3f96d",
+      "kind": "stage",
+      "booking_date": "2025-11-12",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "2a0dd2f7-ba36-4b84-a66c-393d4209884a",
+      "kind": "stage",
+      "booking_date": "2025-09-23",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "19/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "85687330-4b1b-4c32-8885-7bc244c50dab",
+          "label": "Wiatr"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "2464e5c3-cd62-459a-8ed3-4bbaa4c1d469",
+      "kind": "stage",
+      "booking_date": "2025-08-20",
+      "counterparty": "Jakub Wiatr",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "85687330-4b1b-4c32-8885-7bc244c50dab"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "85687330-4b1b-4c32-8885-7bc244c50dab"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "85687330-4b1b-4c32-8885-7bc244c50dab"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "24aab49d-b513-4a9f-8c4b-e97fe00495d9",
+      "kind": "stage",
+      "booking_date": "2025-07-10",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "24cc17ff-4cab-4664-9c94-44c48f58a72a",
+      "kind": "stage",
+      "booking_date": "2025-09-01",
+      "counterparty": "Kinetics Germany GmbH",
+      "buckets": [
+        "matcher_delta"
+      ],
+      "before_entity": [
+        null,
+        ""
+      ],
+      "after_entity": [
+        "kunde",
+        "754da63c-a482-4b56-a980-9f7d3dba7844"
+      ],
+      "before_posting": "",
+      "after_posting": "8337",
+      "before_posting_source": null,
+      "after_posting_source": "rule_incoming_customer_13b_default",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "259dfd79-2f6c-4c7d-ba3d-1fc806db7492",
+      "kind": "stage",
+      "booking_date": "2025-06-03",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "0f15cea5-f901-42e7-a9c0-342bcd9b0693",
+      "kind": "stage",
+      "booking_date": "2025-08-14",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "26d65d37-67c0-4530-8d0b-3cc40274b15a",
+      "kind": "stage",
+      "booking_date": "2025-07-07",
+      "counterparty": "Montagedienst Thomas Baumel",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "e6134c4b-6eb4-4638-911d-645d5ff775e0"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "11077b57-d0cb-4855-a5c1-2d354896c199",
+      "kind": "stage",
+      "booking_date": "2025-11-12",
+      "counterparty": "Bartosz Nejman",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/10/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "40aa18e1-3bbd-416b-8aea-c60e26f8cceb"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "f3c07ead-6ba8-44e4-8210-7fcc03a5334c",
+          "label": "Soloniewicz"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "29418ef2-f005-4a9d-9732-123b2037c234",
+      "kind": "stage",
+      "booking_date": "2026-03-09",
+      "counterparty": "BuchhaltungsButler GmbH",
+      "buckets": [
+        "house_bank_unresolved"
+      ],
+      "before_entity": [
+        null,
+        ""
+      ],
+      "after_entity": [
+        null,
+        ""
+      ],
+      "before_posting": "",
+      "after_posting": "",
+      "before_posting_source": null,
+      "after_posting_source": null,
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "295ef165-aa21-4942-8042-e2b946b8bdb6",
+      "kind": "stage",
+      "booking_date": "2025-07-28",
+      "counterparty": "Jakub Domanski",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "f3812025-ef4a-401c-839c-c58d57685b84"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "f3812025-ef4a-401c-839c-c58d57685b84"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "11/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "f3812025-ef4a-401c-839c-c58d57685b84"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "dea58ea6-06ad-4e58-9b34-3de1464107a3",
+          "label": "Slobodzian"
+        },
+        "iban_in_invoice_text": false
+      }
+    },
+    {
+      "id": "2af8cb00-2c21-4bf4-a43d-ebb2e8d75141",
+      "kind": "stage",
+      "booking_date": "2025-01-14",
+      "counterparty": "Finanzamt Wittenberg",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "after_entity": [
+        "finanzamt",
+        "a97e0c0b-4d34-4057-ae4f-dc805765306d"
+      ],
+      "before_posting": "1571",
+      "after_posting": "1571",
+      "before_posting_source": "rule_purpose_pattern",
+      "after_posting_source": "rule_purpose_pattern",
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "2c4d8462-2741-4a38-82cf-3e8749c188fb",
+      "kind": "stage",
+      "booking_date": "2025-05-06",
+      "counterparty": "BOGDAN BARAN WIKPLAST",
+      "buckets": [
+        "multiple_entity_candidates"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "before_posting": "",
+      "after_posting": "",
+      "before_posting_source": null,
+      "after_posting_source": null,
+      "match_source": "buzzword_db"
+    },
+    {
+      "id": "2cb5fe5d-f1c2-41d9-a07b-57c543b9d6c8",
+      "kind": "stage",
+      "booking_date": "2025-11-12",
+      "counterparty": "Mariusz Pietrusiak",
+      "buckets": [
+        "iban_invoice_entity_mismatch"
+      ],
+      "before_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "after_entity": [
+        "subunternehmer",
+        "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+      ],
+      "before_posting": "3123",
+      "after_posting": "3123",
+      "before_posting_source": "rule_sub_invoice",
+      "after_posting_source": "rule_sub_invoice",
+      "match_source": "counterparty_iban",
+      "iban_invoice_mismatch": {
+        "purpose_ref": "1/10/2025",
+        "iban_entity": {
+          "kind": "subunternehmer",
+          "id": "1a366b8d-6b13-4a24-b350-718cc8977ab1"
+        },
+        "invoice_entity": {
+          "kind": "subunternehmer",
+          "id": "f3c07ead-6ba8-44e4-8210-7fcc03a5334c",
+          "label": "Soloniewicz"
+        },
+        "iban_in_invoice_text": false
+      }
+    }
+  ],
+  "total_flagged": 328
+}

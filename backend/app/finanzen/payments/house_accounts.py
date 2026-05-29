@@ -27,6 +27,14 @@ SPARKASSE_PRIVAT_IBAN = "DE75500240246381060801"
 SANTANDER_PRIVAT_IBAN = "DE37100101780571790649"
 DKB_DARLEHEN_IBAN = "DE75120300006704607743"
 
+INHABER_PRIVATE_IBANS = frozenset(
+    {
+        normalize_iban(SPARKASSE_PRIVAT_IBAN),
+        normalize_iban(SANTANDER_PRIVAT_IBAN),
+        normalize_iban(DKB_DARLEHEN_IBAN),
+    }
+)
+
 N26_BANKNAME = "N26 Bank (Hauptkonto)"
 DKB_BANKNAME = "Deutsche Kreditbank (Geschäft)"
 SPARKASSE_BANKNAME = "Sparkasse (privat)"
@@ -189,6 +197,30 @@ def resolve_own_house_bank(
             return _house_resolution_from_bank(bank, source="csv_own_iban")
 
     return None
+
+
+def resolve_kai_other_contact_id(db: Session) -> UUID | None:
+    email = KAI_EMAIL.lower()
+    row = db.execute(
+        select(OtherContact).where(
+            OtherContact.deleted_at.is_(None),
+            func.lower(OtherContact.email) == email,
+        )
+    ).scalar_one_or_none()
+    return row.id if row else None
+
+
+def is_inhaber_private_bank(db: Session, bank: BankingAccount | None) -> bool:
+    """True only for Kai Bischoff seeded private IBANs on his other_contact row."""
+    if bank is None or bank.deleted_at is not None:
+        return False
+    if str(bank.owner_kind or "").strip().lower() != "other_contact":
+        return False
+    iban_norm = normalize_iban(bank.iban)
+    if not iban_norm or iban_norm not in INHABER_PRIVATE_IBANS:
+        return False
+    kai_id = resolve_kai_other_contact_id(db)
+    return bool(kai_id and bank.owner_id == kai_id)
 
 
 def upsert_kai_other_contact(db: Session) -> OtherContact:
