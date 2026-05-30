@@ -333,6 +333,12 @@ def validate_classification_candidate(
         reasons.append("standalone_weak_term_rejected")
         return None, reasons
 
+    # A1 is often over-triggered by a lone "A1" token in invoice text/metadata. Guard against
+    # this false-positive by rejecting A1 candidates when the same blob is clearly invoice-like.
+    if blob and code in {"a1", "a1_certificate"} and _looks_like_invoice_document(blob):
+        reasons.append("counter_validation:a1_invoice_conflict")
+        return None, reasons
+
     if blob and code in positive_signals_for_db(db) and not _has_positive_signal(code, blob, db=db):
         reasons.append(f"counter_validation:{code}_missing_signal")
         return None, reasons
