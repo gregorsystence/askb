@@ -1984,6 +1984,46 @@ def resolve_thomas_baeumel_proxy_invoice_parties(
     }
 
 
+def _db_sender_matches_document(
+    sender_db: dict[str, Any] | None,
+    invoice_text: str | None,
+    ocr_party: dict[str, Any] | None,
+) -> bool:
+    """True when the DB-locked sender (mail-matched entity) is actually the document seller.
+
+    Generic accountant/proxy guard: when an accountant/bookkeeper (e.g. matched via their email)
+    forwards or issues an invoice for a third party, the mail-matched entity is NOT the document
+    seller. In that case the DB master must not overwrite the document seller. Returns True
+    (keep DB master) when the entity's company/name is found among the document seller OCR fields
+    or invoice text; returns False only when there is a clear mismatch.
+    """
+    db = dict(sender_db or {})
+    label = str(db.get("sender_company") or db.get("sender_name") or "").strip()
+    label_norm = _normalize_name_token(label)
+    if not label_norm:
+        return True  # nothing to compare -> do not trigger proxy handling
+    ocr = dict(ocr_party or {})
+    seller_blob = " ".join(
+        str(ocr.get(key) or "") for key in ("sender_company", "sender_name", "sender_firstname")
+    )
+    seller_norm = _normalize_name_token(seller_blob)
+    text_norm = _normalize_name_token(invoice_text or "")
+    if label_norm and (label_norm in seller_norm or label_norm in text_norm):
+        return True
+    db_tokens = _company_match_tokens(label)
+    doc_tokens = _company_match_tokens(seller_blob or str(invoice_text or "")[:1200])
+    overlap = {token for token in (db_tokens & doc_tokens) if len(token) >= 4}
+    return len(overlap) >= 1
+
+
+def _ocr_has_seller_party(ocr_party: dict[str, Any] | None) -> bool:
+    ocr = dict(ocr_party or {})
+    return bool(
+        str(ocr.get("sender_company") or "").strip()
+        or str(ocr.get("sender_name") or "").strip()
+    )
+
+
 def resolve_invoice_parties(
     db: Session,
     *,
@@ -2161,12 +2201,67 @@ def resolve_invoice_parties(
                 ocr_party=ocr,
                 filename_hint=filename_hint,
             )
+        elif (
+            identity_source == "exact_email"
+            and _party_fields_have_meaningful_data(sender_fields, role="sender")
+            and not _db_sender_matches_document(sender_fields, invoice_text, ocr)
+            and _ocr_has_seller_party(ocr)
+        ):
+            # Generic accountant/proxy: the email-matched supplier is NOT the document seller
+            # (e.g. a bookkeeper forwarding a third-party invoice). Prefer the document seller
+            # instead of locking the mail entity's DB master onto the invoice.
+            doc_supplier, doc_sender, doc_meta = resolve_validated_supplier_sender(
+                db, invoice_text=invoice_text, ocr_party=ocr
+            )
+            if _party_fields_have_meaningful_data(doc_sender, role="sender"):
+                sender_fields = doc_sender
+                locked_sender_id = str(doc_supplier.id) if doc_supplier is not None else None
+                contractor_match_meta = {
+                    **doc_meta,
+                    "reasons": list(dict(doc_meta).get("reasons") or []) + ["proxy_mail_sender_document_seller"],
+                    "validated": True,
+                }
+            else:
+                sender_fields = _merge_empty_party_fields({}, ocr, role="sender")
+                contractor_match_meta = {
+                    "score": 10,
+                    "reasons": ["proxy_mail_sender_ocr_seller"],
+                    "validated": False,
+                }
         elif identity_source == "exact_email" and _party_fields_have_meaningful_data(sender_fields, role="sender"):
             contractor_match_meta = {
                 **contractor_match_meta,
                 "reasons": list(dict(contractor_match_meta).get("reasons") or []) + ["exact_email_db_sender_lock"],
             }
         sender_fields = _merge_empty_party_fields(sender_fields, ocr, role="sender")
+        if sender_fields:
+            sender_fields, sender_flags = validate_party_fields_against_text(
+                sender_fields, invoice_text, role="sender"
+            )
+            recipient_flags.extend(sender_flags)
+    elif entity_kind in {"mandantkontakt", "mandant"}:
+        # Mandant contact / mandant (e.g. an accountant who is also a mandant bookkeeper) on the
+        # incoming path. There is no contractor/supplier DB lock here, so the sender address would
+        # otherwise stay empty. Resolve the document seller (DB supplier match first, else OCR) so
+        # the prefill carries the actual invoice sender address.
+        doc_supplier, doc_sender, doc_meta = resolve_validated_supplier_sender(
+            db, invoice_text=invoice_text, ocr_party=ocr
+        )
+        if _party_fields_have_meaningful_data(doc_sender, role="sender"):
+            sender_fields = doc_sender
+            locked_sender_id = str(doc_supplier.id) if doc_supplier is not None else None
+            contractor_match_meta = {
+                **doc_meta,
+                "reasons": list(dict(doc_meta).get("reasons") or []) + ["mandantkontakt_document_seller"],
+                "validated": True,
+            }
+        elif _ocr_has_seller_party(ocr):
+            sender_fields = _merge_empty_party_fields({}, ocr, role="sender")
+            contractor_match_meta = {
+                "score": 10,
+                "reasons": ["mandantkontakt_ocr_sender_backfill"],
+                "validated": False,
+            }
         if sender_fields:
             sender_fields, sender_flags = validate_party_fields_against_text(
                 sender_fields, invoice_text, role="sender"
