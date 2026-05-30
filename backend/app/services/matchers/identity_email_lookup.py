@@ -88,6 +88,26 @@ _EMAIL_UNION_SQL = text(
         SELECT 'other_contacts', id, lower(trim(email))
         FROM other_contacts
         WHERE deleted_at IS NULL AND active = true AND trim(email) <> ''
+
+        UNION ALL
+        -- Generic per-entity matching emails (entity_emails). Map each row to its canonical
+        -- entity source table so the existing hydrate/candidate logic resolves it unchanged.
+        -- Mandant/other owner kinds are matched via their contact tables, so they are excluded
+        -- here to avoid introducing a new direct-entity code path.
+        SELECT CASE
+            WHEN lower(owner_kind) IN ('subunternehmer', 'contractor') THEN 'contractors'
+            WHEN lower(owner_kind) IN ('lieferant', 'supplier') THEN 'suppliers'
+            WHEN lower(owner_kind) IN ('kunde', 'customer') THEN 'customers'
+            WHEN lower(owner_kind) = 'finanzamt' THEN 'finanzamt'
+        END AS source_table,
+        owner_id, lower(trim(email))
+        FROM entity_emails
+        WHERE deleted_at IS NULL AND use_for_matching = true
+            AND email IS NOT NULL AND trim(email) <> ''
+            AND lower(owner_kind) IN (
+                'subunternehmer', 'contractor', 'lieferant', 'supplier',
+                'kunde', 'customer', 'finanzamt'
+            )
     )
     SELECT source_table, row_id, email FROM u WHERE email = lower(trim(:probe))
     """

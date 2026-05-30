@@ -50,6 +50,16 @@ _AMOUNT_PATTERN = re.compile(
     r"\b(?:netto|brutto|mwst|ust|vat|summe|razem|wartość|wartosc|do zapłaty|do zaplaty)\b",
     re.IGNORECASE,
 )
+_TIMESHEET_LABELS = (
+    "stundennachweis",
+    "stundenzettel",
+    "stundenabrechnung",
+    "geleistete stunden",
+    "geleisteten stunden",
+    "gesamte stunden",
+    "arbeitsstunden",
+    "timesheet",
+)
 _TRANSACTION_KEYWORDS = ("soll", "haben", "saldo", "umsatz", "buchung")
 _BANK_KEYWORDS = ("sparkasse", "volksbank", "deutsche bank", "commerzbank", "santander", "ing-diba", "postbank")
 _POSITION_KEYWORDS = ("positionsliste", "artikel", "menge", "stück", "pos.", "line item", "quantity")
@@ -171,6 +181,16 @@ def _invoice_amount_cluster(text: str) -> bool:
     return len(hits) >= 2
 
 
+def _timesheet_doc_type(entity_kind: str | None) -> str:
+    ek = str(entity_kind or "").strip().lower()
+    if ek.startswith("kunde") or ek.startswith("mandant") or ek in {"customer"}:
+        return "customer_timesheet"
+    if ek.startswith("subunternehmer") or ek in {"contractor"}:
+        return "subcontractor_timesheet"
+    # Default subtype; the allowed_entity_kinds gate remaps it to the entity-authorized variant.
+    return "subcontractor_timesheet"
+
+
 def arbitrate_doc_type_signals(
     *,
     subject: str | None = None,
@@ -179,6 +199,7 @@ def arbitrate_doc_type_signals(
     document_text: str | None = None,
     heuristic_code: str | None = None,
     mail_direction: str | None = None,
+    entity_kind: str | None = None,
 ) -> tuple[str | None, list[str]]:
     """Return winning doc_type from signals, or None to keep heuristic."""
     text = _blob(subject, sender, document_text, " ".join(attachment_names or []))
@@ -238,6 +259,15 @@ def arbitrate_doc_type_signals(
     if account_winner:
         reasons.append("account_signal_iban_and_statement_or_transactions")
         return "bank_statement", reasons
+
+    # Timesheets must beat purchase orders: a Stundennachweis frequently carries a
+    # "Bestellnummer"/"Projektnummer", which would otherwise trigger the order signal even though
+    # the document is clearly a timesheet. Entity-aware subtype; the allowed_entity_kinds gate
+    # later remaps to the variant the matched entity is authorized for.
+    timesheet_label = _has_any(text, _TIMESHEET_LABELS)
+    if timesheet_label and not invoice_cluster:
+        reasons.append("timesheet_signal_before_order")
+        return _timesheet_doc_type(entity_kind), reasons
 
     if order_label and order_number and not invoice_cluster:
         if position_list or order_label:

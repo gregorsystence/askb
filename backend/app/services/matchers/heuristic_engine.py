@@ -222,6 +222,7 @@ class ClassificationPipeline:
             llm_alternatives=list(llm_alternatives or []),
             mail_direction=mail_direction,
             mail_classification=mail_classification,
+            entity_kind=entity_kind,
         )
         flags.extend(arbitration_flags or [])
 
@@ -229,6 +230,18 @@ class ClassificationPipeline:
             final_code = "invoice_attachment"
             arbitration_reason = "invoice_attachment_filename_or_text_locked"
             flags.append("invoice_attachment_locked")
+
+        # Doc-type gate: validate the winning code against document_types.allowed_entity_kinds for
+        # the matched entity. Remaps within the timesheet family (e.g. a customer-sent
+        # Stundennachweis -> customer_timesheet) instead of leaving an unauthorized subtype.
+        if db is not None and entity_kind and final_code != "invoice_attachment":
+            from app.services.matchers.classification_validate import apply_allowed_entity_kind_gate
+
+            gated_code, gate_reasons = apply_allowed_entity_kind_gate(db, final_code, entity_kind)
+            if gate_reasons:
+                flags.extend(gate_reasons)
+            if gated_code:
+                final_code = gated_code
 
         locked = str(final_code) == str(heuristic_code) and confidence >= LLM_CLASSIFY_CONFIDENCE_GATE
         if final_code in INVOICE_DOC_TYPES and heuristic_code in INVOICE_DOC_TYPES:

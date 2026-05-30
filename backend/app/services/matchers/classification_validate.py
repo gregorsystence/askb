@@ -120,6 +120,19 @@ _POSITIVE_SIGNALS: dict[str, tuple[str, ...]] = {
         "timesheet customer",
         "kundenzeiten",
         "kundenstundenzettel",
+        # A customer-sent Stundennachweis uses the same German/Polish vocabulary as a
+        # subcontractor one; share the terms so the allowed_entity_kinds remap validates.
+        "stundennachweise",
+        "stundennachweis",
+        "stundenzettel",
+        "stundenliste",
+        "stundenabrechnung",
+        "timesheet",
+        "godziny",
+        "zeiterfassung",
+        "arbeitszeiten",
+        "karta pracy",
+        "wykaz godzin",
     ),
     "su_scheine": (
         "su-schein",
@@ -361,7 +374,72 @@ def pick_validated_doc_type(
     }
 
 
+_TIMESHEET_FAMILY = ("customer_timesheet", "subcontractor_timesheet")
+
+_ENTITY_KIND_SYNONYMS = {
+    "customer": "kunde",
+    "kundenkontakt": "kunde",
+    "contractor": "subunternehmer",
+    "subunternehmerkontakt": "subunternehmer",
+    "supplier": "lieferant",
+    "lieferantenkontakt": "lieferant",
+    "mandantkontakt": "mandant",
+    "finanzamtkontakt": "finanzamt",
+}
+
+
+def _normalize_entity_kind_for_gate(entity_kind: str | None) -> str:
+    ek = str(entity_kind or "").strip().lower()
+    return _ENTITY_KIND_SYNONYMS.get(ek, ek)
+
+
+def _allowed_entity_kinds_for_code(db: Session | None, code: str) -> set[str]:
+    if db is None or not code:
+        return set()
+    try:
+        from app.models.document import DocumentType
+
+        row = db.execute(
+            select(DocumentType.allowed_entity_kinds).where(DocumentType.code == code).limit(1)
+        ).scalar_one_or_none()
+    except Exception:
+        return set()
+    return {_normalize_entity_kind_for_gate(a) for a in (row or []) if str(a or "").strip()}
+
+
+def apply_allowed_entity_kind_gate(
+    db: Session | None,
+    code: str | None,
+    entity_kind: str | None,
+) -> tuple[str | None, list[str]]:
+    """Gate a doc-type candidate against document_types.allowed_entity_kinds.
+
+    Additive and conservative: when the matched entity kind is not authorized for the candidate
+    doc type, attempt a same-family remap (timesheet family) to the variant the entity IS
+    authorized for. If no safe remap exists, the original code is kept (never blocked) with a
+    diagnostic flag. Doc types without an allowed_entity_kinds restriction are passed through.
+    """
+    code_n = normalize_doc_type_code(code or "")
+    ek = _normalize_entity_kind_for_gate(entity_kind)
+    if not code_n or not ek or db is None:
+        return code, []
+    allowed = _allowed_entity_kinds_for_code(db, code_n)
+    if not allowed or ek in allowed:
+        return code, []
+    if code_n in _TIMESHEET_FAMILY:
+        for alt in _TIMESHEET_FAMILY:
+            if alt == code_n:
+                continue
+            if ek in _allowed_entity_kinds_for_code(db, alt):
+                return alt, [f"allowed_entity_kind_remap:{code_n}->{alt}"]
+        family_remap = "customer_timesheet" if ek in {"kunde", "mandant"} else "subcontractor_timesheet"
+        if family_remap != code_n:
+            return family_remap, [f"allowed_entity_kind_family_remap:{code_n}->{family_remap}"]
+    return code, [f"allowed_entity_kind_mismatch:{code_n}:{ek}"]
+
+
 __all__ = [
+    "apply_allowed_entity_kind_gate",
     "clear_required_signal_cache",
     "infer_classification_from_text",
     "load_required_signal_rows",

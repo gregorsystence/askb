@@ -342,6 +342,7 @@ def arbitrate_attachment_classification(
     llm_alternatives: list[str] | None = None,
     mail_direction: str | None = None,
     mail_classification: str | None = None,
+    entity_kind: str | None = None,
 ) -> tuple[str, str, list[str]]:
     from app.services.matchers.classification_arbitrator import arbitrate_doc_type_signals
     from app.services.matchers.classification_validate import _looks_like_invoice_document
@@ -357,6 +358,7 @@ def arbitrate_attachment_classification(
         document_text=document_text,
         heuristic_code=heuristic,
         mail_direction=mail_direction,
+        entity_kind=entity_kind,
     )
     flags.extend(signal_reasons)
     if signal_code:
