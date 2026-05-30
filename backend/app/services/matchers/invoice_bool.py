@@ -562,6 +562,50 @@ def _text_has_both_eur_and_pln(text: str | None) -> bool:
     return has_pln and has_eur
 
 
+_GOFIN_MARKERS = ("gofin", "druki gofin", "gofin.pl")
+_EUR_RATE_CONTEXT = (
+    "kurs",
+    "nbp",
+    "wg kursu",
+    "według kursu",
+    "wedlug kursu",
+    "exchange rate",
+    "1 eur",
+    "eur =",
+    "tabela kursów",
+    "tabela kursow",
+    "przelicznik",
+)
+
+
+def _is_pln_primary_gofin(text: str | None) -> bool:
+    """PLN-primary GOFIN invoice: PLN totals, EUR present only as an exchange-rate reference.
+
+    GOFIN (Polish) forms frequently print an EUR/NBP exchange-rate note next to PLN totals. The
+    generic ``EUR wins on dual currency`` rule then mis-fills PLN amounts as EUR. Treat the doc as
+    PLN when it is a GOFIN form with PLN totals and EUR appears ONLY in rate context (no
+    EUR-denominated total/amount column).
+    """
+    blob = _clean_invoice_text(text)
+    if not blob:
+        return False
+    low = blob.lower()
+    if not any(marker in low for marker in _GOFIN_MARKERS):
+        return False
+    has_pln = bool(re.search(r"(\bpln\b|zł|\bzl\b|zloty|złoty)", low))
+    if not has_pln:
+        return False
+    has_eur = bool(re.search(r"(€|\beur\b)", low))
+    if not has_eur:
+        return True
+    eur_is_rate_only = any(ctx in low for ctx in _EUR_RATE_CONTEXT)
+    eur_total = bool(
+        re.search(r"(brutto|do zap|razem|suma|total|kwota|amount due)[^\n]{0,40}(€|\beur\b)", low)
+        or re.search(r"(€|\beur\b)[^\n]{0,20}(brutto|razem|do zap|suma|total)", low)
+    )
+    return eur_is_rate_only and not eur_total
+
+
 def _text_has_pln_total_without_eur(text: str | None) -> bool:
     blob = _clean_invoice_text(text)
     if not blob:
@@ -586,6 +630,14 @@ def resolve_invoice_currency(
     text: str | None,
 ) -> dict[str, Any]:
     """Deterministic invoice currency resolver (no LLM)."""
+    # PLN-primary GOFIN forms list an EUR/NBP exchange rate alongside PLN totals; PLN is the
+    # actual invoice currency, so it must win before the generic dual-currency EUR rule.
+    if _is_pln_primary_gofin(text):
+        return {
+            "currency": "PLN",
+            "reason": "pln_primary_gofin",
+            "confidence": 0.9,
+        }
     if _text_has_both_eur_and_pln(text):
         return {
             "currency": "EUR",
