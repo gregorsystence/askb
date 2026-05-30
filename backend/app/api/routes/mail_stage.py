@@ -14,6 +14,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, HTTPException, Qu
 from fastapi.responses import FileResponse
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import MultipleResultsFound
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -215,7 +216,25 @@ def _resolve_local_file_by_hash(db: Session, *, file_hash: str | None) -> tuple[
     if not hash_value:
         return None, None
 
-    invoice = document_invoices_service.get_invoice_by_content_hash(db, content_hash=hash_value)
+    try:
+        invoice = document_invoices_service.get_invoice_by_content_hash(db, content_hash=hash_value)
+    except MultipleResultsFound:
+        # Duplicate non-deleted invoice rows can share a content hash (e.g. re-imports
+        # / enriched duplicates). A raised lookup must never collapse the whole stage
+        # attachment payload to the minimal shape (which silently drops invoice_prefill).
+        # Fall back to the most recent matching invoice row.
+        invoice = (
+            db.execute(
+                select(document_invoices_service.DocumentInvoice)
+                .where(
+                    document_invoices_service.DocumentInvoice.content_hash == hash_value,
+                    document_invoices_service.DocumentInvoice.deleted_at.is_(None),
+                )
+                .order_by(document_invoices_service.DocumentInvoice.created_at.desc())
+            )
+            .scalars()
+            .first()
+        )
     if invoice is not None:
         resolved = file_resolver.resolve_invoice_file(db, invoice)
         if resolved.exists and resolved.path:
@@ -331,6 +350,135 @@ def _minimal_stage_attachment_payload(
     return payload
 
 
+def _normalize_email_simple(value: Any) -> str:
+    return str(value or "").strip().lower()
+
+
+def _normalize_email_dotless(value: Any) -> str:
+    """Lowercase + strip + drop dots in the local part.
+
+    Accounting/portal addresses vary the local-part dotting (`nyk.damian@x` vs
+    `nykdamian@x`); without this normalization the party-conflict guard fires false
+    positives and triggers needless cache rebuilds.
+    """
+    norm = _normalize_email_simple(value)
+    if "@" not in norm:
+        return norm
+    local, _, domain = norm.partition("@")
+    return f"{local.replace('.', '')}@{domain}"
+
+
+def _item_identity_emails(db: Session, item: MailStageItem) -> set[str]:
+    """Dot-normalized emails of the matched counterparty (the prematched ENTITY).
+
+    Deliberately NOT the mail sender: invoices are frequently forwarded by an
+    accountant, so the mail sender is not the counterparty. We source emails from the
+    matched entity row (subunternehmer/lieferant) plus the persisted identity match
+    basis, so the guard compares the cached invoice sender against the real entity.
+    """
+    emails: set[str] = set()
+    reasons = getattr(item, "matching_reasons", None) or {}
+    bases = [
+        ((reasons.get("entscheidung") or {}).get("identity_match_basis") or {}),
+    ]
+    for cand in ((reasons.get("abgleich") or {}).get("identity_candidates") or []):
+        if isinstance(cand, dict) and isinstance(cand.get("identity_match_basis"), dict):
+            bases.append(cand["identity_match_basis"])
+    for basis in bases:
+        entity = basis.get("entity") if isinstance(basis, dict) else None
+        if not isinstance(entity, dict):
+            continue
+        for key, val in entity.items():
+            if "email" in str(key).lower():
+                nv = _normalize_email_dotless(val)
+                if nv:
+                    emails.add(nv)
+    # Robust completeness: read the entity's own email columns directly.
+    kind = str(getattr(item, "entity_kind", "") or "").strip()
+    eid = getattr(item, "prematch_entity_id", None)
+    if eid:
+        try:
+            if kind == "subunternehmer":
+                from app.models.contractor import Contractor
+
+                row = db.get(Contractor, eid)
+                for attr in ("contractor_email", "contractor_email_alt_1", "contractor_email_alt_2"):
+                    nv = _normalize_email_dotless(getattr(row, attr, None)) if row else ""
+                    if nv:
+                        emails.add(nv)
+            elif kind == "lieferant":
+                from app.models.supplier import Supplier
+
+                row = db.get(Supplier, eid)
+                nv = _normalize_email_dotless(getattr(row, "email", None)) if row else ""
+                if nv:
+                    emails.add(nv)
+        except Exception:
+            pass
+    return emails
+
+
+_PARTY_PREFILL_FIELDS = (
+    "sender_name",
+    "sender_firstname",
+    "sender_company",
+    "sender_street",
+    "sender_hausnr",
+    "sender_plz",
+    "sender_city",
+    "sender_country",
+    "recipient_name",
+    "recipient_firstname",
+    "recipient_company",
+    "recipient_street",
+    "recipient_hausnr",
+    "recipient_plz",
+    "recipient_city",
+    "recipient_country",
+)
+# Sources that the current policy engine never emits for party fields. A cached
+# prefill carrying these on a party field is residue from retired prefill logic
+# (e.g. mis-mapped db_history giving street="Eur" / plz="2025") and must be rebuilt.
+_RETIRED_PARTY_PREFILL_SOURCES = {"db_history"}
+
+
+def _invoice_cache_has_legacy_party_source(cached: dict[str, Any]) -> bool:
+    """True if a cached party field was filled from a source the current engine retired."""
+    field_meta = dict((cached or {}).get("field_meta") or {})
+    prefill = dict((cached or {}).get("prefill") or {})
+    for field in _PARTY_PREFILL_FIELDS:
+        if str(prefill.get(field) or "").strip() in ("", "None"):
+            continue
+        meta = field_meta.get(field)
+        source = str((meta or {}).get("source") or "").strip().lower()
+        if source in _RETIRED_PARTY_PREFILL_SOURCES:
+            return True
+    return False
+
+
+def _invoice_cache_party_conflicts(db: Session, item: MailStageItem, cached: dict[str, Any]) -> bool:
+    """Detect a poisoned invoice preview cache whose sender belongs to a different entity.
+
+    Scope: incoming subcontractor/supplier invoices with a resolved prematch entity.
+    The cached sender_email is compared (dot-normalized) against the matched ENTITY's
+    emails — never the mail sender (accountant forwarding). Used only as an extra
+    staleness trigger; the existing rebuild path regenerates correct data. Conservative:
+    only flags when the entity has known emails and none of them match.
+    """
+    if str(getattr(item, "entity_kind", "") or "").strip() not in ("subunternehmer", "lieferant"):
+        return False
+    if not getattr(item, "prematch_entity_id", None):
+        return False
+    prefill = dict((cached or {}).get("prefill") or {})
+    cached_sender_email = _normalize_email_dotless(prefill.get("sender_email"))
+    if not cached_sender_email:
+        return False
+    expected = _item_identity_emails(db, item)
+    if not expected:
+        return False
+    return cached_sender_email not in expected
+
+
 def _reconcile_attachment_invoice_prefill(
     payload: dict[str, Any],
     *,
@@ -406,6 +554,21 @@ def _build_stage_attachment_list_payload(
             invoice_like=True,
         )
     )
+    # Poisoned-cache guard: a complete-but-wrong cached prefill (sender belongs to a
+    # different entity than the matched counterparty) is not caught by field-completeness
+    # staleness. Trigger a rebuild once (one-shot via repaired flag) so the form stops
+    # showing a foreign party (e.g. stale LLM-conflict residue).
+    if (
+        not preview_cache_stale
+        and r.ocr_status == "done"
+        and invoice_like
+        and "invoice_preview_cache_repaired" not in flags
+        and (
+            _invoice_cache_party_conflicts(db, item, cached_invoice)
+            or _invoice_cache_has_legacy_party_source(cached_invoice)
+        )
+    ):
+        preview_cache_stale = True
     if not lite:
         if preview_cache_stale:
             try:
@@ -464,6 +627,21 @@ def _build_stage_attachment_list_payload(
                 )
                 flags.append(f"preview_enrich_failed:{type(exc).__name__}")
                 document_preview = {"prefill": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
+    elif r.ocr_status == "done" and invoice_like and not invoice_preview:
+        # Lite serving still owes a usable invoice prefill for staged invoices. Build the
+        # deterministic (no-LLM) preview so the commit form is never empty just because the
+        # cache was not persisted yet (fresh scan / empty cache). Bounded to the expanded
+        # item's invoice-like attachments; non-invoice docs stay cheap.
+        try:
+            invoice_preview = build_attachment_invoice_preview(item, r, allow_llm_fallback=False)
+        except Exception as exc:
+            logger.exception(
+                "attachment_invoice_preview_lite_failed item_id=%s attachment_id=%s err=%s",
+                item.id,
+                r.id,
+                exc,
+            )
+            invoice_preview = {"prefill": {}, "field_meta": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
     payload["analysis_flags"] = flags
     payload["invoice_prefill"] = invoice_preview.get("prefill")
     payload["invoice_field_meta"] = invoice_preview.get("field_meta") or {}

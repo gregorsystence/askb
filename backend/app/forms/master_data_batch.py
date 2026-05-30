@@ -11,6 +11,43 @@ from app.models.banking_account import BankingAccount
 from app.models.mail_stage import MailStageAttachment, MailStageItem
 
 
+def _entity_address_is_empty(db: Session, *, owner_kind: str, owner_id: Any) -> bool:
+    """True when the matched entity has no usable street/city (address enrichment gap)."""
+    kind = str(owner_kind or "").strip().lower()
+    if not owner_id:
+        return False
+    try:
+        if kind == "subunternehmer":
+            from app.models.contractor import Contractor
+
+            row = db.get(Contractor, owner_id)
+            prefix = "contractor_"
+        elif kind == "lieferant":
+            from app.models.supplier import Supplier
+
+            row = db.get(Supplier, owner_id)
+            prefix = ""
+        elif kind == "kunde":
+            from app.models.customer import Customer
+
+            row = db.get(Customer, owner_id)
+            prefix = ""
+        elif kind == "mandant":
+            from app.models.mandant import Mandant
+
+            row = db.get(Mandant, owner_id)
+            prefix = ""
+        else:
+            return False
+    except Exception:
+        return False
+    if row is None:
+        return False
+    street = str(getattr(row, f"{prefix}street", None) or "").strip()
+    city = str(getattr(row, f"{prefix}city", None) or "").strip()
+    return not street and not city
+
+
 def run_step7_for_stage_item(db: Session, *, item_id: UUID) -> dict[str, Any]:
     item = db.get(MailStageItem, item_id)
     if item is None:
@@ -30,6 +67,15 @@ def run_step7_for_stage_item(db: Session, *, item_id: UUID) -> dict[str, Any]:
             enrichments.append(
                 {
                     "form_code": "add_account_data",
+                    "status": "pending_review",
+                    "prefill": {"owner_kind": owner_kind, "owner_id": str(owner_id)},
+                }
+            )
+        # Address gap: matched entity has no street/city -> offer the dedicated address form.
+        if _entity_address_is_empty(db, owner_kind=owner_kind, owner_id=owner_id):
+            enrichments.append(
+                {
+                    "form_code": "add_address_data",
                     "status": "pending_review",
                     "prefill": {"owner_kind": owner_kind, "owner_id": str(owner_id)},
                 }

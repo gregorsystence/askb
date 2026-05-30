@@ -44,6 +44,7 @@ class ContractorListItem(BaseModel):
     contractor_city: str | None = None
     contractor_country: str | None = None
     contractor_tax_id_pl_nip: str | None = None
+    contractor_photo_path: str | None = None
     contractor_active: bool
     created_at: datetime
     updated_at: datetime
@@ -71,6 +72,7 @@ class ContractorRead(BaseModel):
     contractor_contract_nr_poland: str | None = None
     contractor_sstart: date | None = None
     contractor_tax_id_pl_nip: str | None = None
+    contractor_photo_path: str | None = None
     created_at: datetime
     updated_at: datetime
 

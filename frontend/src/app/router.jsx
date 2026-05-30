@@ -5,6 +5,7 @@ import { DashboardPage } from '../pages/DashboardPage'
 import { DocumentsPage } from '../pages/DocumentsPage'
 import { SuScheinePage } from '../pages/SuScheinePage'
 import { DocumentsInvoicesPage } from '../pages/DocumentsInvoicesPage'
+import { DocumentIntegrityPage } from '../pages/DocumentIntegrityPage'
 import { CustomerContactsPage } from '../pages/CustomerContactsPage'
 import { CustomersPage } from '../pages/CustomersPage'
 import { InboxPage } from '../pages/InboxPage'
@@ -22,6 +23,10 @@ const LazyEmailImportWizardPage = lazy(() => import('../pages/EmailImportWizardP
 const LazyMailboxPage = lazy(() => import('../pages/MailboxPage').then((m) => ({ default: m.MailboxPage })))
 const LazySharepointImportWizardPage = lazy(() => import('../pages/SharepointImportWizardPage').then((m) => ({ default: m.SharepointImportWizardPage })))
 const LazyBuchhaltungsbutlerSyncWizardPage = lazy(() => import('../pages/BuchhaltungsbutlerSyncWizardPage').then((m) => ({ default: m.BuchhaltungsbutlerSyncWizardPage })))
+const LazyFinanzamtPage = lazy(() => import('../pages/FinanzamtPage').then((m) => ({ default: m.FinanzamtPage })))
+const LazyZahlungenPage = lazy(() => import('../pages/ZahlungenPage').then((m) => ({ default: m.ZahlungenPage })))
+const LazyPaymentsImportWizardPage = lazy(() => import('../pages/PaymentsImportWizardPage').then((m) => ({ default: m.PaymentsImportWizardPage })))
+const LazyAbrechnungslaeufePage = lazy(() => import('../pages/AbrechnungslaeufePage').then((m) => ({ default: m.AbrechnungslaeufePage })))
 const LazySettingsPathsPage = lazy(() => import('../pages/SettingsPathsPage').then((m) => ({ default: m.SettingsPathsPage })))
 const LazySettingsHeuristicsPage = lazy(() => import('../pages/SettingsHeuristicsPage').then((m) => ({ default: m.SettingsHeuristicsPage })))
 
@@ -64,28 +69,29 @@ export const router = createBrowserRouter([
       { path: 'dokumente', element: <DocumentsPage /> },
       { path: 'dokumente/suscheine', element: <SuScheinePage /> },
       { path: 'dokumente/rechnungen', element: <DocumentsInvoicesPage /> },
+      { path: 'dokumente/integritaet', element: <DocumentIntegrityPage /> },
       {
         path: 'dokumente/rechnungen/buchhaltungsbutlerlist',
-        element: withSuspense(LazyBuchhaltungsbutlerSyncWizardPage),
+        element: <Navigate to="/finanzen/buchhaltungsbutler" replace />,
       },
       {
         path: 'dokumente/rechnungen/buchhaltungsbutlersync',
-        element: <Navigate to="/dokumente/rechnungen/buchhaltungsbutlerlist" replace />,
+        element: <Navigate to="/finanzen/buchhaltungsbutler" replace />,
       },
+      { path: 'finanzen', element: <Navigate to="/finanzen/zahlungen" replace /> },
+      { path: 'finanzen/finanzamt', element: withSuspense(LazyFinanzamtPage) },
+      { path: 'finanzen/zahlungen', element: withSuspense(LazyZahlungenPage) },
+      { path: 'finanzen/zahlungen/import', element: <Navigate to="/inbox/payments-import" replace /> },
+      { path: 'finanzen/buchhaltungsbutler', element: withSuspense(LazyBuchhaltungsbutlerSyncWizardPage) },
+      { path: 'finanzen/buchhaltungsbutler/import', element: <Navigate to="/finanzen/buchhaltungsbutler#batch-sync" replace /> },
+      { path: 'finanzen/abrechnungslaeufe', element: withSuspense(LazyAbrechnungslaeufePage) },
+      { path: 'abrechnungslaeufe', element: <Navigate to="/finanzen/abrechnungslaeufe" replace /> },
       { path: 'dokumente/klassifizierung', element: withSuspense(LazyEmailImportWizardPage) },
-      {
-        path: 'abrechnungslaeufe',
-        element: (
-          <PlaceholderPage
-            title="Abrechnungslaeufe"
-            phase="Phase 4"
-            description="Monatliche Abrechnungslaeufe je Kunde: Kundenstunden importieren, Subunternehmerrechnungen zuordnen, Matching, Freigabe, DOCX-Rechnung."
-          />
-        ),
-      },
       { path: 'inbox', element: <InboxPage /> },
       { path: 'inbox/sharepoint-import', element: withSuspense(LazySharepointImportWizardPage) },
       { path: 'inbox/email-import', element: withSuspense(LazyEmailImportWizardPage) },
+      { path: 'inbox/payments-import', element: withSuspense(LazyPaymentsImportWizardPage) },
+      { path: 'inbox/buchhaltungsbutler-import', element: <Navigate to="/finanzen/buchhaltungsbutler#batch-sync" replace /> },
       { path: 'inbox/sharepoint-migration', element: <SharepointMigrationPage /> },
       { path: 'mailbox', element: withSuspense(LazyMailboxPage) },
       { path: 'mailbox/thread/:threadKey', element: withSuspense(LazyMailboxPage) },

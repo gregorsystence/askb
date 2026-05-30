@@ -1503,14 +1503,18 @@ def _apply_identity_pick_to_stage_item(
     reasons = read_legacy_flat(item)
     subject_first = str(reasons.get("subject_contact_first_name") or "").strip() or None
     subject_last = str(reasons.get("subject_contact_last_name") or "").strip() or None
-    if (subject_first or subject_last) and str(item.entity_kind or "") == "subunternehmer":
+    contact_match_kind = str(item.entity_kind or "").strip()
+    if (subject_first or subject_last) and contact_match_kind in {"subunternehmer", "lieferant", "kunde", "mandant"}:
         entity_id = str(item.prematch_entity_id or "").strip()
         if entity_id and not has_manual_contact_override(item):
             from app.services.matchers.identity_fallback import _contact_name_match
 
+            # Entity-agnostic real-contact resolution: resolve the named person from the
+            # matched entity's real contact table (kunde/lieferant/mandant/subunternehmer
+            # symmetric), inline in the same recompute that sets the entity.
             contact_hit = _contact_name_match(
                 db,
-                entity_kind="subunternehmer",
+                entity_kind=contact_match_kind,
                 entity_id=entity_id,
                 first_name=subject_first,
                 last_name=subject_last,
@@ -3441,6 +3445,16 @@ def remap_contact_prematch_for_classification(item: MailStageItem, classificatio
                 item.entity_kind = "lieferant"
                 item.prematch_entity_id = str(sc.supplier_id)
                 item.prematch_reason = "identity_supplier_contact_proxy"
+    if item.entity_kind == "kundenkontakt" and classification in {"customer_invoice", "customer_timesheet"}:
+        from app.models.customer_contact import CustomerContact as _CuC
+
+        session = object_session(item)
+        if session and item.prematch_entity_id:
+            cuc = session.get(_CuC, item.prematch_entity_id)
+            if cuc and cuc.customer_id:
+                item.entity_kind = "kunde"
+                item.prematch_entity_id = str(cuc.customer_id)
+                item.prematch_reason = "identity_customer_contact_proxy"
 
 
 _ACCOUNTING_PORTAL_EMAIL_MARKERS = (
@@ -4061,42 +4075,16 @@ def entity_derived_contact_from_master(
 
 
 def ensure_entity_derived_contact(db: Session, item: MailStageItem) -> bool:
-    """When firm entity is matched but no contact row, inherit person name from entity master."""
-    if has_manual_contact_override(item):
-        return False
-    reasons = read_legacy_flat(item)
-    if str(reasons.get("prematch_contact_id") or reasons.get("mandant_contact_id") or "").strip():
-        return False
-    entity_kind = str(item.entity_kind or "").strip()
-    entity_id = str(item.prematch_entity_id or "").strip()
-    if not entity_id:
-        return False
+    """Real-contact-only policy: never synthesize a firm-as-contact.
 
-    derived = entity_derived_contact_from_master(db, entity_kind=entity_kind, entity_id=entity_id)
-    if derived is None:
-        if entity_kind == "subunternehmer":
-            write_entscheidung(
-                item,
-                {
-                    "prematch_contact_id": entity_id,
-                    "prematch_contact_label": str(item.prematch_label or "").strip() or None,
-                    "prematch_contact_inherited_from_entity": True,
-                },
-            )
-            return True
-        return False
-
-    patch = {
-        "prematch_contact_id": derived["contact_id"],
-        "prematch_contact_label": derived["contact_label"],
-        "prematch_contact_inherited_from_entity": True,
-    }
-    if derived.get("first_name"):
-        patch["entity_contact_first_name"] = derived["first_name"]
-    if derived.get("last_name"):
-        patch["entity_contact_last_name"] = derived["last_name"]
-    write_entscheidung(item, patch)
-    return True
+    Decision (chat): the prematch contact must be a real contact person (resolved via
+    exact-email or subject-name match against the entity's contact table) or empty —
+    uniform across all entity kinds. The previous synthetic fallbacks (entity master
+    person, or the entity id itself for subunternehmer) created the kunde/subunternehmer
+    asymmetry the user reported, so they are removed. This is a post-baseline function
+    (not part of frozen `a5d7bd7`), so neutralizing it does not touch the frozen engine.
+    """
+    return False
 
 
 def _resolve_prematch_contact(
@@ -4107,37 +4095,21 @@ def _resolve_prematch_contact(
     reasons: dict[str, Any],
     db: Session | None = None,
 ) -> tuple[str | None, str | None, bool]:
+    # Real-contact-only, entity-agnostic: the live preview shows the contact that was
+    # actually resolved (exact-email or subject-name match) and persisted in entscheidung,
+    # or nothing. No synthetic firm-as-contact inheritance (removed kunde/subunternehmer
+    # asymmetry). Symmetric for every entity kind.
     contact_id = reasons.get("prematch_contact_id") or reasons.get("mandant_contact_id")
     contact_label = reasons.get("prematch_contact_label")
     inherited = bool(reasons.get("prematch_contact_inherited_from_entity"))
+    # Read-time normalization of legacy residue: older runs persisted a synthetic
+    # firm-as-contact (contact_id == entity_id, inherited_from_entity). Drop it so the
+    # preview shows a real contact person or nothing — symmetric for every kind. We never
+    # write this here, only neutralize it on read.
+    if contact_id and str(contact_id).strip() == str(prematch_entity_id or "").strip():
+        return None, None, False
     if contact_id:
         return str(contact_id), contact_label, inherited
-    if (
-        entity_kind in _CONTACT_INHERIT_ENTITY_KINDS
-        and str(prematch_entity_id or "").strip()
-    ):
-        entity_id = str(prematch_entity_id)
-        if db is not None:
-            derived = entity_derived_contact_from_master(
-                db,
-                entity_kind=entity_kind,
-                entity_id=entity_id,
-            )
-            if derived:
-                return derived["contact_id"], derived["contact_label"], True
-        return (
-            entity_id,
-            prematch_entity_label,
-            True,
-        )
-    if db is not None and str(prematch_entity_id or "").strip():
-        derived = entity_derived_contact_from_master(
-            db,
-            entity_kind=entity_kind,
-            entity_id=str(prematch_entity_id),
-        )
-        if derived:
-            return derived["contact_id"], derived["contact_label"], True
     return None, contact_label, False
 
 

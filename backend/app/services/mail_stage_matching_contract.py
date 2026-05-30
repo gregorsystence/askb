@@ -417,6 +417,15 @@ def compose_matching_reasons_for_api(
     from app.services.mail_stage_matching import _invoice_mandant_from_cached_preview
 
     composed = read_legacy_flat(item)
+    # Read-time normalization: legacy runs persisted a synthetic firm-as-contact
+    # (prematch_contact_id == prematch_entity_id). Drop it so the live-log shows a real
+    # contact person or nothing — symmetric for every entity kind. Never persisted here.
+    _entity_id = str(getattr(item, "prematch_entity_id", "") or "").strip()
+    if _entity_id and str(composed.get("prematch_contact_id") or "").strip() == _entity_id:
+        composed.pop("prematch_contact_id", None)
+        composed.pop("prematch_contact_label", None)
+        if str(composed.get("mandant_contact_id") or "").strip() == _entity_id:
+            composed.pop("mandant_contact_id", None)
     preview = dict(mail_preview or getattr(item, "mail_matching_preview", None) or {})
     preview_contact_id = str(preview.get("prematch_contact_id") or "").strip()
     preview_contact_label = str(preview.get("prematch_contact_label") or "").strip() or None
@@ -453,5 +462,10 @@ def compose_matching_reasons_for_api(
 
     # Expose nested layers for frontend merge protection.
     composed["abgleich"] = read_abgleich(item)
-    composed["entscheidung"] = dict(_get_root(item).get("entscheidung") or {})
+    _entscheidung = dict(_get_root(item).get("entscheidung") or {})
+    if _entity_id and str(_entscheidung.get("prematch_contact_id") or "").strip() == _entity_id:
+        _entscheidung.pop("prematch_contact_id", None)
+        _entscheidung.pop("prematch_contact_label", None)
+        _entscheidung.pop("prematch_contact_inherited_from_entity", None)
+    composed["entscheidung"] = _entscheidung
     return composed

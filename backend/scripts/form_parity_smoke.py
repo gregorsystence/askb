@@ -18,6 +18,7 @@ FORM_TS_FILES = {
     "invoice_incoming": REPO / "frontend/src/forms/invoice_form.ts",
     "subschein": REPO / "frontend/src/forms/schein_form.ts",
     "add_account_data": REPO / "frontend/src/forms/account_form.ts",
+    "add_address_data": REPO / "frontend/src/forms/address_form.ts",
     "add_contact_data": REPO / "frontend/src/forms/contact_form.ts",
 }
 

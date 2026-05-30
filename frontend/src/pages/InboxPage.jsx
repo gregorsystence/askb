@@ -50,18 +50,34 @@ export function InboxPage() {
 
         <section
           className="askb-card cursor-pointer p-6 transition hover:border-border-strong hover:bg-bg-elev/40"
-          onClick={() => navigate('/dokumente/rechnungen/buchhaltungsbutlerlist')}
+          onClick={() => navigate('/inbox/payments-import')}
         >
           <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Import Script</p>
           <h2 className="mt-2 font-display text-2xl uppercase tracking-[0.14em] text-text-primary">
-            Buchhaltungsbutler-Synchronisation
+            Zahlungen importieren (BB)
           </h2>
           <p className="mt-2 text-sm text-text-muted">
-            Einzeltest pro Rechnung gegen BuchhaltungsButler: Vorhanden prüfen, Status pullen,
-            Konto validieren und Upload mit sichtbarem API-Response.
+            BuchhaltungsButler-Bankbewegungen synchronisieren, Stage-1-Klassifizierung und Commit nach banking_account_payments.
           </p>
           <div className="mt-4 inline-flex rounded border border-border-glow px-3 py-1.5 text-xs uppercase tracking-[0.18em] text-text-primary">
             Zum Wizard
+          </div>
+        </section>
+
+        <section
+          className="askb-card cursor-pointer p-6 transition hover:border-border-strong hover:bg-bg-elev/40"
+          onClick={() => navigate('/finanzen/buchhaltungsbutler#batch-sync')}
+        >
+          <p className="text-xs uppercase tracking-[0.24em] text-text-muted">Finanzen</p>
+          <h2 className="mt-2 font-display text-2xl uppercase tracking-[0.14em] text-text-primary">
+            Buchhaltungsbutler — Rechnungen (BB-Sync)
+          </h2>
+          <p className="mt-2 text-sm text-text-muted">
+            DB-Übersicht und Batch-Sync (Vorhanden prüfen, Status pullen, Upload) unter Finanzen →
+            Buchhaltungsbutler.
+          </p>
+          <div className="mt-4 inline-flex rounded border border-border-glow px-3 py-1.5 text-xs uppercase tracking-[0.18em] text-text-primary">
+            Zur BB-Seite
           </div>
         </section>
       </div>

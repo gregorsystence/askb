@@ -58,8 +58,64 @@ FRONTEND_WEB_ROOT = Path("/var/www/askb-admin")
 DEV_LOG = Path("/tmp/askb-frontend-5195.log")
 
 
+# Probe (executed by the backend venv python, which has alembic + the app on path)
+# to compare the DB's stamped revision against the code's alembic head.
+_DB_REVISION_PROBE = (
+    "from alembic.config import Config\n"
+    "from alembic.script import ScriptDirectory\n"
+    "from alembic.runtime.migration import MigrationContext\n"
+    "from app.core.db import engine\n"
+    "script = ScriptDirectory.from_config(Config('alembic.ini'))\n"
+    "head = script.get_current_head()\n"
+    "with engine.connect() as conn:\n"
+    "    current = MigrationContext.configure(conn).get_current_revision()\n"
+    "known = True\n"
+    "if current is not None:\n"
+    "    try:\n"
+    "        script.get_revision(current)\n"
+    "    except Exception:\n"
+    "        known = False\n"
+    "print((current or '') + '|' + (head or '') + '|' + ('1' if (current is not None and not known) else '0'))\n"
+)
+
+
+def _db_revision_status() -> tuple[str | None, str | None, bool]:
+    """Return (db_revision, code_head, db_ahead).
+
+    db_ahead is True when the DB is stamped at a revision unknown to the current
+    code's alembic scripts (e.g. after a code rollback to an older state while the
+    DB still carries newer migrations parked on another branch). In that case
+    'alembic upgrade head' would abort, so the caller should skip migration.
+    On any probe error we return db_ahead=False to preserve the default behaviour.
+    """
+    proc = subprocess.run(
+        [str(BACKEND_DIR / ".venv" / "bin" / "python"), "-c", _DB_REVISION_PROBE],
+        cwd=BACKEND_DIR,
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return None, None, False
+    line = (proc.stdout.strip().splitlines() or [""])[-1]
+    parts = line.split("|")
+    if len(parts) != 3:
+        return None, None, False
+    cur, head, ahead = parts
+    return (cur or None), (head or None), ahead == "1"
+
+
 def migrate_db() -> None:
     banner("ASKB DB-Migrationen")
+    db_rev, code_head, db_ahead = _db_revision_status()
+    if db_ahead:
+        # Code-Rollback-Schutz: DB ist neuer als der Code-Head (z.B. main auf b2b3eb3
+        # waehrend die DB noch 0127-0130 von wip/scoring-umbau traegt). 'alembic upgrade
+        # head' wuerde hier abbrechen. Wir ueberspringen die Migration ohne DB-Aenderung
+        # (kein Downgrade, kein Stamp) statt den gesamten Restart fehlschlagen zu lassen.
+        print(f"  WARN DB-Revision {db_rev} ist neuer als Code-Head {code_head}.")
+        print("       Wahrscheinlich Code-Rollback bei neuerer DB — ueberspringe 'alembic upgrade head'.")
+        print("       (Keine DB-Aenderung. Erwartet, solange der Code unter der DB-Revision liegt.)")
+        return
     run([str(BACKEND_DIR / ".venv" / "bin" / "alembic"), "upgrade", "head"], cwd=BACKEND_DIR, check=True)
 
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,57 @@ from sqlalchemy.orm import Session
 
 from app.services.matchers.commit_types import CommitResult, CommitTarget
 from app.services.matchers.types import Decision
+
+logger = logging.getLogger(__name__)
+
+
+def _ensure_committed_file(
+    db: Session,
+    *,
+    row: Any,
+    source_path: Path,
+    item: Any,
+    att: Any,
+    suggestion: dict[str, Any],
+    extra: dict[str, Any],
+) -> None:
+    """Guarantee a committed invoice row has a physical file at its ``file_path``.
+
+    Only the brand-new commit branch copies the file; the enrich/duplicate branches
+    inherit a ``file_path`` that may reference a file that was moved (supersede) or
+    never written. Since ``source_path`` is already verified to exist, repair the
+    row from it so the invoice list never shows "Fehlt" for a committed row.
+    """
+    try:
+        current = str(getattr(row, "file_path", "") or "").strip()
+        if current and Path(current).exists():
+            return
+        target = Path(current) if current else None
+        if target is None:
+            builder = extra.get("incoming_invoice_path_builder")
+            if not callable(builder):
+                logger.warning(
+                    "commit_invoice_file_repair_no_path row_id=%s",
+                    getattr(row, "id", None),
+                )
+                return
+            target = Path(builder(item, att, suggestion=suggestion))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source_path, target)
+        row.file_path = str(target)
+        row.new_filename = target.name
+        db.add(row)
+        logger.info(
+            "commit_invoice_file_repaired row_id=%s target=%s",
+            getattr(row, "id", None),
+            target,
+        )
+    except Exception as exc:
+        logger.exception(
+            "commit_invoice_file_repair_failed row_id=%s err=%s",
+            getattr(row, "id", None),
+            exc,
+        )
 
 
 def _has_value(value: Any) -> bool:
@@ -229,6 +281,15 @@ def commit_invoice_document(
                 reason=default_payload.get("invoice_correct_reason"),
                 source=default_payload.get("invoice_correct_source"),
             )
+            _ensure_committed_file(
+                db,
+                row=existing_duplicate,
+                source_path=source_path,
+                item=item,
+                att=att,
+                suggestion=suggestion,
+                extra=extra,
+            )
             mark_pending = extra.get("mark_sharepoint_pending")
             if callable(mark_pending):
                 mark_pending(existing_duplicate)
@@ -288,6 +349,15 @@ def commit_invoice_document(
             invoice_correct=bool(default_payload.get("invoice_correct", True)),
             reason=default_payload.get("invoice_correct_reason"),
             source=default_payload.get("invoice_correct_source"),
+        )
+        _ensure_committed_file(
+            db,
+            row=same_hash,
+            source_path=source_path,
+            item=item,
+            att=att,
+            suggestion=suggestion,
+            extra=extra,
         )
         mark_pending = extra.get("mark_sharepoint_pending")
         if callable(mark_pending):

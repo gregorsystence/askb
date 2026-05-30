@@ -58,6 +58,53 @@ def _handle_banking_account_upsert(db: Session, payload: dict[str, Any]) -> dict
     return {"status": "ok", "banking_account_id": str(row.id)}
 
 
+def _handle_entity_address_upsert(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
+    """Fill a matched entity's address columns (only empty ones) from the document form."""
+    fields = dict(payload.get("fields") or {})
+    owner_kind = str(fields.get("owner_kind") or "").strip().lower()
+    try:
+        owner_id = UUID(str(fields["owner_id"]))
+    except (KeyError, ValueError):
+        return {"status": "failed", "reason": "owner_id_invalid"}
+
+    # (model, column-prefix). Contractor uses contractor_* columns; the firm entities
+    # use bare street/house_number/... columns.
+    if owner_kind == "subunternehmer":
+        row = db.get(Contractor, owner_id)
+        prefix = "contractor_"
+    elif owner_kind == "lieferant":
+        row = db.get(Supplier, owner_id)
+        prefix = ""
+    elif owner_kind == "kunde":
+        row = db.get(Customer, owner_id)
+        prefix = ""
+    elif owner_kind == "mandant":
+        from app.models.mandant import Mandant
+
+        row = db.get(Mandant, owner_id)
+        prefix = ""
+    else:
+        return {"status": "failed", "reason": f"unsupported_owner_kind:{owner_kind}"}
+
+    if row is None or getattr(row, "deleted_at", None) is not None:
+        return {"status": "failed", "reason": "entity_not_found"}
+
+    updated: list[str] = []
+    for key in ("street", "house_number", "postal_code", "city", "country"):
+        value = _trim(fields.get(key))
+        if not value:
+            continue
+        column = f"{prefix}{key}"
+        if not hasattr(row, column):
+            continue
+        # Fill only empty target columns (additive enrichment, never overwrite master).
+        if not _trim(getattr(row, column, None)):
+            setattr(row, column, value)
+            updated.append(column)
+    db.flush()
+    return {"status": "ok", "owner_kind": owner_kind, "entity_id": str(owner_id), "updated": updated}
+
+
 def _handle_contact_data_upsert(db: Session, payload: dict[str, Any]) -> dict[str, Any]:
     fields = dict(payload.get("fields") or {})
     owner_kind = str(fields.get("owner_kind") or "").strip().lower()
@@ -258,6 +305,7 @@ def _handle_other_contact_upsert(db: Session, payload: dict[str, Any]) -> dict[s
 
 _COMMIT_HANDLERS = {
     "banking_account_upsert": _handle_banking_account_upsert,
+    "entity_address_upsert": _handle_entity_address_upsert,
     "contact_data_upsert": _handle_contact_data_upsert,
     "entity_from_mail_upsert": _handle_entity_from_mail_upsert,
     "other_contact_upsert": _handle_other_contact_upsert,
@@ -308,9 +356,12 @@ def execute_commit_bundle(
             "reason": "Stage item not found",
             "item_id": item_id,
         }
+    # Optional master-data enrichments (e.g. add_account_data) are advisory and must NOT
+    # hard-block the commit. They are applied via their own dedicated inline form
+    # (formsApi.submit) when the user chooses to. Here we only surface that some remain
+    # unapplied, never block. (Decision: form + non-blocking.)
     pending = _pending_enrichments(item)
-    if pending and not enrichments_approved:
-        return {"status": "blocked", "reason": "enrichments_pending_review", "item_id": item_id}
+    skipped_enrichments = pending if (pending and not enrichments_approved) else []
     try:
         stage_item_id = item.id
         commit_result = _commit_stage_item_strict(db, item=item)
@@ -320,7 +371,12 @@ def execute_commit_bundle(
             db.commit()
         except Exception:
             db.rollback()
-        return {"status": "ok", "item_id": item_id, "result": commit_result}
+        out = {"status": "ok", "item_id": item_id, "result": commit_result}
+        if skipped_enrichments:
+            out["skipped_enrichments"] = [
+                str(e.get("form_code") or e.get("kind") or "enrichment") for e in skipped_enrichments
+            ]
+        return out
     except Exception as exc:  # noqa: BLE001
         db.rollback()
         return {"status": "failed", "reason": str(exc)[:400], "item_id": item_id}

@@ -195,6 +195,29 @@ export const invoicesApi = {
   listWrong: (params = {}) => api.get('/documents-invoices/wrong', { params }).then((r) => r.data),
 }
 
+export const documentIntegrityApi = {
+  scanStatus: () => api.get('/document-integrity/scan-status').then((r) => r.data),
+  triggerScan: (mode = 'delta') =>
+    api.post('/document-integrity/scan/trigger', null, { params: { mode } }).then((r) => r.data),
+  audit: () => api.get('/document-integrity/audit').then((r) => r.data),
+  groups: (params = {}) => api.get('/document-integrity/groups', { params }).then((r) => r.data),
+  groupDetail: (groupId) => api.get(`/document-integrity/groups/${groupId}`).then((r) => r.data),
+  checkHash: (hash) => api.post(`/document-integrity/check-hash/${hash}`).then((r) => r.data),
+  checkFile: (file) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post('/document-integrity/check-file', form).then((r) => r.data)
+  },
+  linkVersion: (invoiceId, priorInvoiceId) =>
+    api
+      .post(`/document-integrity/invoices/${invoiceId}/link-version`, null, {
+        params: { prior_invoice_id: priorInvoiceId },
+      })
+      .then((r) => r.data),
+  supersede: (invoiceId) =>
+    api.post(`/document-integrity/invoices/${invoiceId}/supersede`).then((r) => r.data),
+}
+
 export const importApi = {
   preflight: () => api.post('/documents/import-jobs/preflight', {}).then((r) => r.data),
   createJob: () => api.post('/documents/import-jobs', {}).then((r) => r.data),
@@ -263,6 +286,10 @@ export const customerContactsApi = {
   delete: (id) => api.delete(`/customer-contacts/${id}`).then((r) => r.data),
 }
 
+export const contactsApi = {
+  listOther: (params = {}) => api.get('/contacts/other', { params }).then((r) => r.data),
+}
+
 export const mandantsApi = {
   list: (params = {}) => api.get('/mandants', { params }).then((r) => r.data),
   get: (id) => api.get(`/mandants/${id}`).then((r) => r.data),
@@ -286,6 +313,11 @@ export const mandantBanksApi = {
 
 export const bankingAccountsApi = {
   list: (params = {}) => api.get('/banking-accounts', { params }).then((r) => r.data),
+  ibanPrefill: (iban, params = {}) =>
+    api.get('/banking-accounts/iban-prefill', { params: { iban, ...params } }).then((r) => r.data),
+  bicLookup: (bic) => api.get('/banking-accounts/bic-lookup', { params: { bic } }).then((r) => r.data),
+  entityBankHints: (params = {}) =>
+    api.get('/banking-accounts/entity-bank-hints', { params }).then((r) => r.data),
   create: (payload) => api.post('/banking-accounts', payload).then((r) => r.data),
   update: (id, payload) => api.put(`/banking-accounts/${id}`, payload).then((r) => r.data),
   delete: (id) => api.delete(`/banking-accounts/${id}`).then((r) => r.data),
@@ -407,6 +439,10 @@ export const emailStageApi = {
   repairMissingAttachments: (payload = {}) => api.post('/mail-stage/attachments/repair-missing', payload).then((r) => r.data),
   analyzeAttachment: (attachmentId, payload = {}) =>
     api.post(`/mail-stage/attachments/${attachmentId}/analyze`, payload).then((r) => r.data),
+  prefillAttachment: (attachmentId, payload = {}) =>
+    api.post(`/mail-stage/attachments/${attachmentId}/prefill`, payload).then((r) => r.data),
+  prefillCommitted: (targetId, payload = {}) =>
+    api.post(`/mail-stage/committed/${targetId}/prefill`, payload).then((r) => r.data),
   runReclassification: (payload = {}) =>
     api.post('/mail-stage/reclassification/run', payload).then((r) => r.data),
   resetSoft: (payload = {}) =>
@@ -461,4 +497,93 @@ export const buchhaltungsbutlerSyncApi = {
     api.post(`/buchhaltungsbutler-sync/invoices/${invoiceId}/validate-account`).then((r) => r.data),
   upload: (invoiceId, payload = { dry_run: true }) =>
     api.post(`/buchhaltungsbutler-sync/invoices/${invoiceId}/upload`, payload).then((r) => r.data),
+}
+
+export const finanzenApi = {
+  payments: {
+    list: (params = {}) => api.get('/finanzen/payments', { params }).then((r) => r.data),
+    deleteCommitted: (paymentId) => api.delete(`/finanzen/payments/${paymentId}`).then((r) => r.data),
+    bbStatus: () => api.get('/finanzen/payments/bb-status').then((r) => r.data),
+    queueStats: (params = {}) => api.get('/finanzen/payments/queue-stats', { params }).then((r) => r.data),
+    queueErrors: (params = {}) => api.get('/finanzen/payments/queue-errors', { params }).then((r) => r.data),
+    listStageItems: (params = {}) => api.get('/finanzen/payments/stage-items', { params }).then((r) => r.data),
+    listPostingAccounts: () => api.get('/finanzen/payments/posting-accounts').then((r) => r.data),
+    startRun: (payload = {}) => api.post('/finanzen/payments/runs/start', payload, { timeout: 60000 }).then((r) => r.data),
+    listActiveRuns: () => api.get('/finanzen/payments/runs/active').then((r) => r.data),
+    reconnectCandidate: () => api.get('/finanzen/payments/runs/reconnect-candidate').then((r) => r.data),
+    cancelRunningRuns: () => api.post('/finanzen/payments/runs/cancel-running').then((r) => r.data),
+    liveLog: (runId, params = {}) => api.get(`/finanzen/payments/runs/${runId}/live-log`, { params }).then((r) => r.data),
+    getRun: (runId) => api.get(`/finanzen/payments/runs/${runId}`).then((r) => r.data),
+    runProgress: (runId) => api.get(`/finanzen/payments/runs/${runId}/progress`).then((r) => r.data),
+    pauseRun: (runId) => api.post(`/finanzen/payments/runs/${runId}/pause`).then((r) => r.data),
+    resumeRun: (runId) => api.post(`/finanzen/payments/runs/${runId}/resume`).then((r) => r.data),
+    cancelRun: (runId) => api.post(`/finanzen/payments/runs/${runId}/cancel`).then((r) => r.data),
+    updateStageItem: (itemId, payload) => api.patch(`/finanzen/payments/stage-items/${itemId}`, payload).then((r) => r.data),
+    classificationBundle: (itemId) => api.get(`/finanzen/payments/stage-items/${itemId}/classification-bundle`).then((r) => r.data),
+    reclassifyStageItem: (itemId) => api.post(`/finanzen/payments/stage-items/${itemId}/reclassify`).then((r) => r.data),
+    reclassifyBatch: (itemIds = []) => api.post('/finanzen/payments/reclassify-batch', { item_ids: itemIds }).then((r) => r.data),
+    reclassifyRunAll: async (runId) => {
+      try {
+        return await api.post(`/finanzen/payments/runs/${runId}/reclassify-all`).then((r) => r.data)
+      } catch (err) {
+        if (err?.response?.status !== 404) throw err
+        const listed = await api
+          .get('/finanzen/payments/stage-items', { params: { run_id: runId, limit: 150 } })
+          .then((r) => r.data)
+        const ids = (listed?.items || []).map((row) => row.id).filter(Boolean)
+        if (!ids.length) {
+          const error = new Error('run_has_no_stage_items')
+          error.response = { status: 404, data: { detail: 'run_has_no_stage_items' } }
+          throw error
+        }
+        const batch = await api.post('/finanzen/payments/reclassify-batch', { item_ids: ids }).then((r) => r.data)
+        const results = batch?.results || []
+        return {
+          run_id: runId,
+          total: ids.length,
+          reclassified: results.filter((row) => row.status === 'ok').length,
+          skipped_manual: results.filter((row) => row.status === 'skipped_manual').length,
+          results,
+          fallback: 'reclassify-batch',
+        }
+      }
+    },
+    commitBatch: (runId, itemIds = [], { dryRun = false } = {}) =>
+      api.post(
+        `/finanzen/payments/runs/${runId}/commit-batch`,
+        itemIds.length ? itemIds : [],
+        { params: { dry_run: dryRun } },
+      ).then((r) => r.data),
+    syncBb: (params = {}) => api.post('/finanzen/payments/sync-bb', null, { params, timeout: 120000 }).then((r) => r.data),
+    requeueStaged: (limit = 500) => api.post('/finanzen/payments/queue/requeue-staged', null, { params: { limit }, timeout: 60000 }).then((r) => r.data),
+    csvCandidates: (queueId) => api.get('/finanzen/payments/csv-reference/candidates', { params: { queue_id: queueId } }).then((r) => r.data),
+    linkCsv: (payload) => api.post('/finanzen/payments/csv-reference/link', payload).then((r) => r.data),
+    rematchCsvUnmatched: () => api.post('/finanzen/payments/csv-reference/rematch-unmatched').then((r) => r.data),
+  },
+  bbInvoices: {
+    startRun: (payload) => api.post('/finanzen/bb-invoices/runs/start', payload).then((r) => r.data),
+    liveLog: (runId) => api.get(`/finanzen/bb-invoices/runs/${runId}/live-log`).then((r) => r.data),
+    pauseRun: (runId) => api.post(`/finanzen/bb-invoices/runs/${runId}/pause`).then((r) => r.data),
+    resumeRun: (runId) => api.post(`/finanzen/bb-invoices/runs/${runId}/resume`).then((r) => r.data),
+    cancelRun: (runId) => api.post(`/finanzen/bb-invoices/runs/${runId}/cancel`).then((r) => r.data),
+  },
+  finanzamt: {
+    listOffices: (params = {}) => api.get('/finanzen/finanzamt/offices', { params }).then((r) => r.data),
+    createOffice: (payload) => api.post('/finanzen/finanzamt/offices', payload).then((r) => r.data),
+    updateOffice: (officeId, payload) => api.put(`/finanzen/finanzamt/offices/${officeId}`, payload).then((r) => r.data),
+    deleteOffice: (officeId) => api.delete(`/finanzen/finanzamt/offices/${officeId}`).then((r) => r.data),
+    listContacts: (params = {}) => api.get('/finanzen/finanzamt/contacts', { params }).then((r) => r.data),
+    createContact: (payload) => api.post('/finanzen/finanzamt/contacts', payload).then((r) => r.data),
+    updateContact: (contactId, payload) => api.put(`/finanzen/finanzamt/contacts/${contactId}`, payload).then((r) => r.data),
+    deleteContact: (contactId) => api.delete(`/finanzen/finanzamt/contacts/${contactId}`).then((r) => r.data),
+    listDocuments: (params = {}) => api.get('/finanzen/finanzamt/documents', { params }).then((r) => r.data),
+    createDocument: (payload) => api.post('/finanzen/finanzamt/documents', payload).then((r) => r.data),
+    listCases: (params = {}) => api.get('/finanzen/finanzamt/cases', { params }).then((r) => r.data),
+    createCase: (payload) => api.post('/finanzen/finanzamt/cases', payload).then((r) => r.data),
+    updateCase: (caseId, payload) => api.patch(`/finanzen/finanzamt/cases/${caseId}`, payload).then((r) => r.data),
+  },
+  buchhaltungsbutler: buchhaltungsbutlerSyncApi,
+  abrechnungslaeufe: {
+    list: () => api.get('/finanzen/abrechnungslaeufe').then((r) => r.data),
+  },
 }
