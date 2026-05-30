@@ -20,7 +20,7 @@ import { paymentPrefillSuggestion, paymentRowAsStageRow } from './payment_import
 import {
   buildCreateEntitySubmitPayload,
   defaultCreateEntityValues,
-} from './email_import/adding_while_classification'
+} from './payment_import/createEntityForClassification'
 import {
   contractorsApi,
   contractorContactsApi,

@@ -13,6 +13,12 @@ export const imageeditorApi = {
   portraitFromSchein: (contractorId, documentId) =>
     api.post(`/tools/imageeditor/contractors/${contractorId}/portrait/from-schein/${documentId}`).then((r) => r.data),
   portraitUrl: (contractorId) => `/api/v1/tools/imageeditor/contractors/${contractorId}/portrait`,
+  // The portrait GET requires the Bearer token; load it as an authenticated blob and
+  // return an object URL so it can be used as an <img src> without a 401.
+  portraitBlobUrl: (contractorId, params = {}) =>
+    api
+      .get(`/tools/imageeditor/contractors/${contractorId}/portrait`, { responseType: 'blob', params })
+      .then((r) => URL.createObjectURL(r.data)),
 }
 
 export async function openCropPortrait(props) {

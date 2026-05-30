@@ -43,14 +43,13 @@ export function StageAttachmentMatchingColumn({
   const fieldStatus = deriveAttachmentMatchingFieldStatus(preview, row, docClassificationOptions, attachment)
   const entityKind = String(row?.entity_kind || 'unknown')
   const prematchEntityId = String(row?.prematch_entity_id || '')
-  const explicitContactId = String(
+  // Display-only: contact comes from the backend (real contact or empty), entity-agnostic.
+  const contactId = String(
     preview?.prematch_contact_id
     || row?.matching_reasons?.prematch_contact_id
     || row?.matching_reasons?.mandant_contact_id
     || '',
   )
-  const inheritedContact = entityKind === 'subunternehmer' && prematchEntityId && !explicitContactId
-  const contactId = explicitContactId || (inheritedContact ? prematchEntityId : '')
 
   return (
     <div className="min-w-[260px] rounded border border-border-glow/40 bg-bg-base/15 p-2.5" onClick={(e) => e.stopPropagation()}>
@@ -97,15 +96,12 @@ export function StageAttachmentMatchingColumn({
             value={contactId}
             onChange={(e) => {
               const option = contactOptions.find((x) => String(x.id) === String(e.target.value))
-              const inherited = entityKind === 'subunternehmer'
-                && prematchEntityId
-                && String(e.target.value) === prematchEntityId
               onPatchMail(row.id, {
                 matching_reasons: {
                   ...(row.matching_reasons || {}),
                   prematch_contact_id: e.target.value || null,
                   prematch_contact_label: option?.label || null,
-                  prematch_contact_inherited_from_entity: inherited,
+                  prematch_contact_inherited_from_entity: false,
                 },
               })
             }}

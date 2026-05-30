@@ -27,7 +27,7 @@ export function CropPortraitModal({ contractorId, onClose, onSaved }) {
     imgRef.current.onload = () => {
       cropperRef.current?.destroy()
       cropperRef.current = new Cropper(imgRef.current, {
-        aspectRatio: 1,
+        aspectRatio: 2 / 3,
         viewMode: 1,
       })
     }
@@ -44,7 +44,9 @@ export function CropPortraitModal({ contractorId, onClose, onSaved }) {
     setError(null)
     try {
       await imageeditorApi.portraitFromSchein(contractorId, documentId)
-      initCropper(`${imageeditorApi.portraitUrl(contractorId)}?t=${Date.now()}`)
+      // Portrait GET requires auth; fetch as an authenticated blob instead of a raw <img src>.
+      const blobUrl = await imageeditorApi.portraitBlobUrl(contractorId)
+      initCropper(blobUrl)
     } catch (e) {
       setError(e.message)
     } finally {
@@ -60,7 +62,7 @@ export function CropPortraitModal({ contractorId, onClose, onSaved }) {
     setBusy(true)
     setError(null)
     try {
-      const canvas = cropperRef.current.getCroppedCanvas({ width: 512, height: 512 })
+      const canvas = cropperRef.current.getCroppedCanvas({ width: 512, height: 768 })
       const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.9))
       const file = new File([blob], 'user_portrait.jpg', { type: 'image/jpeg' })
       await imageeditorApi.uploadPortrait(contractorId, file)

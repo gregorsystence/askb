@@ -1,5 +1,6 @@
 import type { DocumentFormModuleLike } from './types'
 import { accountFormModule } from './account_form'
+import { addressFormModule } from './address_form'
 import { contactFormModule } from './contact_form'
 import { entityFromMailFormModule } from './entity_from_mail_form'
 import { invoiceIncomingFormModule } from './invoice_form'
@@ -9,6 +10,7 @@ const REGISTRY: Record<string, DocumentFormModuleLike> = {
   invoice_incoming: invoiceIncomingFormModule,
   subschein: subscheinFormModule,
   add_account_data: accountFormModule,
+  add_address_data: addressFormModule,
   add_contact_data: contactFormModule,
   add_entity_from_mail: entityFromMailFormModule,
 }
@@ -32,4 +34,4 @@ export function resolveFormModuleByDocType(docTypeCode: string): DocumentFormMod
   return REGISTRY.invoice_incoming
 }
 
-export { invoiceIncomingFormModule, subscheinFormModule, accountFormModule, contactFormModule, entityFromMailFormModule }
+export { invoiceIncomingFormModule, subscheinFormModule, accountFormModule, addressFormModule, contactFormModule, entityFromMailFormModule }

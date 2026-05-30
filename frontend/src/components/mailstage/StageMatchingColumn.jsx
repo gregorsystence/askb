@@ -26,32 +26,19 @@ function isMailClassificationValid(code, mailClassificationOptions = []) {
   return mailClassificationOptions.some((opt) => String(opt.value) === normalized)
 }
 
-/** Resolve contact id shown in the Prematch-Kontakt select. */
-export function resolveMailMatchingContactId(row, contactOptions = []) {
+/** Resolve contact id shown in the Prematch-Kontakt select.
+ * Display-only: the backend is the single source of truth for the prematch contact
+ * (real contact person resolved via exact-email/subject-name, or empty — entity-agnostic).
+ * No client-side entity-derived/subunternehmer fallback. */
+export function resolveMailMatchingContactId(row) {
   const preview = row?.mail_matching_preview || {}
   const reasons = row?.matching_reasons || {}
-  const entityKind = String(row?.entity_kind || '').trim()
-  const prematchEntityId = String(row?.prematch_entity_id || '').trim()
-  let contactId = String(
+  return String(
     preview.prematch_contact_id
     || reasons.prematch_contact_id
     || reasons.mandant_contact_id
     || '',
   ).trim()
-  const inheritedFromEntity = Boolean(
-    preview.prematch_contact_inherited_from_entity
-    || reasons.prematch_contact_inherited_from_entity,
-  )
-  if (!contactId && prematchEntityId) {
-    const entityDerived = contactOptions.find((opt) => String(opt.id) === prematchEntityId)
-    if (entityDerived || inheritedFromEntity || entityKind === 'subunternehmer') {
-      contactId = prematchEntityId
-    }
-  }
-  if (!contactId && entityKind === 'subunternehmer' && prematchEntityId) {
-    contactId = prematchEntityId
-  }
-  return contactId
 }
 
 function isCompletePreviewFieldStatus(fieldStatus) {
@@ -173,8 +160,10 @@ export function StageMatchingColumn({
   let contactId = explicitContactId
   const mailClass = resolveMailClassificationCode(row, documentTypes)
   const docClassLabel = String(row?.classification_label_de || '').trim()
+  const attachmentCount = Number(row?.attachment_count || 0)
+  const hasMultipleAttachments = attachmentCount > 1
   const hasAttachments = Boolean(
-    row?.has_attachments || Number(row?.attachment_count || 0) > 0,
+    row?.has_attachments || attachmentCount > 0,
   )
 
   return (
@@ -222,15 +211,12 @@ export function StageMatchingColumn({
             value={contactId}
             onChange={(e) => {
               const option = contactOptions.find((x) => String(x.id) === String(e.target.value))
-              const inherited = entityKind === 'subunternehmer'
-                && prematchEntityId
-                && String(e.target.value) === prematchEntityId
               onPatch(row.id, {
                 matching_reasons: {
                   ...(row.matching_reasons || {}),
                   prematch_contact_id: e.target.value || null,
                   prematch_contact_label: option?.label || null,
-                  prematch_contact_inherited_from_entity: inherited,
+                  prematch_contact_inherited_from_entity: false,
                 },
               })
             }}
@@ -260,7 +246,13 @@ export function StageMatchingColumn({
             ))}
           </select>
         </MatchingFieldRow>
-        {hasAttachments && docClassLabel ? (
+        {hasMultipleAttachments ? (
+          <p className="mt-1 text-[10px] text-text-muted">
+            Dokumente:{' '}
+            <span className="text-text-primary">Mehrere Anhänge ({attachmentCount})</span>
+            <span className="text-text-faint"> · je Anhang im Detail</span>
+          </p>
+        ) : hasAttachments && docClassLabel ? (
           <p className="mt-1 text-[10px] text-text-muted">
             Dokument: <span className="text-text-primary">{docClassLabel}</span>
           </p>

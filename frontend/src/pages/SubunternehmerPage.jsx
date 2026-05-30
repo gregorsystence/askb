@@ -6,6 +6,7 @@ import { PencilIcon } from '../features/suppliers/PencilIcon'
 import { contractorContactsApi, contractorsApi, documentsApi } from '../lib/api'
 import { BankingAccountModal } from '../components/banking/BankingAccountModal'
 import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
+import { imageeditorApi } from '../tools/imageeditor/imageeditorApi'
 
 function StatusBadge({ active }) {
   return (
@@ -267,18 +268,43 @@ function CertificateGapModal({ contractor, certificates, onClose }) {
 }
 
 function ContractorPortraitBlock({ contractor, onNotice }) {
-  const portraitSrc = contractor.contractor_photo_path
-    ? `/api/v1/tools/imageeditor/contractors/${contractor.id}/portrait?t=${contractor.updated_at || ''}`
-    : null
+  const qc = useQueryClient()
+  const [portraitSrc, setPortraitSrc] = useState('')
+
+  useEffect(() => {
+    let revoked = ''
+    let active = true
+    if (!contractor.contractor_photo_path) {
+      setPortraitSrc('')
+      return undefined
+    }
+    // Authenticated blob fetch (the portrait GET requires the Bearer token; a raw
+    // <img src> would 401). updated_at busts the cache after a new upload.
+    imageeditorApi
+      .portraitBlobUrl(contractor.id, { t: contractor.updated_at || '' })
+      .then((url) => {
+        if (!active) {
+          URL.revokeObjectURL(url)
+          return
+        }
+        revoked = url
+        setPortraitSrc(url)
+      })
+      .catch(() => setPortraitSrc(''))
+    return () => {
+      active = false
+      if (revoked) URL.revokeObjectURL(revoked)
+    }
+  }, [contractor.id, contractor.contractor_photo_path, contractor.updated_at])
 
   return (
     <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/20 p-2">
       <p className="mb-2 text-[9px] uppercase tracking-[0.16em] text-text-faint">Portrait</p>
       <div className="flex items-center gap-3">
         {portraitSrc ? (
-          <img src={portraitSrc} alt="Portrait" className="h-16 w-16 rounded object-cover border border-border-glow" />
+          <img src={portraitSrc} alt="Portrait" className="h-24 w-16 rounded object-cover border border-border-glow" />
         ) : (
-          <div className="flex h-16 w-16 items-center justify-center rounded border border-dashed border-border-glow text-[10px] text-text-muted">
+          <div className="flex h-24 w-16 items-center justify-center rounded border border-dashed border-border-glow text-[10px] text-text-muted">
             Kein Bild
           </div>
         )}
@@ -289,7 +315,10 @@ function ContractorPortraitBlock({ contractor, onNotice }) {
             const { default: openCropPortrait } = await import('../tools/imageeditor/openCropPortrait.jsx')
             openCropPortrait({
               contractorId: contractor.id,
-              onSaved: () => onNotice?.('Portrait gespeichert'),
+              onSaved: () => {
+                onNotice?.('Portrait gespeichert')
+                qc.invalidateQueries({ queryKey: ['contractors'] })
+              },
             })
           }}
         >

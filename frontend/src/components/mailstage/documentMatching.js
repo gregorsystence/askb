@@ -61,15 +61,13 @@ export function deriveAttachmentMatchingFieldStatus(
   const entityKind = String(preview?.entity_kind || row?.entity_kind || '').trim()
   const prematchEntityId = String(preview?.prematch_entity_id || row?.prematch_entity_id || '').trim()
   const reasons = row?.matching_reasons || {}
-  let contactId = String(
+  // Display-only: contact comes from the backend (real contact or empty), entity-agnostic.
+  const contactId = String(
     preview?.prematch_contact_id
     || reasons.prematch_contact_id
     || reasons.mandant_contact_id
     || '',
   ).trim()
-  if (!contactId && entityKind === 'subunternehmer' && prematchEntityId) {
-    contactId = prematchEntityId
-  }
 
   const docClass = String(
     preview?.document_classification

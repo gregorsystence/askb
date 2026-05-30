@@ -17,6 +17,8 @@ import {
   mergeDocumentMatchingSummary,
   resolveRowDocumentMatchPercent,
 } from '../components/mailstage/documentMatching'
+import Step7AddAccountForm from '../components/mailstage/Step7AddAccountForm'
+import Step7AddAddressForm from '../components/mailstage/Step7AddAddressForm'
 import { formatEuroDE, formatMoneyDE, parseMoneyDE } from '../lib/currencyFormat'
 import { useBatchStatus } from '../app/BatchStatusContext'
 import { ClassificationWorkspace } from './email_import/ClassificationWorkspace'
@@ -840,10 +842,11 @@ function pendingEnrichmentsForRow(row) {
   return (row?.matching_reasons?.prepared_enrichments || []).filter((e) => e.status === 'pending_review')
 }
 
-function enrichmentsBlockCommit(row, approvedMap) {
-  const pending = pendingEnrichmentsForRow(row)
-  if (!pending.length) return false
-  return pending.some((_, idx) => !approvedMap[enrichmentKey(row.id, idx)])
+function enrichmentsBlockCommit() {
+  // Optional master-data enrichments (Step 7, e.g. add_account_data) are advisory and
+  // never block the commit. They are applied via their own dedicated inline form
+  // (formsApi.submit). Kept as a stable no-op so callers/UX wiring stay unchanged.
+  return false
 }
 
 function rowCommitEligible(row, forceCommitOverrides = {}) {
@@ -857,6 +860,27 @@ function rowCommitEligible(row, forceCommitOverrides = {}) {
 
 function identityBlocksCommit(row, forceCommitOverrides = {}) {
   return !rowCommitEligible(row, forceCommitOverrides)
+}
+
+function commitBlockReason(row, approvedMap = {}, forceCommitOverrides = {}) {
+  if (forceCommitOverrides?.[row?.id]) return ''
+  const reasons = []
+  if (enrichmentsBlockCommit(row, approvedMap)) {
+    reasons.push('Stammdaten (Step 7) nicht freigegeben')
+  }
+  if (identityBlocksCommit(row, forceCommitOverrides)) {
+    const preview = row?.mail_matching_preview || {}
+    const gaps = Array.isArray(preview.match_gaps) ? preview.match_gaps : []
+    const gapLabels = gaps
+      .map((code) => STAGE_READY_REASON_LABELS[code] || String(code).replace(/_/g, ' '))
+      .filter(Boolean)
+    if (gapLabels.length) {
+      reasons.push(...gapLabels)
+    } else {
+      reasons.push('Matching nicht vollständig')
+    }
+  }
+  return [...new Set(reasons)].join(' · ')
 }
 
 export function EmailImportWizardPage() {
@@ -1940,12 +1964,6 @@ export function EmailImportWizardPage() {
           id: cc.id,
           label: formatContactLabel(cc, `${contractorById.get(String(cc.contractor_id))?.contractor_name || ''}`.trim()),
         }))
-      if (prematchId) {
-        const entityLabel = prematchDisplayLabel(row, entityOptionsByKind)
-        if (!choices.some((choice) => String(choice.id) === prematchId)) {
-          choices = [{ id: prematchId, label: `${entityLabel} (Entität)` }, ...choices]
-        }
-      }
     } else if (parentKind === 'kunde') {
       choices = customerContacts
         .filter((cc) => !prematchId || String(cc.customer_id) === prematchId)
@@ -1960,22 +1978,6 @@ export function EmailImportWizardPage() {
           id: sc.id,
           label: formatContactLabel(sc, formatSupplierLabel(supplierById.get(String(sc.supplier_id)))),
         }))
-      if (prematchId) {
-        const supplier = supplierById.get(prematchId)
-        if (supplier) {
-          const first = String(supplier.first_name || '').trim()
-          const last = String(supplier.name || '').trim()
-          if (first || last) {
-            const entityPersonLabel = formatContactLabel(
-              { first_name: first, last_name: last, email: supplier.email },
-              formatSupplierLabel(supplier),
-            )
-            if (!choices.some((choice) => String(choice.id) === prematchId)) {
-              choices = [{ id: prematchId, label: entityPersonLabel }, ...choices]
-            }
-          }
-        }
-      }
     } else if (parentKind === 'mandant') {
       choices = (mandantContactsQuery.data || [])
         .filter((mc) => !prematchId || String(mc.mandant_id) === prematchId)
@@ -2880,6 +2882,13 @@ export function EmailImportWizardPage() {
             }}
             disabled={!selectedCount || commitLocked}
             aria-busy={commitLocked}
+            title={
+              commitLocked
+                ? 'Commit läuft …'
+                : !selectedCount
+                  ? 'Bitte zuerst Zeilen auswählen (Checkbox links)'
+                  : `${selectedCount} Eintrag/Einträge committen`
+            }
           >
             {commitLocked ? 'Stapelcommit läuft …' : `Stapelcommit (${selectedCount})`}
           </button>
@@ -3154,33 +3163,51 @@ export function EmailImportWizardPage() {
                         <span className="text-text-primary">{stageRowAttachmentLabel(row)}</span>
                       </td>
                       <td className="px-2 py-2" onClick={(e) => e.stopPropagation()}>
-                        <button
-                          type="button"
-                          className="rounded border border-success/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-success hover:bg-success/10"
-                          onClick={() => runSequentialCommit([row.id])}
-                          disabled={
-                            commitLocked
-                            || enrichmentsBlockCommit(row, approvedEnrichments)
-                            || identityBlocksCommit(row, forceCommitOverrides)
-                          }
-                        >
-                          Commit (1)
-                        </button>
-                        {identityBlocksCommit(row, forceCommitOverrides) ? (
-                          <label className="mt-1 flex items-center gap-1 text-[10px] text-warning">
-                            <input
-                              type="checkbox"
-                              checked={Boolean(forceCommitOverrides[row.id])}
-                              onChange={(event) =>
-                                setForceCommitOverrides((prev) => ({
-                                  ...prev,
-                                  [row.id]: event.target.checked,
-                                }))
-                              }
-                            />
-                            Trotzdem committen
-                          </label>
-                        ) : null}
+                        {(() => {
+                          const blockReason = commitBlockReason(row, approvedEnrichments, forceCommitOverrides)
+                          const buttonTitle = commitLocked
+                            ? 'Commit läuft …'
+                            : blockReason
+                              ? `Commit blockiert: ${blockReason}`
+                              : 'Diesen Eintrag committen'
+                          return (
+                            <>
+                              <button
+                                type="button"
+                                className="rounded border border-success/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-success hover:bg-success/10"
+                                onClick={() => runSequentialCommit([row.id])}
+                                title={buttonTitle}
+                                disabled={
+                                  commitLocked
+                                  || enrichmentsBlockCommit(row, approvedEnrichments)
+                                  || identityBlocksCommit(row, forceCommitOverrides)
+                                }
+                              >
+                                Commit (1)
+                              </button>
+                              {blockReason ? (
+                                <p className="mt-1 text-[10px] leading-snug text-warning" title={blockReason}>
+                                  {blockReason}
+                                </p>
+                              ) : null}
+                              {identityBlocksCommit(row, forceCommitOverrides) ? (
+                                <label className="mt-1 flex items-center gap-1 text-[10px] text-warning">
+                                  <input
+                                    type="checkbox"
+                                    checked={Boolean(forceCommitOverrides[row.id])}
+                                    onChange={(event) =>
+                                      setForceCommitOverrides((prev) => ({
+                                        ...prev,
+                                        [row.id]: event.target.checked,
+                                      }))
+                                    }
+                                  />
+                                  Trotzdem committen
+                                </label>
+                              ) : null}
+                            </>
+                          )
+                        })()}
                       </td>
                     </tr>
                     {expanded && (
@@ -3197,28 +3224,23 @@ export function EmailImportWizardPage() {
                             }
                           />
                           {pendingEnrichmentsForRow(row).length > 0 && (
-                            <div className="mt-3 rounded border border-warning/50 bg-warning/5 p-3">
-                              <p className="text-[10px] uppercase tracking-[0.16em] text-warning">Stammdaten prüfen (Step 7)</p>
-                              <ul className="mt-2 space-y-2 text-xs">
+                            <div className="mt-3 rounded border border-accent-soft/40 bg-bg-base/10 p-3">
+                              <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">
+                                Stammdaten ergänzen (Step 7, optional — blockiert den Commit nicht)
+                              </p>
+                              <ul className="mt-2 space-y-3 text-xs">
                                 {pendingEnrichmentsForRow(row).map((enrichment, idx) => (
-                                  <li key={`${row.id}-enr-${idx}`} className="flex items-center gap-2">
-                                    <input
-                                      type="checkbox"
-                                      checked={Boolean(approvedEnrichments[enrichmentKey(row.id, idx)])}
-                                      onChange={(event) =>
-                                        setApprovedEnrichments((prev) => ({
-                                          ...prev,
-                                          [enrichmentKey(row.id, idx)]: event.target.checked,
-                                        }))
-                                      }
-                                    />
-                                    <span>{enrichment.form_code} — {enrichment.status}</span>
+                                  <li key={`${row.id}-enr-${idx}`}>
+                                    {enrichment.form_code === 'add_account_data' ? (
+                                      <Step7AddAccountForm row={row} enrichment={enrichment} />
+                                    ) : enrichment.form_code === 'add_address_data' ? (
+                                      <Step7AddAddressForm row={row} enrichment={enrichment} />
+                                    ) : (
+                                      <span className="text-text-muted">{enrichment.form_code} — {enrichment.status}</span>
+                                    )}
                                   </li>
                                 ))}
                               </ul>
-                              {enrichmentsBlockCommit(row, approvedEnrichments) && (
-                                <p className="mt-2 text-warning">Commit gesperrt bis alle Enrichments freigegeben.</p>
-                              )}
                             </div>
                           )}
                           {expandedId === row.id && !rowHasMultipleAttachments(row, attachmentsQuery.data) && (
@@ -3490,15 +3512,25 @@ export function EmailImportWizardPage() {
                                     )}
                                     {selectedAttachment?.id === a.id && (currentAttachment?.mail_stage_item_id === row.id || selectedAttachment.mail_stage_item_id === row.id) && (
                                   <div className="mt-3 rounded border border-accent-soft/40 bg-bg-base/10 p-3">
-                                    <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">
-                                      {isRechnungsanhangContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data)
-                                        ? 'Inline-Rechnungsanhang'
-                                        : isFullInvoiceContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data)
-                                          ? 'Inline-Rechnungsklassifizierung'
-                                          : isTimesheetContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data)
-                                            ? 'Inline-Stundenzettel'
-                                            : 'Inline-Dokumentklassifizierung'}
-                                    </p>
+                                    <div className="flex items-start justify-between gap-2">
+                                      <p className="text-[10px] uppercase tracking-[0.16em] text-text-muted">
+                                        {isRechnungsanhangContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data)
+                                          ? 'Inline-Rechnungsanhang'
+                                          : isFullInvoiceContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data)
+                                            ? 'Inline-Rechnungsklassifizierung'
+                                            : isTimesheetContext(row, currentAttachment || selectedAttachment, attachmentsQuery.data)
+                                              ? 'Inline-Stundenzettel'
+                                              : 'Inline-Dokumentklassifizierung'}
+                                      </p>
+                                      <button
+                                        type="button"
+                                        className="shrink-0 rounded border border-border-glow/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-muted hover:text-text-primary"
+                                        onClick={() => setSelectedAttachment(null)}
+                                        title="Dokumentansicht einklappen (Esc)"
+                                      >
+                                        Einklappen
+                                      </button>
+                                    </div>
                                     <div className="mt-2 grid gap-3 lg:grid-cols-2">
                                       <div className="rounded border border-border-glow/40 bg-bg-base/20 p-2">
                                         <p className="mb-2 text-xs text-text-muted">

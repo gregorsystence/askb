@@ -1,0 +1,75 @@
+---
+description: Mail-Stage Matching-Autoritaet — eine Autoritaet pro Ebene, explizite Praezedenz, Verbot von Override-Ketten (A+C Rebuild Contract)
+alwaysApply: true
+---
+
+# Mail-Stage Matching Authority (bindend)
+
+Ergebnis aus dem A+C-Rollback (`b2b3eb3`, 29.05). Die Instabilitaet entstand,
+weil mehrere Klassifizierer dieselbe Entscheidung **nacheinander ueberschrieben**
+haben (last-write-wins). Diese Rule legt die fehlende uebergeordnete Systematik
+fest. Ergaenzt `mailstage-classification-system.mdc`, `mailstage-modular-entrypoints.mdc`.
+
+## Die 6 Prinzipien (SHALL)
+
+1. **Eine Autoritaet pro Ebene.** Jede Ebene hat genau einen Entscheider:
+   - H-Entity (Match by Email, Union-Select) → Gegenpartei/Entity-Kind
+   - H0 Mail-Bucket (FROZEN) → Mail-Klassifikation
+   - H1 Attachment Doc-Type (`evaluate_for_doctype` / Scoring-Kern) → Doc-Type
+   - H2 Party-Resolution (`invoice_bool` als einzige SoT) → Subtyp/Parteien
+   - H3 Field/Prefill + Persistence
+2. **Signale sammeln statt ueberschreiben.** Heuristiken liefern gewichtete
+   Signale in eine Scorecard; kein direkter Write der Endklasse mitten in der Kette.
+3. **Explizite Praezedenz** (siehe unten) entscheidet Konflikte deterministisch,
+   nicht die Reihenfolge der Funktionsaufrufe.
+4. **Vererbung ist read-only (Hint).** Mail-/Entity-Signale vererben sich nur als
+   Hint auf das Attachment; bei Anhang gewinnt der Attachment-Doc-Type.
+5. **Konflikt = Review.** Unaufloesbarer Widerspruch → `ambiguous` → Stage-1 Review.
+   Kein stiller Gewinner.
+6. **H0-Freeze.** Mail-Bucket-Logik ist eingefroren (Liste in
+   `mailstage-h0-freeze.mdc`); neue Slices duerfen H0 nicht umbauen.
+
+## Praezedenz-Hierarchie (SHALL, deterministisch)
+
+```
+User-Selection  >  Entity-Lock (by Email)  >  Score-Winner (Doc-Type)  >  LLM-Vorschlag
+```
+
+- **User-Selection** schlaegt alles und ueberlebt Re-Run/Prematch (Lock auf
+  Klassifikations- UND Entity-Ebene).
+- **Entity-Lock by Email** ist 100% und nicht ueberschreibbar, sobald Sender- oder
+  Empfaengermail eine Entity trifft (Union-Select gegen alle Entity-Maildaten).
+- **Score-Winner** entscheidet den Doc-Type, wenn kein User-Lock vorliegt.
+- **LLM** ist nur Fallback unterhalb des Confidence-Gates und MUSS durch dieselbe
+  Bool-Kette revalidiert werden, bevor er final wird.
+
+## SHALL NOT — Override-Ketten-Verbot
+
+- SHALL NOT: neue mehrstufige Override-Kette wie in
+  `resolve_message_classification` (`email_bool.py`) bauen, in der ein spaeterer
+  Schritt (`arbitrate_doc_type_signals`/`_classify_message_fallback`/LLM) eine
+  fruehere Entscheidung still ueberschreibt.
+- SHALL NOT: parallele Klassifizierer in `email_stage.py`, Routes oder Frontend.
+- SHALL NOT: Doc-Type direkt aus einem einzelnen generischen Buzzword finalisieren,
+  wenn ein staerkeres Familiensignal existiert (siehe §13b-Beispiel).
+- SHALL NOT: Entity-Match-by-Email durch Doc-Type-/Score-Schritte ueberschreiben.
+
+## Konkretes Anti-Pattern (Belegfall case3, Peitzsch)
+
+Mail-Betreff „Ihre Rechnung RE202605-03“, Dokument mit `steuerschuldnerschaft`
+(§13b, Reverse-Charge). Baseline `b2b3eb3` klassifiziert **tax_certificate**, weil
+das generische Steuer-Buzzword die Invoice-Family schlaegt — ein
+„Wort-schlaegt-Familie“-Defekt.
+
+- ❌ FALSCH: `steuerschuldnerschaft` → sofort `tax_certificate` finalisieren.
+- ✅ RICHTIG: §13b ist ein **Invoice-Family-Soft-Signal** (Reverse-Charge-Rechnung),
+  kein Hard-Veto gegen Invoice. Family-Gate zuerst (Rechnung/Faktura/Betraege),
+  Subtyp aus Entity-Lock. tax_certificate nur ohne Invoice-Family-Treffer.
+
+Diese Aufloesung gehoert in `invoice_bool` (H2) bzw. die DB-getriebenen Family-/Veto-
+Regeln (Phase C3/C4), **nicht** in eine neue Override-Stufe.
+
+## Bei Konflikt mit dieser Rule
+
+STOP → Planungsmodus → User abstimmen. Regel-Hierarchie:
+User Chat-Freigabe → Stage-1 Contract → diese Rule → uebrige Mail-Stage-Rules → Masterplan.

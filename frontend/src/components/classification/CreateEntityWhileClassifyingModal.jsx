@@ -1,7 +1,5 @@
-import {
-  createEntityFieldMeta,
-  createEntityModalTitle,
-} from '../../pages/email_import/adding_while_classification'
+import { createEntityFieldMeta } from '../../pages/payment_import/createEntityForClassification'
+import { createEntityModalTitle } from '../../pages/email_import/adding_while_classification'
 
 const FIELD_LABELS = {
   contractor_first_name: 'Vorname',

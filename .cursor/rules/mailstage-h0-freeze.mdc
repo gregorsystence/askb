@@ -1,0 +1,79 @@
+---
+description: Mail-Stage H0-Freeze-Liste + Regression-Gate (CI-Blocker vor jeder C-Scheibe)
+alwaysApply: true
+---
+
+# Mail-Stage H0-Freeze + Regression-Gate (bindend)
+
+Verankert die Freeze-Boundary und das Regressions-Gate des A+C-Rebuilds auf
+Baseline `b2b3eb3` (29.05). Ergaenzt `mailstage-matching-authority.mdc`.
+
+## H0-Freeze-Liste (SHALL NOT ohne `git diff b2b3eb3` + User-Freigabe aendern)
+
+Mail-Bucket-Logik ist eingefroren. Diese Symbole sind die einzige Mail-H0-Autoritaet
+und duerfen von neuen C-Scheiben nur **gelesen**, nicht umgebaut werden:
+
+| Symbol | Datei |
+|---|---|
+| `resolve_message_classification` | `backend/app/services/matchers/email_bool.py` |
+| `coerce_mail_storage_classification` | `backend/app/services/matchers/email_bool.py` |
+| `ENTITY_KIND_TO_EMAIL_DOC_TYPE` | `backend/app/services/matchers/email_bool.py` |
+| `sync_mail_classification_from_entity` | `backend/app/services/matchers/email_bool.py` |
+| `apply_classification_entity_lock` | `backend/app/services/matchers/email_bool.py` |
+| `_apply_ingest_mail_classification` | `backend/app/services/email_stage.py` |
+
+Hinweis: Die in `resolve_message_classification` enthaltene mehrstufige
+Override-Kette ist ein **bekannter Strukturdefekt** (siehe
+`mailstage-matching-authority.mdc`). Sie bleibt vorerst eingefroren (nicht
+verschlimmern); ihre Aufloesung erfolgt geplant in Phase C (C2/C3/C4), nicht durch
+Ad-hoc-Patches.
+
+## Regression-Gate (SHALL — gruen vor jedem C-Commit)
+
+Vor jeder additiven C-Scheibe muessen folgende, in `b2b3eb3` vorhandenen Checks
+laufen. Erlaubt ist nur „kein NEUER Regress unter Baseline“:
+
+Alle Befehle aus `backend/` mit `.venv/bin/python` ausfuehren. Die Baseline-Spalte
+ist der **gemessene** b2b3eb3-Stand (29.05), nicht ein Wunschwert. Gate-Regel:
+**kein NEUER Regress unter dieser Baseline.**
+
+| Check | Skript (in `backend/scripts/`) | Baseline b2b3eb3 |
+|---|---|---|
+| Heuristik-Parity | `heuristic_parity_smoke.py` | **17/18** (HM-TC-10 legacy-Defekt bekannt) |
+| Invoice-Party DB-empty | `smoke_invoice_party_buzzword_db_empty.py` | gruen |
+| Golden-Matrix | `heuristic_engine_golden_matrix.py` | **7/9** (timesheet_positive, contract_positive bekannt) |
+| Anthez/Systence Golden | `smoke_anthez_systence_invoices.py` | gruen |
+| 3 Message-ID-Fixtures | `smoke_rollback_baseline_three_cases.py` | case1/2 hard-OK, case3 §13b known |
+
+### Baseline-Marker (nicht stillschweigend verschieben)
+
+- `heuristic_parity_smoke`: **17/18**. HM-TC-10 (`expected=customer_timesheet`,
+  `legacy=subcontractor_timesheet`) ist ein bekannter Legacy-Defekt; der
+  DB-Mirror-Pfad ist bereits korrekt. Eine C-Scheibe darf **nicht** unter 17/18 fallen.
+- `heuristic_engine_golden_matrix`: **7/9**. `timesheet_positive` und
+  `contract_positive` fallen in `b2b3eb3` auf `other` zurueck (Baseline-Defekt,
+  Ziel Phase C). Eine C-Scheibe darf **nicht** unter 7/9 fallen.
+- Drei-Fall-Gate: `case3` (Peitzsch) ist als `tax_certificate` (§13b) dokumentiert.
+  Wird er in Phase C korrekt zur Invoice-Family, ist `expect` in
+  `smoke_rollback_baseline_three_cases.py` mit Begruendung auf `hard=True` anzuheben,
+  nie still.
+
+### Nicht im b2b3eb3-Gate (Feature auf `wip` geparkt)
+
+- `stage1_complete_before_display_smoke.py` prueft das Frontend-Gate
+  `mapLiveItemToStageRow` (mail-by-mail Live-Display). Diese Funktion existiert in
+  `b2b3eb3` nicht (Working-Tree-Feature, geparkt auf `wip/scoring-umbau`). Erst
+  wieder Gate, wenn das Stage-1-Display-Feature additiv reintegriert ist.
+
+## SHALL NOT
+
+- SHALL NOT: H0-Freeze-Symbole umbauen, um eine C-Scheibe „schnell“ zu fixen.
+- SHALL NOT: ein Smoke-Skript loeschen/aufweichen, um das Gate gruen zu faerben.
+- SHALL NOT: Baseline-Marker (17/18, case3) ohne sichtbare Begruendung verschieben.
+- SHALL NOT: `smoke_doc_type_matching_cases.py` (auf `wip/scoring-umbau` geparkt)
+  als Gate referenzieren, bevor es additiv + parity-geprueft reintegriert ist.
+
+## Bei Konflikt
+
+STOP → Planungsmodus → User. Reihenfolge: User > Stage-1 Contract >
+`mailstage-matching-authority.mdc` > diese Rule > uebrige Rules > Masterplan.
