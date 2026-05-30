@@ -1288,6 +1288,7 @@ export function EmailImportWizardPage() {
       qc.invalidateQueries({ queryKey: ['email-stage-action-events', expandedId] })
       qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
       qc.invalidateQueries({ queryKey: ['contractors-for-email-prematch'] })
+      qc.invalidateQueries({ queryKey: ['contractors'] })
       qc.invalidateQueries({ queryKey: ['customers-for-email-prematch'] })
       qc.invalidateQueries({ queryKey: ['suppliers-for-email-prematch'] })
       qc.invalidateQueries({ queryKey: ['customer-contacts-for-email-prematch'] })
@@ -2378,7 +2379,7 @@ export function EmailImportWizardPage() {
           label: row.prematch_label,
           contractor_name: v.contractor_name || row.sender_name || 'Unbekannt',
           contractor_first_name: v.contractor_first_name || '',
-          contractor_company: v.sendercompany || '',
+          contractor_company: v.sendercompany || v.contractor_company || '',
           contractor_email: v.senderemail || row.sender_email || '',
           contractor_email_alt_1: String(v.contractor_email_alt_1 || '').trim() || null,
           contractor_email_alt_2: String(v.contractor_email_alt_2 || '').trim() || null,
@@ -3417,6 +3418,15 @@ export function EmailImportWizardPage() {
                                       >
                                         Dokument ansehen
                                       </button>
+                                      {selectedAttachment?.id === a.id && (
+                                        <button
+                                          type="button"
+                                          className="rounded border border-warning/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-warning"
+                                          onClick={() => closeClassificationEditor()}
+                                        >
+                                          Dokument schliessen
+                                        </button>
+                                      )}
                                       <button
                                         type="button"
                                         className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-text-primary"
@@ -4209,6 +4219,18 @@ export function EmailImportWizardPage() {
             qc.invalidateQueries({ queryKey: ['email-stage-item-hydration', expandedId] })
           }
           invalidateRunLiveQueries()
+          // Force the inline classification editor to rebuild from the refetched (reclassified)
+          // prefill: clearing the open form for the reclassified attachment makes the sync effect
+          // re-run buildDocumentFormValues with fresh data, even when the doc type is unchanged
+          // (same formKey). Only fires on explicit reclassify-apply, so it never clobbers edits
+          // during normal live polling.
+          const reclassifiedId = reclassifyDialog?.targetId
+          if (reclassifiedId) {
+            const matchesForm = (f) => f && String(f.attachmentId) === String(reclassifiedId)
+            setDocumentForm((f) => (matchesForm(f) ? null : f))
+            setInvoiceForm((f) => (matchesForm(f) ? null : f))
+            setInvoiceAttachmentForm((f) => (matchesForm(f) ? null : f))
+          }
         }}
       />
 

@@ -543,7 +543,9 @@ def _build_stage_attachment_list_payload(
         str(features.get("classification_hint") or r.extracted_classification or item.classification_type or "").strip()
     )
     invoice_like = stage_code in INVOICE_CLASSIFICATIONS or any(
-        token in str(r.attachment_name or "").lower() for token in ("rechnung", "invoice", "faktura", "fv")
+        token in str(r.attachment_name or "").lower()
+        # PL invoice filenames: "rachunek_…" (bill) and "FS_…"/"FS-…" (Faktura Sprzedaży).
+        for token in ("rechnung", "invoice", "faktura", "fv", "rachunek", "fs_", "fs-", "fs ")
     )
     preview_cache_stale = bool(
         r.ocr_status == "done"
@@ -627,10 +629,13 @@ def _build_stage_attachment_list_payload(
                 )
                 flags.append(f"preview_enrich_failed:{type(exc).__name__}")
                 document_preview = {"prefill": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
-    elif r.ocr_status == "done" and invoice_like and not invoice_preview:
+    elif r.ocr_status == "done" and invoice_like and (
+        not invoice_preview or not (invoice_preview.get("prefill") or {})
+    ):
         # Lite serving still owes a usable invoice prefill for staged invoices. Build the
         # deterministic (no-LLM) preview so the commit form is never empty just because the
-        # cache was not persisted yet (fresh scan / empty cache). Bounded to the expanded
+        # cache was not persisted yet (fresh scan) OR was persisted as an empty shell
+        # ({"prefill": {}}) by an earlier failed/short-text run. Bounded to the expanded
         # item's invoice-like attachments; non-invoice docs stay cheap.
         try:
             invoice_preview = build_attachment_invoice_preview(item, r, allow_llm_fallback=False)
@@ -1765,6 +1770,14 @@ def attachment_file(
                     "message": "Attachment file not available locally and could not be restored.",
                 },
             )
+    # MIME repair: Graph frequently delivers PDFs as application/octet-stream, which makes the
+    # browser preview fail. Recover the real media type from the filename so the iframe renders.
+    if not media_type or media_type == "application/octet-stream":
+        guessed = mimetypes.guess_type(str(filename or file_path.name))[0]
+        if guessed:
+            media_type = guessed
+        elif str(filename or "").lower().endswith(".pdf"):
+            media_type = "application/pdf"
     return FileResponse(path=file_path, media_type=media_type, filename=filename)
 
 

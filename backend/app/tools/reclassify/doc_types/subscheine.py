@@ -60,7 +60,12 @@ def persist_stage(
     prematch_entity_id: str | None,
     prematch_label: str | None,
 ) -> dict[str, Any]:
-    from app.services.email_stage import apply_stage_item_action, update_stage_attachment, update_stage_item
+    from app.services.email_stage import (
+        _refresh_attachment_preview_cache,
+        apply_stage_item_action,
+        update_stage_attachment,
+        update_stage_item,
+    )
 
     item = target.stage_item
     att = target.stage_attachment
@@ -103,6 +108,13 @@ def persist_stage(
                 **fields,
             },
         )
+        # Rebuild the cached preview so lite serving (the Stage-1 inline form) hands off the
+        # reclassified doc type + manual fields instead of the stale pre-reclassify prefill.
+        db.flush()
+        db.refresh(att)
+        _refresh_attachment_preview_cache(db, item=item, att=att)
+        db.add(att)
+        db.flush()
     return {"scope": "stage-attachment", "item_id": str(item.id), "attachment_id": str(att.id) if att else None}
 
 

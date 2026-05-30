@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { bankingAccountsApi, formsApi } from '../../lib/api'
+import { useBankAccountEnrichment } from '../banking/useBankAccountEnrichment'
 
 const OWNER_KIND_LABELS = {
   subunternehmer: 'Subunternehmer',
@@ -23,9 +24,10 @@ const inputClass =
 
 /**
  * Dedicated, standalone Step-7 enrichment form: add a bank account for the matched entity.
- * Modular (own file), lazy-rendered only when an add_account_data enrichment is present.
- * Prefills IBAN/BIC/bank from the invoice + entity bank hints. Never blocks the commit;
- * the user submits it explicitly via the modular forms API.
+ * Reuses the shared IBAN bank-account checker (useBankAccountEnrichment): the entered/suggested
+ * IBAN live-resolves bankname/BIC/BLZ (DB + OpenIBAN), plus an explicit BIC lookup. The entity
+ * bank hints (from invoices + banking_accounts) seed the initial values. Never blocks the commit;
+ * submission goes through the modular forms API (add_account_data -> banking_account_upsert).
  */
 export default function Step7AddAccountForm({ row, enrichment }) {
   const qc = useQueryClient()
@@ -33,14 +35,6 @@ export default function Step7AddAccountForm({ row, enrichment }) {
   const ownerKind = String(prefill.owner_kind || row?.entity_kind || '').trim()
   const ownerId = String(prefill.owner_id || row?.prematch_entity_id || '').trim()
   const canResolve = Boolean(ownerKind && ownerId)
-
-  const [values, setValues] = useState({
-    iban: '',
-    bic: '',
-    bankname: '',
-    blz: '',
-    account_holder_name: '',
-  })
   const [done, setDone] = useState(false)
 
   const hintsQuery = useQuery({
@@ -50,17 +44,25 @@ export default function Step7AddAccountForm({ row, enrichment }) {
     staleTime: 60000,
   })
 
-  useEffect(() => {
-    const h = hintsQuery.data
-    if (!h) return
-    setValues((prev) => ({
-      iban: prev.iban || h.iban || '',
-      bic: prev.bic || h.bic || '',
-      bankname: prev.bankname || h.bankname || '',
-      blz: prev.blz || h.blz || '',
-      account_holder_name: prev.account_holder_name || row?.prematch_label || '',
-    }))
-  }, [hintsQuery.data, row?.prematch_label])
+  const initialValues = useMemo(
+    () => ({
+      bankname: hintsQuery.data?.bankname || '',
+      blz: hintsQuery.data?.blz || '',
+      iban: hintsQuery.data?.iban || '',
+      bic: hintsQuery.data?.bic || '',
+      account_holder_name: hintsQuery.data?.account_holder_name_hint || row?.prematch_label || '',
+    }),
+    [hintsQuery.data, row?.prematch_label],
+  )
+
+  const {
+    form,
+    updateField,
+    fieldSources,
+    bicNotice,
+    prefillQuery,
+    bicLookupMutation,
+  } = useBankAccountEnrichment({ ownerKind, ownerId, initialValues, enabled: canResolve })
 
   const submitMutation = useMutation({
     mutationFn: () =>
@@ -71,7 +73,15 @@ export default function Step7AddAccountForm({ row, enrichment }) {
           prematch_entity_id: ownerId,
           extra: {},
         },
-        payload: { owner_kind: ownerKind, owner_id: ownerId, ...values },
+        payload: {
+          owner_kind: ownerKind,
+          owner_id: ownerId,
+          iban: form.iban || '',
+          bic: form.bic || '',
+          bankname: form.bankname || '',
+          blz: form.blz || '',
+          account_holder_name: form.account_holder_name || '',
+        },
       }),
     onSuccess: () => {
       setDone(true)
@@ -92,9 +102,9 @@ export default function Step7AddAccountForm({ row, enrichment }) {
     return <p className="text-success">Bankkonto gespeichert.</p>
   }
 
-  const ibanMissing = !String(values.iban || '').trim()
-  const hintsLoaded = hintsQuery.isSuccess
+  const ibanMissing = !String(form.iban || '').trim()
   const invoiceSources = Array.isArray(hintsQuery.data?.invoice_sources) ? hintsQuery.data.invoice_sources : []
+  const bicLen = String(form.bic || '').trim().length
 
   return (
     <div className="w-full">
@@ -107,17 +117,33 @@ export default function Step7AddAccountForm({ row, enrichment }) {
           <label key={field.key} className="flex flex-col gap-0.5">
             <span className="text-[10px] uppercase tracking-[0.14em] text-text-muted">
               {field.label}{field.required ? ' *' : ''}
+              {fieldSources[field.key] ? (
+                <span className="ml-1 text-[9px] text-accent-soft/80">({fieldSources[field.key]})</span>
+              ) : null}
             </span>
             <input
               className={inputClass}
-              value={values[field.key] || ''}
-              onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
-              placeholder={hintsLoaded ? '' : 'Lädt Vorschlag…'}
+              value={form[field.key] || ''}
+              onChange={(e) => updateField(field.key, e.target.value)}
+              placeholder={hintsQuery.isLoading ? 'Lädt Vorschlag…' : ''}
             />
           </label>
         ))}
       </div>
+      {prefillQuery.isFetching && (
+        <p className="mt-1 text-[10px] text-text-muted">Bankdaten werden recherchiert…</p>
+      )}
+      {bicNotice ? <p className="mt-1 text-[10px] text-text-muted">{bicNotice}</p> : null}
       <div className="mt-2 flex items-center gap-2">
+        <button
+          type="button"
+          className="rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-accent-soft hover:bg-accent-soft/10 disabled:opacity-50"
+          onClick={() => bicLookupMutation.mutate(String(form.bic || '').trim().toUpperCase())}
+          disabled={bicLen < 8 || bicLookupMutation.isPending}
+          title={bicLen < 8 ? 'BIC eingeben (min. 8 Zeichen)' : 'Bank aus BIC auflösen'}
+        >
+          {bicLookupMutation.isPending ? 'BIC…' : 'BIC auflösen'}
+        </button>
         <button
           type="button"
           className="rounded border border-success/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-success hover:bg-success/10 disabled:opacity-50"

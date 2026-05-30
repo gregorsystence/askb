@@ -58,9 +58,25 @@ _POSITION_KEYWORDS = ("positionsliste", "artikel", "menge", "stück", "pos.", "l
 _INVOICE_ATTACHMENT_NAME_PATTERN = re.compile(r"anhang.*rg[-_]?nr|anhang_rg", re.IGNORECASE)
 _INVOICE_ATTACHMENT_TEXT_PATTERN = re.compile(r"anhang\s+zur\s+rechnung", re.IGNORECASE)
 _INVOICE_FILENAME_PATTERN = re.compile(
-    r"(?:abrechnung|rechnung|korrektur|invoice|faktura)",
+    r"(?:abrechnung|rechnung|korrektur|invoice|faktura|rachunek)",
     re.IGNORECASE,
 )
+
+# Polish "rachunek" means both "bill/invoice" and "(bank) account". Treat it as an invoice label
+# ONLY when it is not part of the banking/A1 phrases ("na własny rachunek", "rachunek bankowy",
+# "numer rachunku"). Corroboration (invoice number / amount cluster / PL party) is still required
+# by the callers, so this stays a soft signal and never turns an A1/bank doc into an invoice.
+_RACHUNEK_PATTERN = re.compile(r"\brachun(?:ek|ku)\b", re.IGNORECASE)
+_RACHUNEK_EXCLUDE_PATTERN = re.compile(
+    r"(?:na\s+w[l\u0142]asny\s+rachunek|rachun(?:ek|ku)\s+bankow|numer\s+rachunku|nr\s+rachunku)",
+    re.IGNORECASE,
+)
+
+
+def _has_rachunek_invoice_label(text: str) -> bool:
+    if not _RACHUNEK_PATTERN.search(text):
+        return False
+    return not _RACHUNEK_EXCLUDE_PATTERN.search(text)
 
 
 def _blob(*parts: str | None) -> str:
@@ -129,7 +145,12 @@ def _invoice_signal_winner(
     ):
         reasons.append("invoice_signal_batch_su_forward")
         return "subcontractor_invoice", reasons
-    invoice_label = _has_any(text, _INVOICE_LABELS) or bool(_FS_INVOICE_PATTERN.search(text)) or bool(_FV_INVOICE_PATTERN.search(text))
+    invoice_label = (
+        _has_any(text, _INVOICE_LABELS)
+        or bool(_FS_INVOICE_PATTERN.search(text))
+        or bool(_FV_INVOICE_PATTERN.search(text))
+        or _has_rachunek_invoice_label(text)
+    )
     invoice_number = bool(_INVOICE_NR_PATTERN.search(text) or _FS_INVOICE_PATTERN.search(text))
     invoice_cluster = _invoice_amount_cluster(text)
     polish_invoice_party = _has_any(text, ("sprzedawca", "nabywca", "nip"))
@@ -171,7 +192,12 @@ def arbitrate_doc_type_signals(
         for name in attachment_names:
             low_name = str(name or "").lower()
             if _INVOICE_FILENAME_PATTERN.search(low_name):
-                invoice_label = _has_any(text, _INVOICE_LABELS) or "rechnung" in text or "abrechnung" in text
+                invoice_label = (
+                    _has_any(text, _INVOICE_LABELS)
+                    or "rechnung" in text
+                    or "abrechnung" in text
+                    or _has_rachunek_invoice_label(text)
+                )
                 if invoice_label or _invoice_amount_cluster(text):
                     reasons.append("invoice_filename_signal")
                     if "subunternehmer" in text or ".pl" in (sender or "").lower():

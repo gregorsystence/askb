@@ -108,6 +108,20 @@ class ContractorCreate(BaseModel):
     contractor_email_alt_1: str | None = Field(default=None, max_length=255)
     contractor_email_alt_2: str | None = Field(default=None, max_length=255)
     contractor_phone: str | None = Field(default=None, max_length=64)
+    # Full address / contract / tax fields so the create form persists everything the UI sends
+    # (Pydantic silently dropped these extras before, losing address/NIP/contract data).
+    contractor_street: str | None = Field(default=None, max_length=4000)
+    contractor_house_number: str | None = Field(default=None, max_length=32)
+    contractor_postal_code: str | None = Field(default=None, max_length=32)
+    contractor_city: str | None = Field(default=None, max_length=128)
+    contractor_country: str | None = Field(default=None, max_length=128)
+    contractor_area: str | None = Field(default=None, max_length=4000)
+    contractor_notes: str | None = Field(default=None, max_length=20000)
+    contractor_default_hourly_rate: Decimal | None = None
+    contractor_contract_nr_germany: str | None = Field(default=None, max_length=64)
+    contractor_contract_nr_poland: str | None = Field(default=None, max_length=64)
+    contractor_sstart: date | None = None
+    contractor_tax_id_pl_nip: str | None = Field(default=None, max_length=32)
     contractor_active: bool = True
 
 

@@ -92,6 +92,21 @@ def create_contractor(
         contractor_phone=(payload.contractor_phone or "").strip() or None,
         contractor_active=bool(payload.contractor_active),
     )
+    # Persist the full address / contract / tax payload the UI sends (previously dropped).
+    _apply_text(row, "contractor_street", payload.contractor_street, overwrite=True, max_len=4000)
+    _apply_text(row, "contractor_house_number", payload.contractor_house_number, overwrite=True, max_len=32)
+    _apply_text(row, "contractor_postal_code", payload.contractor_postal_code, overwrite=True, max_len=32)
+    _apply_text(row, "contractor_city", payload.contractor_city, overwrite=True, max_len=128)
+    _apply_text(row, "contractor_country", payload.contractor_country, overwrite=True, max_len=128)
+    _apply_text(row, "contractor_area", payload.contractor_area, overwrite=True, max_len=4000)
+    _apply_text(row, "contractor_notes", payload.contractor_notes, overwrite=True, max_len=20000)
+    _apply_text(row, "contractor_contract_nr_germany", payload.contractor_contract_nr_germany, overwrite=True, max_len=64)
+    _apply_text(row, "contractor_contract_nr_poland", payload.contractor_contract_nr_poland, overwrite=True, max_len=64)
+    _apply_text(row, "contractor_tax_id_pl_nip", payload.contractor_tax_id_pl_nip, overwrite=True, max_len=32)
+    if payload.contractor_default_hourly_rate is not None:
+        row.contractor_default_hourly_rate = payload.contractor_default_hourly_rate
+    if payload.contractor_sstart is not None:
+        row.contractor_sstart = payload.contractor_sstart
     db.add(row)
     db.commit()
     db.refresh(row)

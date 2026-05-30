@@ -676,24 +676,29 @@ export function SubunternehmerPage() {
 
   const filteredRows = useMemo(() => {
     const rows = data ?? []
+    // ASCII-fold so a filter like "gorecki" matches stored "GÓRECKI" (diacritics).
+    const fold = (value) =>
+      String(value || '')
+        .normalize('NFKD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase()
     return rows.filter((c) => {
       const statusOk =
         filters.status === 'all' ||
         (filters.status === 'active' && c.contractor_active) ||
         (filters.status === 'inactive' && !c.contractor_active)
 
-      const lastNameFilter = filters.lastName.trim().toLowerCase()
-      const firstNameFilter = filters.firstName.trim().toLowerCase()
+      const lastNameFilter = fold(filters.lastName.trim())
+      const firstNameFilter = fold(filters.firstName.trim())
+      // Last-name filter also matches the company field: legal names are often stored only there.
       const lastNameOk =
-        !lastNameFilter || (c.contractor_name || '').toLowerCase().includes(lastNameFilter)
+        !lastNameFilter ||
+        fold(c.contractor_name).includes(lastNameFilter) ||
+        fold(c.contractor_company).includes(lastNameFilter)
       const firstNameOk =
-        !firstNameFilter || (c.contractor_first_name || '').toLowerCase().includes(firstNameFilter)
-      const phoneOk = (c.contractor_phone || '')
-        .toLowerCase()
-        .includes(filters.phone.trim().toLowerCase())
-      const emailOk = (c.contractor_email || '')
-        .toLowerCase()
-        .includes(filters.email.trim().toLowerCase())
+        !firstNameFilter || fold(c.contractor_first_name).includes(firstNameFilter)
+      const phoneOk = fold(c.contractor_phone).includes(fold(filters.phone.trim()))
+      const emailOk = fold(c.contractor_email).includes(fold(filters.email.trim()))
 
       return statusOk && lastNameOk && firstNameOk && phoneOk && emailOk
     })

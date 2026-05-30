@@ -260,7 +260,14 @@ def _looks_like_invoice_document(blob: str) -> bool:
         return False
     has_invoice_word = any(token in normalized for token in ("rechnung", "invoice", "faktura"))
     if not has_invoice_word:
-        return False
+        # Polish "rachunek" = bill/invoice, but also "(bank) account". Accept it only when it is
+        # not part of the banking/A1 phrases, so A1/bank docs are not misread as invoices.
+        has_rachunek = bool(re.search(r"\brachun(?:ek|ku)\b", normalized)) and not re.search(
+            r"(?:na\s+w[l\u0142]asny\s+rachunek|rachun(?:ek|ku)\s+bankow|numer\s+rachunku|nr\s+rachunku)",
+            normalized,
+        )
+        if not has_rachunek:
+            return False
     has_invoice_number = bool(
         _INVOICE_NUMBER_PATTERN.search(normalized)
         or _INVOICE_FILENAME_NUMBER_PATTERN.search(normalized)

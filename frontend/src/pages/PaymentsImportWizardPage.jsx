@@ -411,7 +411,7 @@ function syncInterpretationMessage(data, pending = 0) {
 }
 
 export function PaymentsImportWizardPage() {
-  const { open: batchStatusOpen, setOpen: setBatchStatusOpen, setSummary: setBatchStatusSummary, setPanel: setBatchPanel } = useBatchStatus()
+  const { open: batchStatusOpen, setOpen: setBatchStatusOpen, setSummary: setBatchStatusSummary } = useBatchStatus()
   const [runId, setRunId] = useState(null)
   const [expandedId, setExpandedId] = useState(null)
   const [createEntityForm, setCreateEntityForm] = useState(null)
@@ -439,12 +439,6 @@ export function PaymentsImportWizardPage() {
   const requestEntityLists = useCallback(() => {
     setEntityListsRequested(true)
   }, [])
-
-  useEffect(() => {
-    // Volles Panel nur im Page-Aside (wie E-Mail) — AppShell-Zahnrad zeigt nur Summary, kein zweites Panel.
-    setBatchPanel(null)
-    return () => setBatchPanel(null)
-  }, [setBatchPanel])
 
   const filterParams = useMemo(() => {
     const p = {}
