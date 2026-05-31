@@ -169,6 +169,45 @@ def upsert_contract_by_storage_payload(
         row.contract_until = _safe_date(payload.get("contract_until"))
     if "contract_name" in payload:
         row.contract_name = str(payload.get("contract_name") or "").strip() or None
+    if "contract_subtype" in payload:
+        row.contract_subtype = str(payload.get("contract_subtype") or "").strip() or None
+    if "project_number" in payload:
+        row.project_number = str(payload.get("project_number") or "").strip() or None
+    if "signature_status" in payload:
+        row.signature_status = str(payload.get("signature_status") or "").strip() or None
+    if "signature_source" in payload:
+        row.signature_source = str(payload.get("signature_source") or "").strip() or None
+    if "party_bucket" in payload:
+        row.party_bucket = str(payload.get("party_bucket") or "").strip() or None
+    if "value_net_euro" in payload:
+        row.value_net_euro = _safe_decimal(payload.get("value_net_euro"))
+    if "value_vat_percent" in payload:
+        row.value_vat_percent = _safe_decimal(payload.get("value_vat_percent"))
+    if "value_vat_euro" in payload:
+        row.value_vat_euro = _safe_decimal(payload.get("value_vat_euro"))
+    if "value_gross_euro" in payload:
+        row.value_gross_euro = _safe_decimal(payload.get("value_gross_euro"))
+    if "parent_contract_id" in payload:
+        raw = payload.get("parent_contract_id")
+        row.parent_contract_id = None if raw in (None, "") else UUID(str(raw))
+    if "superseded_by_id" in payload:
+        raw = payload.get("superseded_by_id")
+        row.superseded_by_id = None if raw in (None, "") else UUID(str(raw))
+    if "is_superseded" in payload:
+        row.is_superseded = bool(payload.get("is_superseded"))
+    if "superseded_at" in payload:
+        from datetime import datetime
+
+        raw = payload.get("superseded_at")
+        if raw in (None, ""):
+            row.superseded_at = None
+        elif isinstance(raw, datetime):
+            row.superseded_at = raw
+        else:
+            try:
+                row.superseded_at = datetime.fromisoformat(str(raw))
+            except (ValueError, TypeError):
+                row.superseded_at = None
     db.flush()
     return row
 

@@ -7,6 +7,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from app.services.matchers.contract_buzzwords import (
+    contract_subtype_markers,
     contract_until_markers,
     load_literal_buzzwords,
     load_regex_buzzwords,
@@ -14,6 +15,22 @@ from app.services.matchers.contract_buzzwords import (
     signature_only_markers,
 )
 from app.services.matchers.types import Decision, InputContext
+
+# Subtype detection order (most specific first; amendment before werkvertrag).
+_CONTRACT_SUBTYPE_ORDER = (
+    "contract_amendment",
+    "werkvertrag",
+    "rahmenvertrag",
+    "nda",
+    "equipmentliste",
+    "ehs_terms",
+    "agb_subcontractor",
+    "workpackage",
+)
+_PROJECT_NR_FALLBACK_PATTERN = re.compile(
+    r"(?:projekt|bestell)[-\s]?nr\.?\s*[:#\-]?\s*([0-9][0-9/.\-]{4,})",
+    re.IGNORECASE,
+)
 
 _CONTRACT_LABELS_FALLBACK = (
     "vertrag",
@@ -124,6 +141,40 @@ def _contract_number_from_text(text: str, db: Session | None) -> str | None:
     return nr_match.group(1).strip() if nr_match else None
 
 
+def _detect_contract_subtype(text: str, db: Session | None) -> str | None:
+    """Title-region subtype detection (mirrors the arbitrator gate). Returns a
+    subtype code or ``None``."""
+    title = text[:200].lower()
+    full = text.lower()
+    for code in _CONTRACT_SUBTYPE_ORDER:
+        markers = contract_subtype_markers(db, code)
+        if any(m in title for m in markers):
+            return code
+    if "workpackage" in full:
+        return "workpackage"
+    return None
+
+
+def _project_number_from_text(text: str, db: Session | None) -> str | None:
+    for pattern in load_regex_buzzwords(db, "contract_project_number"):
+        match = pattern.search(text)
+        if match:
+            candidate = (match.group(1) if match.lastindex else match.group(0)).strip()
+            if candidate and re.search(r"\d", candidate):
+                return candidate
+    fallback = _PROJECT_NR_FALLBACK_PATTERN.search(text)
+    if fallback:
+        candidate = fallback.group(1).strip()
+        if re.search(r"\d", candidate):
+            return candidate
+    return None
+
+
+def _date_from_text(text: str) -> str | None:
+    match = _DATE_PATTERN.search(text)
+    return _parse_date(match) if match else None
+
+
 def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
     decision = Decision(doc_type_code=ctx.doc_type_code or "contract")
     text = ctx.text_german or ctx.text_original or ""
@@ -134,6 +185,20 @@ def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
         reason_code="text_available_ok" if has_text else "text_missing",
         confidence=1.0 if has_text else 0.0,
     )
+
+    # Subtype: trust the arbitrator-assigned code when it is already a subtype, else detect.
+    subtype = ctx.doc_type_code if ctx.doc_type_code in _CONTRACT_SUBTYPE_ORDER else None
+    if subtype is None:
+        subtype = _detect_contract_subtype(text, db)
+    decision.add_node(
+        name="contract_subtype_detected",
+        value=bool(subtype),
+        reason_code="contract_subtype_match" if subtype else "contract_subtype_missing",
+        confidence=0.85 if subtype else 0.0,
+        detail=subtype,
+    )
+    if subtype:
+        decision.accepted_fields["contract_subtype"] = subtype
 
     type_labels = _contract_type_labels(db)
     type_hit = _label_in_text(text, type_labels)
@@ -177,38 +242,96 @@ def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
     if rahmenvertrag_su:
         decision.accepted_fields["contract_name"] = "Rahmenvertrag Subunternehmer"
 
-    date_hit = bool(_DATE_PATTERN.search(text))
+    project_number = _project_number_from_text(text, db)
+    decision.add_node(
+        name="contract_project_number_detected",
+        value=bool(project_number),
+        reason_code="contract_project_number_match" if project_number else "contract_project_number_missing",
+        confidence=0.7 if project_number else 0.0,
+        detail=project_number,
+    )
+    if project_number:
+        decision.accepted_fields["project_number"] = project_number
+
+    contract_date = _date_from_text(text)
     decision.add_node(
         name="contract_date_detected",
-        value=date_hit,
-        reason_code="contract_date_pattern_match" if date_hit else "contract_date_missing",
-        confidence=0.55 if date_hit else 0.0,
+        value=bool(contract_date),
+        reason_code="contract_date_pattern_match" if contract_date else "contract_date_missing",
+        confidence=0.55 if contract_date else 0.0,
+        detail=contract_date,
+    )
+    if contract_date:
+        decision.accepted_fields["contract_date"] = contract_date
+
+    # Contract value (Auftragswert / Vergütung): reuse the invoice amount breakdown.
+    from app.services.matchers.invoice_bool import extract_invoice_amount_breakdown
+
+    amount_breakdown = extract_invoice_amount_breakdown(text, db=db) if has_text else {}
+    amount_field_map = {
+        "gross": "value_gross_euro",
+        "net": "value_net_euro",
+        "vat": "value_vat_euro",
+        "vat_percent": "value_vat_percent",
+    }
+    amount_hit = False
+    for breakdown_key, field_key in amount_field_map.items():
+        value = amount_breakdown.get(breakdown_key)
+        if value is not None and str(value).strip() != "":
+            decision.accepted_fields[field_key] = str(value)
+            amount_hit = True
+    decision.add_node(
+        name="contract_value_detected",
+        value=amount_hit,
+        reason_code="contract_value_match" if amount_hit else "contract_value_missing",
+        confidence=0.6 if amount_hit else 0.0,
     )
 
-    party_text = _extract_subcontractor_party_text(text)
-    if party_text and db is not None:
-        from app.services.matchers.invoice_bool import find_best_contractor_by_invoice_text
+    # Signature status (final signed version): filename / image-only / OCR marker.
+    from app.services.matchers.contract_signature import detect_signature_status
 
-        contractor, meta = find_best_contractor_by_invoice_text(db, invoice_text=party_text)
-        if contractor is not None:
-            contractor_id = str(getattr(contractor, "id", "") or "")
-            label = str(
-                getattr(contractor, "contractor_name", None)
-                or getattr(contractor, "contractor_company", None)
-                or contractor_id
-            )
+    ocr_used = str(getattr(ctx, "ocr_status", "") or "").strip().lower() == "done"
+    signature_status, signature_source = detect_signature_status(
+        filename=getattr(ctx, "attachment_filename", None),
+        text=text,
+        ocr_used=ocr_used,
+        db=db,
+    )
+    decision.add_node(
+        name="contract_signature_detected",
+        value=signature_status == "signed",
+        reason_code=f"contract_signature_{signature_status}",
+        confidence=0.9 if signature_status == "signed" else 0.4,
+        detail=signature_source,
+    )
+    decision.accepted_fields["signature_status"] = signature_status
+    if signature_source:
+        decision.accepted_fields["signature_source"] = signature_source
+
+    # Direction-aware party resolution (mandant + counterparty, UUID-referenced).
+    if db is not None:
+        from app.services.matchers.contract_parties import resolve_contract_parties
+
+        parties = resolve_contract_parties(db, text=text)
+        result_bucket = parties.get("party_bucket")
+        if result_bucket:
+            decision.accepted_fields["party_bucket"] = result_bucket
+        for node_name, confidence, detail in parties.get("nodes", []):
             decision.add_node(
-                name="subcontractor_party_match",
+                name=node_name,
                 value=True,
-                reason_code="subcontractor_party_text_match",
-                confidence=float(meta.get("score") or 0.75),
-                detail=label,
+                reason_code=node_name,
+                confidence=float(confidence),
+                detail=str(detail),
             )
-            if contractor_id:
-                decision.accepted_fields["sender_reference_id"] = contractor_id
-                decision.accepted_fields["sender_type"] = "subunternehmer"
+        if parties.get("mandant_id"):
+            decision.accepted_fields["mandant_id"] = parties["mandant_id"]
+        if parties.get("sender_reference_id") and parties.get("sender_type"):
+            decision.accepted_fields["sender_reference_id"] = parties["sender_reference_id"]
+            decision.accepted_fields["sender_type"] = parties["sender_type"]
 
-    if not contract_number:
+    # A contract is identified by a contract number OR a project/order number (Werkvertrag).
+    if not contract_number and not project_number:
         decision.required_missing.append("contract_number")
 
     return decision

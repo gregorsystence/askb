@@ -50,6 +50,14 @@ _TIMESHEET_CODES = {
 
 _CONTRACT_CODES = {
     "contract",
+    "werkvertrag",
+    "rahmenvertrag",
+    "nda",
+    "contract_amendment",
+    "equipmentliste",
+    "ehs_terms",
+    "agb_subcontractor",
+    "workpackage",
 }
 
 _ORDER_CODES = {

@@ -34,6 +34,7 @@ from app.models.document_invoice import DocumentInvoice
 from app.models.document_invoice_wrong import DocumentInvoiceWrong
 from app.models.document_bank_statement import DocumentBankStatement
 from app.models.document_order import DocumentOrder
+from app.models.document_contract import DocumentContract
 from app.models.document_timesheet import DocumentTimesheet
 from app.models.document_timesheet_line import DocumentTimesheetLine
 from app.models.documents_email import (
@@ -79,6 +80,11 @@ from app.services.order_file_storage import (
     order_bucket_for_entity_kind,
     resolve_customer_name,
     resolve_subcontractor_name,
+)
+from app.services.contract_file_storage import (
+    build_contract_filename,
+    resolve_contract_contractor_name,
+    resolve_contract_customer_name,
 )
 from app.services.text_extraction import (
     detect_document_type_with_llm,
@@ -1172,6 +1178,46 @@ ORDER_PREFILL_FIELDS = [
     "notes",
 ]
 
+# Contract umbrella codes (SU-Scheine principle): all persist to documents_contracts.
+CONTRACT_DOC_TYPE_CODES = {
+    "contract",
+    "werkvertrag",
+    "rahmenvertrag",
+    "nda",
+    "contract_amendment",
+    "equipmentliste",
+    "ehs_terms",
+    "agb_subcontractor",
+    "workpackage",
+}
+
+CONTRACT_PREFILL_FIELDS = [
+    "contract_subtype",
+    "contract_number",
+    "project_number",
+    "contract_date",
+    "contract_until",
+    "contract_name",
+    "signature_status",
+    "value_net_euro",
+    "value_vat_percent",
+    "value_vat_euro",
+    "value_gross_euro",
+    "auftraggeber_company",
+    "auftraggeber_street",
+    "auftraggeber_hausnr",
+    "auftraggeber_plz",
+    "auftraggeber_city",
+    "auftraggeber_country",
+    "auftragnehmer_company",
+    "auftragnehmer_street",
+    "auftragnehmer_hausnr",
+    "auftragnehmer_plz",
+    "auftragnehmer_city",
+    "auftragnehmer_country",
+    "notes",
+]
+
 DOC_TYPE_EXTRACTION_PROMPTS: dict[str, str] = {
     "invoice": (
         "Extrahiere Rechnungsfelder als JSON. Keys: "
@@ -1410,6 +1456,103 @@ def build_attachment_order_preview(item: MailStageItem, attachment: MailStageAtt
     }
 
 
+def _contract_bucket_for(party_bucket: str | None, sender_type: str | None) -> str:
+    """Storage/UX bucket: contractors for ASKB->Subunternehmer, customers otherwise."""
+    if str(party_bucket or "").strip().lower() == "contractors":
+        return "contractors"
+    if str(sender_type or "").strip().lower() == "subunternehmer":
+        return "contractors"
+    return "customers"
+
+
+def _resolve_contract_hierarchy_hint(db: Session, *, accepted: dict[str, Any]) -> dict[str, Any]:
+    """For an amendment, suggest the parent contract (shared project/contract number)."""
+    if str(accepted.get("contract_subtype") or "") != "contract_amendment":
+        return {}
+    try:
+        from app.services.matchers.commit_contract import _find_parent_contract
+
+        parent = _find_parent_contract(
+            db,
+            project_number=accepted.get("project_number"),
+            contract_number=accepted.get("contract_number"),
+            exclude_id=None,
+        )
+    except Exception:
+        return {}
+    if parent is None:
+        return {}
+    return {
+        "parent_contract_id": str(parent.id),
+        "parent_contract_hint": str(parent.contract_name or parent.contract_number or parent.project_number or parent.id),
+    }
+
+
+def build_attachment_contract_preview(item: MailStageItem, attachment: MailStageAttachment) -> dict[str, Any]:
+    """Standalone contract preview (SU-Scheine principle, no position lines).
+
+    Reads the DB-resolved ``contract_extraction`` persisted during analysis (subtype,
+    numbers, parties+DB fill, signature status, hierarchy suggestion) and overlays
+    manual edits. No DB session required, mirroring the order/timesheet preview.
+    """
+    del item
+    features = dict(attachment.extracted_features or {})
+    manual = dict(features.get("contract_meta_manual") or {})
+    extraction = features.get("contract_extraction") if isinstance(features.get("contract_extraction"), dict) else {}
+
+    def _pick(key: str) -> Any:
+        if manual.get(key) is not None and str(manual.get(key)).strip() != "":
+            return manual.get(key)
+        return extraction.get(key)
+
+    prefill = {key: _pick(key) for key in CONTRACT_PREFILL_FIELDS}
+    normalized = {
+        key: (str(value).strip() or None) if value is not None else None
+        for key, value in prefill.items()
+    }
+    fillable_fields = [key for key in CONTRACT_PREFILL_FIELDS if str(normalized.get(key) or "").strip()]
+
+    subtype = manual.get("contract_subtype") or extraction.get("contract_subtype")
+    party_bucket = extraction.get("party_bucket")
+    sender_type = extraction.get("sender_type")
+    bucket = _contract_bucket_for(party_bucket, sender_type)
+    signature_status = manual.get("signature_status") or extraction.get("signature_status")
+
+    has_identifier = bool(
+        str(normalized.get("contract_number") or "").strip()
+        or str(normalized.get("project_number") or "").strip()
+    )
+    blocking_reasons: list[str] = []
+    if not str(subtype or "").strip():
+        blocking_reasons.append("contract_subtype_required")
+    if not has_identifier:
+        blocking_reasons.append("contract_or_project_number_required")
+
+    typed_extract = features.get("typed_extraction") if isinstance(features.get("typed_extraction"), dict) else {}
+    return {
+        "prefill": normalized,
+        "fillable_fields": fillable_fields,
+        "fillable_count": len(fillable_fields),
+        "fillable_total": len(CONTRACT_PREFILL_FIELDS),
+        "language_detected": features.get("language_detected"),
+        "doc_type_confidence": features.get("doc_type_confidence"),
+        "required_missing": list(typed_extract.get("missing_required") or features.get("required_missing") or []),
+        "validation_flags": list(typed_extract.get("validation_flags") or features.get("validation_flags") or []),
+        "contract_subtype": subtype,
+        "signature_status": signature_status,
+        "signature_source": extraction.get("signature_source"),
+        "party_bucket": party_bucket,
+        "bucket": bucket,
+        "sender_type": sender_type,
+        "sender_reference_id": extraction.get("sender_reference_id"),
+        "mandant_id": extraction.get("mandant_id"),
+        "parent_contract_id": extraction.get("parent_contract_id"),
+        "parent_contract_hint": extraction.get("parent_contract_hint"),
+        "commit_eligible": not blocking_reasons,
+        "blocking_reasons": blocking_reasons,
+    }
+
+
 def build_attachment_document_preview(item: MailStageItem, attachment: MailStageAttachment) -> dict[str, Any]:
     features = dict(attachment.extracted_features or {})
     manual = dict(features.get("document_meta_manual") or {})
@@ -1425,6 +1568,8 @@ def build_attachment_document_preview(item: MailStageItem, attachment: MailStage
     )
     if doc_type == "purchase_order":
         return build_attachment_order_preview(item, attachment)
+    if doc_type in CONTRACT_DOC_TYPE_CODES:
+        return build_attachment_contract_preview(item, attachment)
 
     if doc_type in {"subcontractor_timesheet", "customer_timesheet"}:
         accepted: dict[str, Any] = {}
@@ -8530,6 +8675,39 @@ def _refresh_attachment_preview_cache(
                     )
                 }
                 features["order_extraction"]["lines"] = order_lines
+            elif code in CONTRACT_DOC_TYPE_CODES:
+                # Persist DB-resolved subtype/numbers/parties/signature so the contract
+                # preview + Stage-1 list work without a DB session.
+                accepted = _attachment_matcher_accepted_fields(
+                    item=item,
+                    att=att,
+                    doc_type_code=route_code,
+                    db=db,
+                )
+                features["contract_extraction"] = {
+                    key: accepted.get(key)
+                    for key in (
+                        "contract_subtype",
+                        "contract_number",
+                        "project_number",
+                        "contract_date",
+                        "contract_until",
+                        "contract_name",
+                        "signature_status",
+                        "signature_source",
+                        "party_bucket",
+                        "value_net_euro",
+                        "value_vat_percent",
+                        "value_vat_euro",
+                        "value_gross_euro",
+                        "sender_type",
+                        "sender_reference_id",
+                        "mandant_id",
+                    )
+                }
+                features["contract_extraction"].update(
+                    _resolve_contract_hierarchy_hint(db, accepted=accepted)
+                )
             features["document_preview_cached"] = build_attachment_document_preview(item, att)
     except Exception:
         logger.exception(
@@ -10254,6 +10432,7 @@ def _persist_stage_item_to_storage(db: Session, *, item: MailStageItem) -> MailS
     _sync_non_invoice_documents_from_stage_item(db, item=item, attachments=attachments)
     process_pending_sharepoint_invoice_copies(db, limit=10)
     process_pending_sharepoint_order_copies(db, limit=10)
+    process_pending_sharepoint_contract_copies(db, limit=10)
     process_pending_sharepoint_bank_statement_copies(db, limit=10)
     return storage
 
@@ -10990,7 +11169,42 @@ def _contract_field_builder(accepted: dict[str, Any], suggestion: dict[str, Any]
         "contract_date": accepted.get("contract_date"),
         "contract_until": accepted.get("contract_until"),
         "contract_name": accepted.get("contract_name"),
+        "contract_subtype": accepted.get("contract_subtype"),
+        "project_number": accepted.get("project_number"),
+        "signature_status": accepted.get("signature_status"),
+        "signature_source": accepted.get("signature_source"),
+        "party_bucket": accepted.get("party_bucket"),
+        "value_net_euro": accepted.get("value_net_euro"),
+        "value_vat_percent": accepted.get("value_vat_percent"),
+        "value_vat_euro": accepted.get("value_vat_euro"),
+        "value_gross_euro": accepted.get("value_gross_euro"),
+        "mandant_id": accepted.get("mandant_id"),
+        "sender_type": accepted.get("sender_type"),
+        "sender_reference_id": accepted.get("sender_reference_id"),
     }
+
+
+def _contract_party_bucket(attachments: list[MailStageAttachment]) -> str | None:
+    """Prefer the document-extracted party_bucket: contractors (ASKB->Subunternehmer)
+    -> ``subunternehmer``, customers (Kunde->ASKB) -> ``kunde``."""
+    for att in attachments or []:
+        feats = att.extracted_features or {}
+        bucket = str((feats.get("contract_extraction") or {}).get("party_bucket") or "").strip().lower()
+        if bucket == "contractors":
+            return "subunternehmer"
+        if bucket == "customers":
+            return "kunde"
+    return None
+
+
+def _contract_storage_bucket(attachments: list[MailStageAttachment], item: MailStageItem) -> str:
+    """Storage bucket for the new contracts/{customers,contractors} locations."""
+    for att in attachments or []:
+        feats = att.extracted_features or {}
+        bucket = str((feats.get("contract_extraction") or {}).get("party_bucket") or "").strip().lower()
+        if bucket in {"customers", "contractors"}:
+            return bucket
+    return "contractors" if str(item.entity_kind or "") == "subunternehmer" else "customers"
 
 
 def _order_field_builder(accepted: dict[str, Any], suggestion: dict[str, Any]) -> dict[str, Any]:
@@ -11310,6 +11524,247 @@ def process_pending_sharepoint_order_copies(
     return {"processed": processed, "failed": failed, "queued": queued}
 
 
+# --- Contracts SharePoint copy pipeline (mirrors orders; deferred background copy) ---
+
+def _contract_notes_dict(row: DocumentContract) -> dict[str, Any]:
+    raw = str(row.notes or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {"legacy_notes": raw}
+    except json.JSONDecodeError:
+        return {"legacy_notes": raw}
+
+
+def _contract_notes_write(row: DocumentContract, patch: dict[str, Any]) -> None:
+    meta = _contract_notes_dict(row)
+    for key, value in patch.items():
+        if value is None:
+            meta.pop(key, None)
+        else:
+            meta[key] = value
+    row.notes = json.dumps(meta, ensure_ascii=False)
+
+
+def _contract_sharepoint_status(row: DocumentContract) -> str:
+    return str(_contract_notes_dict(row).get("sharepoint_copy_status") or "pending")
+
+
+def _contract_sharepoint_retry_due(row: DocumentContract, *, now: datetime) -> bool:
+    meta = _contract_notes_dict(row)
+    next_retry_raw = meta.get("sharepoint_copy_next_retry_at")
+    if not next_retry_raw:
+        return True
+    try:
+        next_retry = datetime.fromisoformat(str(next_retry_raw).replace("Z", "+00:00"))
+    except ValueError:
+        return True
+    if next_retry.tzinfo is None:
+        next_retry = next_retry.replace(tzinfo=UTC)
+    return next_retry <= now
+
+
+def _mark_contract_sharepoint_pending(
+    db: Session,
+    *,
+    row: DocumentContract,
+    item: MailStageItem | None = None,
+    bucket: str | None = None,
+    accepted: dict[str, Any] | None = None,
+) -> None:
+    _ = (db, item, bucket, accepted)
+    meta = _contract_notes_dict(row)
+    if str(meta.get("sharepoint_copy_status") or "") == "done" and str(meta.get("sharepoint_item_id") or "").strip():
+        return
+    _contract_notes_write(
+        row,
+        {
+            "sharepoint_copy_status": "pending",
+            "sharepoint_copy_next_retry_at": None,
+            "sharepoint_copy_last_error": None,
+        },
+    )
+
+
+def _sharepoint_contract_customer_target(
+    db: Session,
+    *,
+    year: int,
+    customer_folder_name: str,
+) -> tuple[str, str]:
+    client = SharePointClient()
+    root_url = (
+        get_sharepoint_url(db, ort="sharepoint_contract_customer")
+        or str(settings.sharepoint_contract_customer_url or settings.sharepoint_import_default_url or "").strip()
+    )
+    if not root_url:
+        raise SharePointError("sharepoint contract customer url missing")
+    root = client.resolve_shared_folder(root_url)
+    if not root.drive_id or not root.id:
+        raise SharePointError("sharepoint contract customer root could not be resolved")
+    year_folder = client.ensure_child_folder(str(root.drive_id), str(root.id), str(int(year)))
+    customer_folder = client.ensure_child_folder(str(root.drive_id), str(year_folder.id), customer_folder_name)
+    return str(root.drive_id), str(customer_folder.id)
+
+
+def _sharepoint_contract_subcontractor_target(
+    db: Session,
+    *,
+    contractor: Contractor,
+) -> tuple[str, str]:
+    client = SharePointClient()
+    root_url = (
+        get_sharepoint_url(db, ort="sharepoint_contract_subcontractor")
+        or str(settings.sharepoint_contract_subcontractor_url or settings.sharepoint_import_default_url or "").strip()
+    )
+    if not root_url:
+        raise SharePointError("sharepoint contract subcontractor url missing")
+    root = client.resolve_shared_folder(root_url)
+    if not root.drive_id or not root.id:
+        raise SharePointError("sharepoint contract subcontractor root could not be resolved")
+    folder_name = sharepoint_folder_name_for_contractor(contractor)
+    contractor_folder = client.ensure_child_folder(str(root.drive_id), str(root.id), folder_name)
+    contracts_folder = client.ensure_child_folder(str(root.drive_id), str(contractor_folder.id), "vertraege")
+    return str(root.drive_id), str(contracts_folder.id)
+
+
+def _try_sharepoint_copy_for_contract_row(
+    db: Session,
+    *,
+    contract: DocumentContract,
+) -> bool:
+    path = Path(str(contract.file_path or ""))
+    if not path.exists():
+        _contract_notes_write(
+            contract,
+            {
+                "sharepoint_copy_status": "failed",
+                "sharepoint_copy_last_error": "local_file_missing",
+                "sharepoint_copy_next_retry_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+                "sharepoint_copy_attempts": int(_contract_notes_dict(contract).get("sharepoint_copy_attempts") or 0) + 1,
+            },
+        )
+        return False
+    meta = _contract_notes_dict(contract)
+    if str(meta.get("sharepoint_copy_status") or "") == "done" and str(meta.get("sharepoint_item_id") or "").strip():
+        return True
+    file_name = str(contract.new_filename or contract.original_filename or path.name).strip() or path.name
+    local_size = path.stat().st_size
+    content_hash_short = str(contract.content_hash or "").strip()[:8]
+    party_bucket = str(contract.party_bucket or "").strip().lower()
+    sender_type = str(contract.sender_type or "").strip().lower()
+    is_contractor = party_bucket == "contractors" or sender_type == "subunternehmer"
+    try:
+        if is_contractor and contract.sender_reference_id:
+            try:
+                contractor = db.get(Contractor, UUID(str(contract.sender_reference_id)))
+            except ValueError:
+                contractor = None
+            if contractor is None or contractor.deleted_at is not None:
+                raise SharePointError("contractor_missing")
+            drive_id, folder_id = _sharepoint_contract_subcontractor_target(db, contractor=contractor)
+        else:
+            customer_name = resolve_contract_customer_name(
+                db,
+                entity_id=str(contract.sender_reference_id) if contract.sender_reference_id else None,
+                fallback=str(meta.get("entity_display_name") or "unbekannt"),
+            )
+            year = int(contract.contract_date.year) if contract.contract_date else datetime.now(UTC).year
+            drive_id, folder_id = _sharepoint_contract_customer_target(
+                db,
+                year=year,
+                customer_folder_name=customer_folder_name_no_spaces(customer_name),
+            )
+        client = SharePointClient()
+        existing = client.find_child_by_name(drive_id, folder_id, file_name)
+        if existing is not None and not existing.is_folder:
+            if existing.size is None or int(existing.size) == int(local_size):
+                _contract_notes_write(
+                    contract,
+                    {
+                        "sharepoint_item_id": existing.id,
+                        "sharepoint_web_url": existing.web_url,
+                        "sharepoint_copy_status": "done",
+                        "sharepoint_copy_last_error": None,
+                        "sharepoint_copy_next_retry_at": None,
+                        "sharepoint_copy_attempts": int(meta.get("sharepoint_copy_attempts") or 0) + 1,
+                    },
+                )
+                return True
+            stem = Path(file_name).stem
+            suffix = Path(file_name).suffix or ".pdf"
+            file_name = f"{stem}_{content_hash_short or 'hash'}{suffix}"
+            contract.new_filename = file_name
+        uploaded = client.upload_file_to_folder(
+            drive_id=drive_id,
+            parent_item_id=folder_id,
+            file_name=file_name,
+            content=path.read_bytes(),
+        )
+        _contract_notes_write(
+            contract,
+            {
+                "sharepoint_item_id": uploaded.id,
+                "sharepoint_web_url": uploaded.web_url,
+                "sharepoint_copy_status": "done",
+                "sharepoint_copy_last_error": None,
+                "sharepoint_copy_next_retry_at": None,
+                "sharepoint_copy_attempts": int(meta.get("sharepoint_copy_attempts") or 0) + 1,
+            },
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _contract_notes_write(
+            contract,
+            {
+                "sharepoint_copy_status": "failed",
+                "sharepoint_copy_last_error": str(exc)[:600],
+                "sharepoint_copy_next_retry_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+                "sharepoint_copy_attempts": int(meta.get("sharepoint_copy_attempts") or 0) + 1,
+            },
+        )
+        logger.warning("sharepoint contract copy failed contract_id=%s reason=%s", str(contract.id), str(exc)[:240])
+        return False
+
+
+def process_pending_sharepoint_contract_copies(
+    db: Session,
+    *,
+    limit: int = 25,
+) -> dict[str, int]:
+    now = datetime.now(UTC)
+    per_source_limit = max(1, min(int(limit), 200))
+    rows = db.execute(
+        select(DocumentContract)
+        .where(
+            DocumentContract.deleted_at.is_(None),
+            DocumentContract.file_path.is_not(None),
+        )
+        .order_by(DocumentContract.updated_at.asc())
+        .limit(per_source_limit * 3)
+    ).scalars().all()
+    processed = 0
+    failed = 0
+    queued = 0
+    for row in rows:
+        status = _contract_sharepoint_status(row)
+        if status not in {"pending", "failed", ""}:
+            continue
+        if status == "failed" and not _contract_sharepoint_retry_due(row, now=now):
+            continue
+        queued += 1
+        if _try_sharepoint_copy_for_contract_row(db, contract=row):
+            processed += 1
+        else:
+            failed += 1
+        if queued >= per_source_limit:
+            break
+    if processed or failed:
+        db.flush()
+    return {"processed": processed, "failed": failed, "queued": queued}
+
+
 def _sync_timesheet_documents_from_stage_item(
     db: Session,
     *,
@@ -11371,23 +11826,60 @@ def _sync_timesheet_documents_from_stage_item(
         )
 
 
+def _build_contract_preferred_name(
+    db: Session,
+    *,
+    item: MailStageItem,
+    attachment: MailStageAttachment,
+    accepted: dict[str, Any],
+    suggestion: dict[str, Any],
+    bucket: str,
+) -> str:
+    if bucket == "contractors":
+        partner = resolve_contract_contractor_name(
+            db,
+            entity_id=str(item.prematch_entity_id) if item.prematch_entity_id else None,
+            fallback=accepted.get("auftragnehmer_company")
+            or (suggestion or {}).get("recipient_company")
+            or item.prematch_label,
+        )
+    else:
+        partner = resolve_contract_customer_name(
+            db,
+            entity_id=str(item.prematch_entity_id) if item.prematch_entity_id else None,
+            fallback=accepted.get("auftraggeber_company")
+            or (suggestion or {}).get("sender_company")
+            or item.prematch_label
+            or item.sender_name,
+        )
+    return build_contract_filename(
+        contract_subtype=accepted.get("contract_subtype"),
+        contract_date=accepted.get("contract_date"),
+        partner_name=partner,
+        attachment_name=attachment.attachment_name,
+    )
+
+
 def _sync_contract_documents_from_stage_item(
     db: Session,
     *,
     item: MailStageItem,
     attachments: list[MailStageAttachment],
 ) -> None:
-    bucket = "subunternehmer" if str(item.entity_kind or "") == "subunternehmer" else "kunde"
+    # Direction-aware bucket first (document SoT), entity-kind as fallback.
+    bucket = _contract_storage_bucket(attachments, item)
     _sync_typed_storage_documents_from_stage_item(
         db,
         item=item,
         attachments=attachments,
-        expected_codes={"contract"},
+        expected_codes=set(CONTRACT_DOC_TYPE_CODES),
         storage_table="documents_contracts",
         upsert_fn=document_typed_storage.upsert_contract_by_storage_payload,
-        category="vertraege",
+        category="contracts",
         bucket=bucket,
         field_builder=_contract_field_builder,
+        preferred_name_builder=_build_contract_preferred_name,
+        after_upsert=_mark_contract_sharepoint_pending,
     )
 
 
@@ -13334,6 +13826,7 @@ def _commit_stage_item_strict(
     _upsert_documents_email_projection(db, item=item, attachments=attachments)
     process_pending_sharepoint_invoice_copies(db, limit=10)
     process_pending_sharepoint_order_copies(db, limit=10)
+    process_pending_sharepoint_contract_copies(db, limit=10)
     process_pending_sharepoint_bank_statement_copies(db, limit=10)
     _cleanup_mail_to_classify_on_commit(db, mailbox=item.mailbox, message_id=item.message_id)
     if item.run_id and item.message_id:
@@ -14233,6 +14726,55 @@ def _normalize_order_meta(data: dict[str, Any]) -> dict[str, Any]:
                 clean_lines.append(entry)
         meta["lines"] = clean_lines
     return meta
+
+
+def _normalize_contract_meta(data: dict[str, Any]) -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    for key in CONTRACT_PREFILL_FIELDS:
+        value = data.get(key)
+        if value is None:
+            continue
+        text_value = str(value).strip()
+        meta[key] = text_value or None
+    subtype = str(data.get("contract_subtype") or "").strip().lower()
+    if subtype in CONTRACT_DOC_TYPE_CODES:
+        meta["contract_subtype"] = subtype
+    signature = str(data.get("signature_status") or "").strip().lower()
+    if signature in {"signed", "unsigned", "unknown"}:
+        meta["signature_status"] = signature
+    return meta
+
+
+def upsert_contract_for_stage_attachment(
+    db: Session,
+    *,
+    attachment_id: UUID,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Persist manual contract edits (contract_meta_manual) + refresh the preview.
+
+    Commit to ``documents_contracts`` happens later via ``commit_for_doctype`` in the
+    batch commit flow; this only stores user overrides so they survive and feed the
+    preview/commit.
+    """
+    att = db.get(MailStageAttachment, attachment_id)
+    if not att or att.deleted_at is not None:
+        raise ValueError("Attachment not found")
+    item = db.get(MailStageItem, att.mail_stage_item_id)
+    if not item or item.deleted_at is not None:
+        raise ValueError("Stage item not found")
+    features = dict(att.extracted_features or {})
+    features["contract_meta_manual"] = _normalize_contract_meta(payload or {})
+    meta_code = str(payload.get("document_type_code") or payload.get("classification_type") or "").strip()
+    if meta_code:
+        att.extracted_classification = meta_code
+        features["classification_hint"] = meta_code
+    att.extracted_features = features
+    _refresh_attachment_preview_cache(db, item=item, att=att)
+    _recompute_item_classification_aggregate(db, item)
+    db.commit()
+    db.refresh(att)
+    return {"ok": True, "preview": build_attachment_contract_preview(item, att)}
 
 
 def upsert_order_for_stage_attachment(

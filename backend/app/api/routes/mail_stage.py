@@ -151,6 +151,7 @@ from app.services.email_stage import (
     scan_mailbox_stage1,
     confirm_stage_item,
     upsert_invoice_for_stage_attachment,
+    upsert_contract_for_stage_attachment,
     upsert_order_for_stage_attachment,
     upsert_invoice_attachment_for_stage_attachment,
     update_run_status,
@@ -695,8 +696,13 @@ def _build_stage_attachment_list_payload(
     payload["timesheet_extraction_quality"] = document_preview.get("extraction_quality")
     payload["timesheet_page_index"] = document_preview.get("page_index")
     payload["timesheet_page_count"] = document_preview.get("page_count")
+    _is_contract_preview = bool(document_preview.get("contract_subtype"))
     payload["order_direction"] = document_preview.get("direction")
-    payload["order_bucket"] = document_preview.get("bucket")
+    payload["order_bucket"] = None if _is_contract_preview else document_preview.get("bucket")
+    payload["contract_subtype"] = document_preview.get("contract_subtype")
+    payload["contract_signature_status"] = document_preview.get("signature_status")
+    payload["contract_bucket"] = document_preview.get("bucket") if _is_contract_preview else None
+    payload["parent_contract_hint"] = document_preview.get("parent_contract_hint") if _is_contract_preview else None
     payload["preview_cache_stale"] = preview_cache_stale
     existing_doc_id = str(payload.get("existing_document_id") or "").strip()
     if existing_doc_id:
@@ -1872,6 +1878,23 @@ def upsert_attachment_order(
 ) -> dict:
     try:
         return upsert_order_for_stage_attachment(
+            db,
+            attachment_id=attachment_id,
+            payload=payload or {},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/attachments/{attachment_id}/contract", summary="Upsert contract metadata for staged attachment")
+def upsert_attachment_contract(
+    attachment_id: UUID,
+    payload: dict,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return upsert_contract_for_stage_attachment(
             db,
             attachment_id=attachment_id,
             payload=payload or {},

@@ -91,6 +91,10 @@ class EmailStageAttachmentRead(BaseModel):
     timesheet_page_count: int | None = None
     order_direction: str | None = None
     order_bucket: str | None = None
+    contract_subtype: str | None = None
+    contract_signature_status: str | None = None
+    contract_bucket: str | None = None
+    parent_contract_hint: str | None = None
     preview_cache_stale: bool = False
     preview_pdf_available: bool = False
     source_file_path: str | None = None

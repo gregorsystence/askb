@@ -83,6 +83,10 @@ class Settings(BaseSettings):
         "https://anlagenservicekaibischoff.sharepoint.com/:f:/s/"
         "AnlagenserviceKaiBischoff2/IgCdsDnLtKI5T7SMb2GuWz39AVer8r59MRDZ79RltO-DLSQ?e=yMnMhR"
     )
+    # Contracts: real Kunden-/Subunternehmer-URLs to be supplied by the user;
+    # until then fall back to the generic import default (env-overridable).
+    sharepoint_contract_customer_url: str = ""
+    sharepoint_contract_subcontractor_url: str = ""
     buchhaltungsbutler_api_base: str = "https://app.buchhaltungsbutler.de/api/v1"
     buchhaltungsbutler_api_client: str | None = None
     buchhaltungsbutler_api_secret: str | None = None

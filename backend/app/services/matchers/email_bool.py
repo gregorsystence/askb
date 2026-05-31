@@ -3398,7 +3398,40 @@ def purchase_order_entity_kind_from_item_text(
     return "kunde"
 
 
-def contract_entity_kind_from_item_text(item: MailStageItem, db: Session | None = None) -> str:
+# ASKB self-tokens (own mandant); mirrors the order issuer markers, not a vendor hardcode.
+_CONTRACT_ASKB_SELF_TOKENS = ("askb", "anlagenservice kai bischoff", "info@askb.eu")
+_CONTRACT_AG_BLOCK_PATTERN = re.compile(
+    r"zwischen\s+(.{0,220}?)\s+(?:nachfolgend\s+)?(?:„)?auftraggeber",
+    re.IGNORECASE | re.DOTALL,
+)
+
+# Contract umbrella codes (SU-Scheine principle): all route to documents_contracts.
+CONTRACT_CLASSIFICATIONS = {
+    "contract",
+    "werkvertrag",
+    "rahmenvertrag",
+    "nda",
+    "contract_amendment",
+    "equipmentliste",
+    "ehs_terms",
+    "agb_subcontractor",
+    "workpackage",
+    "contract_attachment",
+}
+
+
+def contract_entity_kind_from_item_text(
+    item: MailStageItem,
+    db: Session | None = None,
+    *,
+    attachment_texts: list[str] | None = None,
+) -> str:
+    """Direction-aware bucket guess for a contract.
+
+    ASKB as Auftraggeber (AG) -> counterparty is a Subunternehmer (contractors
+    bucket). Otherwise ASKB is the Auftragnehmer and the counterparty is a Kunde
+    (customers bucket). Authoritative party resolution happens in contract_parties.
+    """
     from app.services.matchers.contract_buzzwords import rahmenvertrag_su_markers
 
     parts = [
@@ -3406,11 +3439,19 @@ def contract_entity_kind_from_item_text(item: MailStageItem, db: Session | None 
         str(getattr(item, "body_text", None) or ""),
         str(getattr(item, "body_preview", None) or ""),
     ]
+    if attachment_texts:
+        parts.extend(str(t or "") for t in attachment_texts if str(t or "").strip())
     text = " ".join(parts).lower()
-    markers = rahmenvertrag_su_markers(db)
-    if any(marker in text for marker in markers):
+    # ASKB-issued Subunternehmer-Rahmenvertrag/Werkvertrag templates.
+    if any(marker in text for marker in rahmenvertrag_su_markers(db)):
         return "subunternehmer"
     if "rahmenvertrag" in text and "subunternehmer" in text:
+        return "subunternehmer"
+    # Structural AG detection: who is named as Auftraggeber? If it is ASKB itself,
+    # the counterparty is a subcontractor; otherwise the counterparty is the customer.
+    block_match = _CONTRACT_AG_BLOCK_PATTERN.search(text)
+    ag_block = block_match.group(1) if block_match else text[:300]
+    if any(token in ag_block for token in _CONTRACT_ASKB_SELF_TOKENS):
         return "subunternehmer"
     return "kunde"
 
@@ -3437,8 +3478,8 @@ def apply_classification_entity_lock(
         # Exact DB email match (Prio-3 identity) must not be overridden by OCR doc-type guess.
         return
     locked_kind = entity_from_classification(classification)
-    if classification == "contract":
-        locked_kind = contract_entity_kind_from_item_text(item, db)
+    if classification in CONTRACT_CLASSIFICATIONS:
+        locked_kind = contract_entity_kind_from_item_text(item, db, attachment_texts=attachment_texts)
     elif classification == "purchase_order":
         locked_kind = purchase_order_entity_kind_from_item_text(item, db, attachment_texts=attachment_texts)
     if locked_kind == "unknown":

@@ -73,6 +73,26 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "storage_data_table": "documents_contracts",
         "allowed_entity_kinds": ["lieferant", "kunde", "mandant"],
     },
+    *[
+        {
+            "code": _code,
+            "label_de": _label,
+            "has_expiry": False,
+            "is_mandatory_default": False,
+            "storage_data_table": "documents_contracts",
+            "allowed_entity_kinds": ["kunde", "kundenkontakt", "subunternehmer", "subunternehmerkontakt", "mandant"],
+        }
+        for _code, _label in (
+            (DocumentTypeCode.werkvertrag.value, "Werkvertrag"),
+            (DocumentTypeCode.rahmenvertrag.value, "Rahmenvertrag"),
+            (DocumentTypeCode.nda.value, "Geheimhaltungsvereinbarung (NDA)"),
+            (DocumentTypeCode.contract_amendment.value, "Vertragsnachtrag / Ergänzung"),
+            (DocumentTypeCode.equipmentliste.value, "Equipmentliste"),
+            (DocumentTypeCode.ehs_terms.value, "EHS-Bestimmungen"),
+            (DocumentTypeCode.agb_subcontractor.value, "Allgemeine Vertragsbedingungen Nachunternehmer"),
+            (DocumentTypeCode.workpackage.value, "Workpackage"),
+        )
+    ],
     {
         "code": DocumentTypeCode.purchase_order.value,
         "label_de": "Bestellung",

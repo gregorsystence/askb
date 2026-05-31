@@ -110,6 +110,84 @@ _ORDER_STRUCTURAL_MARKERS = (
 )
 
 
+# --- Contract family gate (mirrors seed_contract_markers_buzzwords; frozen layer cannot load DB) ---
+# Headers that mean the document is NOT a contract (route stays unchanged).
+_CONTRACT_EXCLUSION_HEADERS = (
+    "rechnungsnummer",
+    "rechnung nr",
+    "lieferschein",
+    "stundenzettel",
+    "stundennachweis",
+    "auftragsbestätigung",
+    "auftragsbestaetigung",
+)
+# Title-region markers (checked in the first ~200 chars / document head). A genuine contract
+# carries its type in the title; clauses deep in the body (e.g. "Ergänzungen dieses Vertrages",
+# "Rechnung" payment clauses) must not flip the subtype. amendment is checked first because the
+# amendment title also contains "werkvertrag".
+_CONTRACT_AMENDMENT_TITLE = (
+    "ergänzung zum werkvertrag",
+    "ergaenzung zum werkvertrag",
+    "ergänzung zum vertrag",
+    "ergänzung zum rahmenvertrag",
+    "ergänzung terminplan",
+    "nachtrag zum werkvertrag",
+    "nachtrag zum vertrag",
+    "nachtrag nr",
+    "1. nachtrag",
+    "2. nachtrag",
+)
+_CONTRACT_NDA_TITLE = (
+    "geheimhaltungsvereinbarung",
+    "verschwiegenheitserklärung",
+    "vertraulichkeitsvereinbarung",
+    "non-disclosure",
+)
+_CONTRACT_EHS_TITLE = ("ehs-bestimmungen", "ehs- bestimmungen", "ehs bestimmungen")
+_CONTRACT_AGB_TITLE = (
+    "allgemeine vertragsbedingungen für nachunternehmer",
+    "allgemeine vertragsbedingungen",
+    "vertragsbedingungen für nachunternehmer",
+)
+
+
+def _strong_contract_header(text: str) -> str | None:
+    """High-precision contract gate. Returns a contract subtype code or ``None``.
+
+    Title-driven: a genuine contract names its type in the document head, so the
+    subtype is read from the first ~200 chars. This beats the generic Bestellung gate
+    (Werkvertrag/Ergänzung carry a Bestell-Nr. in the 9-9-3 Exyte format) and the
+    invoice/amount-cluster signal WITHOUT swallowing real Rechnungen, Bestellungen,
+    Lieferscheine or Timesheets (their identity sits in their own head too).
+    """
+    low = text.lower()
+    title = low[:200]
+    # An invoice / Lieferschein / Stundenzettel / AB header means this is NOT a contract.
+    if _has_any(title, _CONTRACT_EXCLUSION_HEADERS):
+        return None
+    if _has_any(title, _CONTRACT_AMENDMENT_TITLE):
+        return "contract_amendment"
+    if "werkvertrag" in title:
+        return "werkvertrag"
+    if "rahmenvertrag" in title:
+        return "rahmenvertrag"
+    if _has_any(title, _CONTRACT_NDA_TITLE):
+        return "nda"
+    if "equipmentliste" in title or "equipment liste" in title:
+        return "equipmentliste"
+    if _has_any(title, _CONTRACT_EHS_TITLE):
+        return "ehs_terms"
+    if _has_any(title, _CONTRACT_AGB_TITLE):
+        return "agb_subcontractor"
+    if _has_any(title, ("workpackage", "work package")):
+        return "workpackage"
+    # Filename-driven workpackage fallback ("ASKB Workpackage_*.pdf"); contract-exclusive,
+    # and the title-based contract types above already won, so this cannot steal them.
+    if _has_any(low, ("workpackage",)):
+        return "workpackage"
+    return None
+
+
 _INVOICE_ATTACHMENT_NAME_PATTERN = re.compile(r"anhang.*rg[-_]?nr|anhang_rg", re.IGNORECASE)
 _INVOICE_ATTACHMENT_TEXT_PATTERN = re.compile(r"anhang\s+zur\s+rechnung", re.IGNORECASE)
 _INVOICE_FILENAME_PATTERN = re.compile(
@@ -328,6 +406,14 @@ def arbitrate_doc_type_signals(
                 if _INVOICE_NR_PATTERN.search(text) or _invoice_amount_cluster(text):
                     reasons.append("rg_filename_invoice_signal")
                     return "subcontractor_invoice", reasons
+
+    # Strong contract header wins over BOTH the order gate (Werkvertrag/Ergänzung carry a
+    # Bestell-Nr. in the 9-9-3 format) and the invoice/amount-cluster signal. Every marker is
+    # contract-exclusive, so this cannot swallow Rechnung/Bestellung/Lieferschein/Timesheet.
+    contract_subtype = _strong_contract_header(text)
+    if contract_subtype:
+        reasons.append(f"contract_strong_header_{contract_subtype}")
+        return contract_subtype, reasons
 
     # Strong Bestellung header wins over the generic invoice/amount-cluster signal.
     # Orders carry amounts (Nettobetrag/E-Preis/G-Preis) and the literal

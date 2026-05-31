@@ -62,6 +62,18 @@ DOCUMENT_STORAGE_PATH_SEEDS: tuple[tuple[str, str | None, str, str | None], ...]
     ),
     ("vertraege_kunde", "contract", "{datastore}/vertraege/kunde/", None),
     (
+        "contracts_customers",
+        "contract",
+        "{datastore}/contracts/customers/",
+        settings.sharepoint_contract_customer_url or settings.sharepoint_import_default_url,
+    ),
+    (
+        "contracts_contractors",
+        "contract",
+        "{datastore}/contracts/contractors/",
+        settings.sharepoint_contract_subcontractor_url or settings.sharepoint_import_default_url,
+    ),
+    (
         "bestellungen_anhaenge",
         "order_attachment",
         "{datastore}/bestellungen/{bucket}/anhaenge/",
@@ -120,6 +132,18 @@ DOCUMENT_STORAGE_PATH_SEEDS: tuple[tuple[str, str | None, str, str | None], ...]
         None,
         "",
         settings.sharepoint_bank_statement_url,
+    ),
+    (
+        "sharepoint_contract_customer",
+        None,
+        "",
+        settings.sharepoint_contract_customer_url or settings.sharepoint_import_default_url,
+    ),
+    (
+        "sharepoint_contract_subcontractor",
+        None,
+        "",
+        settings.sharepoint_contract_subcontractor_url or settings.sharepoint_import_default_url,
     ),
 )
 
@@ -233,6 +257,8 @@ def ort_for_category_bucket(category: str, bucket: str | None = None) -> str:
         return "kontoauszuege_mandant"
     if cat == "vertraege":
         return "vertraege_kunde"
+    if cat == "contracts":
+        return f"contracts_{b or 'customers'}"
     if cat == "stundenzettel":
         return f"stundenzettel_{b or 'subunternehmer'}"
     if cat == "baustellenplaene":

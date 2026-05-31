@@ -37,6 +37,20 @@ _ORDER_CODES = frozenset(
     }
 )
 
+_CONTRACT_CODES = frozenset(
+    {
+        "contract",
+        "werkvertrag",
+        "rahmenvertrag",
+        "nda",
+        "contract_amendment",
+        "equipmentliste",
+        "ehs_terms",
+        "agb_subcontractor",
+        "workpackage",
+    }
+)
+
 
 def commit_for_doctype(
     db: Session,
@@ -56,6 +70,16 @@ def commit_for_doctype(
         from app.services.matchers.commit_order import commit_order_document
 
         return commit_order_document(
+            db,
+            doc_type_code=code,
+            decision=decision,
+            target=target,
+            user_fields=user_fields,
+        )
+    if code in _CONTRACT_CODES:
+        from app.services.matchers.commit_contract import commit_contract_document
+
+        return commit_contract_document(
             db,
             doc_type_code=code,
             decision=decision,
