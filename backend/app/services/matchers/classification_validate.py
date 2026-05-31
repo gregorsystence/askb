@@ -161,7 +161,7 @@ _INFERENCE_ORDER: tuple[str, ...] = (
 
 _INVOICE_NUMBER_PATTERN = re.compile(
     r"(?:rechnungs(?:nummer|nr\.?|[-\s]?nr)|invoice(?:\s+number|\s+no\.?)?|"
-    r"faktura(?:\s+(?:nr\.?|numer))?|rechnung(?:\s+nummer)?|numer\s+faktury)\s*[:#\-]?\s*"
+    r"faktura(?:\s+(?:nr\.?|numer))?|rechnung(?:\s+nummer)?|numer\s+faktury|rachunek(?:\s+(?:nr\.?|numer))?)\s*[:#\-]?\s*"
     r"(?:fv\s*)?[0-9]{1,4}[./-][0-9]{1,2}(?:[./-][0-9]{1,4})?",
     re.IGNORECASE,
 )
@@ -187,6 +187,40 @@ _CURRENCY_AMOUNT_PATTERN = re.compile(
     r"\d[\d\s.,]{2,}\s*(?:eur|pln|€|zł|zl)\b",
     re.IGNORECASE,
 )
+_INVOICE_WORD_PATTERN = re.compile(
+    r"\b(?:rechnung|invoice|faktur(?:a|e|ę|y)|beleg)\b",
+    re.IGNORECASE,
+)
+_RACHUNEK_WORD_PATTERN = re.compile(r"\brachun(?:ek|ku)\b", re.IGNORECASE)
+_RACHUNEK_EXCLUDE_PATTERN = re.compile(
+    r"(?:na\s+w[l\u0142]asny\s+rachunek|dzia[lł]alno[śćsc]\s+na\s+w[l\u0142]asny\s+rachunek|osoba\s+prowadz[aą]ca\s+dzia[lł]alno[śćsc]\s+na\s+w[l\u0142]asny\s+rachunek|rachun(?:ek|ku)\s+bankow|numer\s+rachunku|nr\s+rachunku)",
+    re.IGNORECASE,
+)
+_A1_STRONG_SIGNAL_PATTERNS = (
+    r"\bformular\s*a1\b",
+    r"\ba1[-\s]?bescheinigung\b",
+    r"\ba1[-\s]?formular\b",
+    r"\bformularz\s*a1\b",
+    r"\bzaświadczenie\s*a1\b",
+    r"\bzaswiadczenie\s*a1\b",
+    r"\ba1\s+certificate\b",
+    r"\bcertificate\s+a1\b",
+    r"\bportable\s+document\s+a1\b",
+    r"\bpd\s*a1\b",
+    r"\bsozialversicher\w*.*\ba1\b",
+    r"\bubezpiecze\w*.*\ba1\b",
+)
+_INVOICE_PARTY_MARKERS = ("sprzedawca", "nabywca", "verkäufer", "verkaeufer", "auftraggeber")
+_ADDRESS_BLOCK_MARKERS = (
+    "straße",
+    "strasse",
+    "ul.",
+    "heidestraße",
+    "heidestrasse",
+    "plz",
+    "ort der leistungserbringung",
+)
+_INVOICE_TAX_MARKERS = ("13b", "§ 13b", "§13b", "reverse charge")
 
 
 def _code_from_required_field_key(field_key: str) -> str:
@@ -271,15 +305,11 @@ def _looks_like_invoice_document(blob: str) -> bool:
     normalized = _normalize_invoice_blob(blob)
     if not normalized:
         return False
-    has_invoice_word = any(token in normalized for token in ("rechnung", "invoice", "faktura"))
+    has_invoice_word = bool(_INVOICE_WORD_PATTERN.search(normalized))
     if not has_invoice_word:
-        # Polish "rachunek" = bill/invoice, but also "(bank) account". Accept it only when it is
-        # not part of the banking/A1 phrases, so A1/bank docs are not misread as invoices.
-        has_rachunek = bool(re.search(r"\brachun(?:ek|ku)\b", normalized)) and not re.search(
-            r"(?:na\s+w[l\u0142]asny\s+rachunek|rachun(?:ek|ku)\s+bankow|numer\s+rachunku|nr\s+rachunku)",
-            normalized,
-        )
-        if not has_rachunek:
+        # Polish "rachunek" can mean invoice OR bank/account phrase. Evaluate each occurrence in a
+        # local context window instead of globally rejecting the whole document.
+        if not _has_rachunek_invoice_label(normalized):
             return False
     has_invoice_number = bool(
         _INVOICE_NUMBER_PATTERN.search(normalized)
@@ -297,6 +327,53 @@ def _looks_like_invoice_document(blob: str) -> bool:
         "nip" in normalized and ("sprzedawca" in normalized or "nabywca" in normalized)
     )
     return has_invoice_number or has_amount_cluster or polish_invoice_party
+
+
+def _has_invoice_structural_markers(blob: str) -> bool:
+    normalized = _normalize_invoice_blob(blob)
+    if not normalized:
+        return False
+    has_invoice_number = bool(_INVOICE_NUMBER_PATTERN.search(normalized))
+    amount_hits = re.findall(
+        rf"\b(?:{'|'.join(_INVOICE_AMOUNT_LABELS)})\b",
+        normalized,
+        flags=re.I,
+    )
+    has_amount_cluster = len(amount_hits) >= 2 or (
+        len(amount_hits) >= 1 and bool(_CURRENCY_AMOUNT_PATTERN.search(normalized))
+    )
+    has_party_markers = any(marker in normalized for marker in _INVOICE_PARTY_MARKERS)
+    has_address_markers = any(marker in normalized for marker in _ADDRESS_BLOCK_MARKERS)
+    has_tax_marker = any(marker in normalized for marker in _INVOICE_TAX_MARKERS)
+    if has_invoice_number and (has_amount_cluster or has_party_markers):
+        return True
+    if has_party_markers and has_amount_cluster:
+        return True
+    if has_tax_marker and has_amount_cluster:
+        return True
+    if has_address_markers and has_amount_cluster and has_invoice_number:
+        return True
+    return False
+
+
+def _has_rachunek_invoice_label(blob: str) -> bool:
+    matches = list(_RACHUNEK_WORD_PATTERN.finditer(blob or ""))
+    if not matches:
+        return False
+    for match in matches:
+        start = max(0, match.start() - 80)
+        end = min(len(blob), match.end() + 80)
+        window = blob[start:end]
+        if not _RACHUNEK_EXCLUDE_PATTERN.search(window):
+            return True
+    return False
+
+
+def _has_strong_a1_marker(blob: str) -> bool:
+    normalized = _normalize_invoice_blob(blob)
+    if not normalized:
+        return False
+    return any(bool(re.search(pattern, normalized, flags=re.IGNORECASE)) for pattern in _A1_STRONG_SIGNAL_PATTERNS)
 
 
 def infer_classification_from_text(text: str | None, *, db: Session | None = None) -> str | None:
@@ -333,11 +410,17 @@ def validate_classification_candidate(
         reasons.append("standalone_weak_term_rejected")
         return None, reasons
 
-    # A1 is often over-triggered by a lone "A1" token in invoice text/metadata. Guard against
-    # this false-positive by rejecting A1 candidates when the same blob is clearly invoice-like.
-    if blob and code in {"a1", "a1_certificate"} and _looks_like_invoice_document(blob):
-        reasons.append("counter_validation:a1_invoice_conflict")
-        return None, reasons
+    # A1 must have explicit A1-form markers. A bare "A1" token is too weak and caused invoice
+    # false-positives in production.
+    if blob and code in {"a1", "a1_certificate"}:
+        if not _has_strong_a1_marker(blob):
+            reasons.append("counter_validation:a1_missing_strong_marker")
+        if _looks_like_invoice_document(blob):
+            reasons.append("counter_validation:a1_invoice_conflict")
+        if _has_invoice_structural_markers(blob):
+            reasons.append("counter_validation:a1_invoice_structure_conflict")
+        if reasons:
+            return None, reasons
 
     if blob and code in positive_signals_for_db(db) and not _has_positive_signal(code, blob, db=db):
         reasons.append(f"counter_validation:{code}_missing_signal")

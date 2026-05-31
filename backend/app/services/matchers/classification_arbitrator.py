@@ -28,10 +28,14 @@ _ORDER_LABELS = (
 )
 _INVOICE_LABELS = (
     "rechnung",
+    "beleg",
     "invoice",
     "faktura",
+    "fakture",
+    "faktury",
     "rechnungsnummer",
     "invoice number",
+    "numer faktury",
 )
 _ORDER_NR_PATTERN = re.compile(
     r"(?:bestell(?:nummer|nr\.?|[-\s]?nr)|purchase\s+order|order(?:\s+number|\s+no\.?)?|po(?:\s+number|\s+nr\.?)?)\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
@@ -42,7 +46,7 @@ _FV_INVOICE_PATTERN = re.compile(
     re.IGNORECASE,
 )
 _INVOICE_NR_PATTERN = re.compile(
-    r"(?:rechnungs(?:nummer|nr\.?|[-\s]?nr)|invoice(?:\s+number|\s+no\.?)?|faktura(?:\s+nr\.?)?|rechnung(?:\s+nummer)?)\s*[:#\-]?\s*((?:FV\s*)?[0-9]{1,4}[./-][0-9]{1,2}(?:[./-][0-9]{1,4})?)",
+    r"(?:rechnungs(?:nummer|nr\.?|[-\s]?nr)|invoice(?:\s+number|\s+no\.?)?|faktura(?:\s+nr\.?)?|rechnung(?:\s+nummer)?|numer\s+faktury|rachunek(?:\s+(?:nr\.?|numer))?)\s*[:#\-]?\s*((?:FV\s*)?[0-9]{1,4}[./-][0-9]{1,2}(?:[./-][0-9]{1,4})?)",
     re.IGNORECASE,
 )
 _DATE_LINE_PATTERN = re.compile(r"\b(\d{2})[./-](\d{2})[./-](\d{4})\b")
@@ -68,7 +72,7 @@ _POSITION_KEYWORDS = ("positionsliste", "artikel", "menge", "stück", "pos.", "l
 _INVOICE_ATTACHMENT_NAME_PATTERN = re.compile(r"anhang.*rg[-_]?nr|anhang_rg", re.IGNORECASE)
 _INVOICE_ATTACHMENT_TEXT_PATTERN = re.compile(r"anhang\s+zur\s+rechnung", re.IGNORECASE)
 _INVOICE_FILENAME_PATTERN = re.compile(
-    r"(?:abrechnung|rechnung|korrektur|invoice|faktura|rachunek)",
+    r"(?:abrechnung|rechnung|beleg|korrektur|invoice|faktur(?:a|e|y)|rachunek)",
     re.IGNORECASE,
 )
 
@@ -78,15 +82,22 @@ _INVOICE_FILENAME_PATTERN = re.compile(
 # by the callers, so this stays a soft signal and never turns an A1/bank doc into an invoice.
 _RACHUNEK_PATTERN = re.compile(r"\brachun(?:ek|ku)\b", re.IGNORECASE)
 _RACHUNEK_EXCLUDE_PATTERN = re.compile(
-    r"(?:na\s+w[l\u0142]asny\s+rachunek|rachun(?:ek|ku)\s+bankow|numer\s+rachunku|nr\s+rachunku)",
+    r"(?:na\s+w[l\u0142]asny\s+rachunek|dzia[lł]alno[śćsc]\s+na\s+w[l\u0142]asny\s+rachunek|osoba\s+prowadz[aą]ca\s+dzia[lł]alno[śćsc]\s+na\s+w[l\u0142]asny\s+rachunek|rachun(?:ek|ku)\s+bankow|numer\s+rachunku|nr\s+rachunku)",
     re.IGNORECASE,
 )
 
 
 def _has_rachunek_invoice_label(text: str) -> bool:
-    if not _RACHUNEK_PATTERN.search(text):
+    matches = list(_RACHUNEK_PATTERN.finditer(text or ""))
+    if not matches:
         return False
-    return not _RACHUNEK_EXCLUDE_PATTERN.search(text)
+    for match in matches:
+        start = max(0, match.start() - 80)
+        end = min(len(text), match.end() + 80)
+        window = text[start:end]
+        if not _RACHUNEK_EXCLUDE_PATTERN.search(window):
+            return True
+    return False
 
 
 def _blob(*parts: str | None) -> str:

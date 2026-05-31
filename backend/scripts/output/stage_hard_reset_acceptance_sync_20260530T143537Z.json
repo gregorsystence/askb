@@ -1,0 +1,86 @@
+{
+  "captured_at": "20260530T143537Z",
+  "mailbox": "kai@askb.eu",
+  "top": 10,
+  "run_id": "820e61a2-934d-4139-9ef6-ef7c38421720",
+  "run_status_final": "done",
+  "before": {
+    "queue_total": 1739,
+    "queue_pending": 1735,
+    "stage_items": 3
+  },
+  "after": {
+    "queue_total": 1739,
+    "queue_pending": 1724,
+    "queue_staging": 1,
+    "queue_staged": 14,
+    "stage_items": 14,
+    "stage_attachments": 12
+  },
+  "progress": {
+    "run_id": "820e61a2-934d-4139-9ef6-ef7c38421720",
+    "mailbox": "kai@askb.eu",
+    "status": "done",
+    "current_phase": "done",
+    "phase_reason": null,
+    "last_progress_at": "2026-05-30 14:35:37.284076+00:00",
+    "is_stale": false,
+    "stale_for_seconds": 0,
+    "phases": {
+      "discovery": {
+        "processed": 10,
+        "total": 10,
+        "failed": 0,
+        "remaining": 0
+      },
+      "upsert": {
+        "processed": 5,
+        "total": 7,
+        "failed": 0,
+        "remaining": 2
+      },
+      "ocr": {
+        "processed": 2,
+        "total": 2,
+        "failed": 0,
+        "remaining": 0
+      },
+      "matching": {
+        "processed": 4,
+        "total": 4,
+        "failed": 0,
+        "remaining": 0
+      },
+      "persist": {
+        "processed": 0,
+        "total": 4,
+        "failed": 0,
+        "remaining": 4
+      }
+    },
+    "reconstruction_gate": {
+      "consistency_status": "ok",
+      "decision_mode": "linear_reclass_cache",
+      "missing_features_count": 0,
+      "unresolved_matching_count": 0,
+      "staged_items": 4
+    },
+    "ocr_blocked_reason": null,
+    "ocr_alert": null,
+    "counters": {
+      "messages_seen": 10,
+      "messages_with_attachments": 7,
+      "inserted": 5,
+      "already_present": 0,
+      "failed": 0,
+      "folders_processed": 0,
+      "folders_total": 0
+    },
+    "item_counts": {
+      "staged": 4
+    },
+    "attachment_counts": {
+      "done": 2
+    }
+  }
+}

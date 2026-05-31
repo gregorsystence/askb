@@ -438,12 +438,13 @@ def arbitrate_attachment_classification(
         ordered_candidates.append((alt_code, "llm_alternative", llm_confidence * 0.9))
         seen_codes.add(alt_code)
 
+    validation_blob = _validation_blob(
+        subject=subject,
+        document_text=document_text,
+        attachment_names=attachment_names,
+    )
     picked, pick_reasons, pick_meta = pick_validated_doc_type(
-        text=_validation_blob(
-            subject=subject,
-            document_text=document_text,
-            attachment_names=attachment_names,
-        ),
+        text=validation_blob,
         ordered_candidates=ordered_candidates,
     )
     flags.extend(pick_reasons)
@@ -452,6 +453,12 @@ def arbitrate_attachment_classification(
         return picked, f"validated_linear:{winner_source}", flags
 
     base = signal_code if signal_code else heuristic
+    if base:
+        base_validated, base_reasons = validate_classification_candidate(base, text=validation_blob)
+        if not base_validated:
+            flags.extend(base_reasons)
+            flags.append("base_candidate_rejected_after_validation")
+            base = "other"
     if not llm or llm == "other":
         return base, "signal_or_heuristic_primary_no_llm_signal", flags
     if base in {"other", "other_proof"}:
@@ -972,6 +979,17 @@ def pick_p1_identity_candidate(
     if not families:
         return None, False
     if len(families) > 1:
+        # other_contact is an auxiliary catch-all identity. If we have exactly one concrete
+        # entity family plus one/many other_contact families, prefer the concrete family and do
+        # not escalate to conflict. This prevents valid mandant/finanzamt matches from being
+        # dropped to unknown just because an additional other_contact hit exists.
+        non_other = [rows for (kind, _id), rows in families.items() if kind != "other_contact"]
+        if len(non_other) == 1:
+            family = non_other[0]
+            contact = next((row for row in family if str(row.get("kind") or "") in P1_CONTACT_KINDS), None)
+            if contact:
+                return contact, False
+            return family[0], False
         return None, True
     family = next(iter(families.values()))
     contact = next((row for row in family if str(row.get("kind") or "") in P1_CONTACT_KINDS), None)

@@ -1,0 +1,29 @@
+{
+  "captured_at": "20260530T142940Z",
+  "mailbox": "kai@askb.eu",
+  "queue_rows_updated_to_pending": 752,
+  "baseline_unique_ids": 1739,
+  "post_unique_ids": 1739,
+  "missing_ids_count": 0,
+  "added_ids_count": 0,
+  "missing_ids_sample": [],
+  "added_ids_sample": [],
+  "queue_status_counts": {
+    "pending": 1739
+  },
+  "stage_items_count": 7,
+  "stage_attachments_count": 2,
+  "queue_reconciliation": {
+    "mailbox": "kai@askb.eu",
+    "queue_pending": 1739,
+    "queue_staging": 0,
+    "queue_staged": 0,
+    "queue_error": 0,
+    "queue_total_visible": 1739,
+    "documents_emails_committed_count": 828,
+    "reconciliation_ok": true,
+    "gap_reasons": [
+      "queue_has_uncommitted_rows"
+    ]
+  }
+}

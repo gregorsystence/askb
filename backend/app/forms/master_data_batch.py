@@ -8,7 +8,31 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models.banking_account import BankingAccount
+from app.models.contractor_contact import ContractorContact
+from app.models.customer_contact import CustomerContact
 from app.models.mail_stage import MailStageAttachment, MailStageItem
+from app.models.mandant_contact import MandantContact
+from app.models.supplier_contact import SupplierContact
+
+
+def _resolve_step7_owner_target(db: Session, *, entity_kind: str, entity_id: Any) -> tuple[str, Any]:
+    """Map contact-level identity to canonical owner entity for Step-7 enrichments."""
+    kind = str(entity_kind or "").strip().lower()
+    if not entity_id:
+        return kind, entity_id
+    if kind == "subunternehmerkontakt":
+        row = db.get(ContractorContact, entity_id)
+        return ("subunternehmer", row.contractor_id if row and row.deleted_at is None else entity_id)
+    if kind == "kundenkontakt":
+        row = db.get(CustomerContact, entity_id)
+        return ("kunde", row.customer_id if row and row.deleted_at is None else entity_id)
+    if kind == "lieferantenkontakt":
+        row = db.get(SupplierContact, entity_id)
+        return ("lieferant", row.supplier_id if row and row.deleted_at is None else entity_id)
+    if kind == "mandantkontakt":
+        row = db.get(MandantContact, entity_id)
+        return ("mandant", row.mandant_id if row and row.deleted_at is None else entity_id)
+    return kind, entity_id
 
 
 def _entity_address_is_empty(db: Session, *, owner_kind: str, owner_id: Any) -> bool:
@@ -55,6 +79,9 @@ def run_step7_for_stage_item(db: Session, *, item_id: UUID) -> dict[str, Any]:
     enrichments: list[dict[str, Any]] = []
     owner_kind = str(item.entity_kind or "").strip()
     owner_id = item.prematch_entity_id
+    owner_kind, owner_id = _resolve_step7_owner_target(
+        db, entity_kind=owner_kind, entity_id=owner_id
+    )
     if owner_kind and owner_id:
         banks = db.execute(
             select(BankingAccount.id).where(

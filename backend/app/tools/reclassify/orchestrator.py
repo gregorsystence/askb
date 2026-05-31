@@ -19,6 +19,38 @@ from app.tools.reclassify.schemas import (
 )
 from app.tools.reclassify.targets import load_reclassify_target
 
+_CLASSIFICATION_STATUSES = {"not_finalized", "finalized"}
+_INVOICE_RECLASSIFY_CODES = {
+    "supplier_invoice",
+    "subcontractor_invoice",
+    "invoice",
+    "rechnung",
+    "faktura",
+    "invoice_attachment",
+}
+
+
+def _normalize_reclassify_fields(
+    *,
+    doc_code: str,
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    """Sanitize user/editable fields before apply.
+
+    Reclassify UI fields can carry display-state artifacts in edge cases
+    (e.g. `classification_status` shown as "filled / Engine / 1"), which must never
+    be persisted as a status enum.
+    """
+    out = dict(fields or {})
+    if doc_code in _INVOICE_RECLASSIFY_CODES:
+        raw_status = str(out.get("classification_status") or "").strip().lower()
+        if raw_status:
+            if raw_status not in _CLASSIFICATION_STATUSES:
+                out["classification_status"] = "not_finalized"
+        else:
+            out["classification_status"] = "not_finalized"
+    return out
+
 
 def _expand_fields_to_schema(fields: dict[str, Any], schema: list[dict[str, Any]]) -> dict[str, Any]:
     out = dict(fields or {})
@@ -90,6 +122,7 @@ def run_reclassification(
 
     merged_fields = merge_accepted_with_user_fields(dict(preview_result.prefill or {}), request.fields)
     merged_fields = _expand_fields_to_schema(merged_fields, schema)
+    merged_fields = _normalize_reclassify_fields(doc_code=doc_code, fields=merged_fields)
 
     steps = ReclassificationStepRead(
         text_original=read_result.text_original,
