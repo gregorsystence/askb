@@ -84,6 +84,11 @@ class EmailStageAttachmentRead(BaseModel):
     document_fillable_fields: list[str] = Field(default_factory=list)
     document_fillable_count: int = 0
     document_fillable_total: int = 0
+    document_subtype: str | None = None
+    timesheet_needs_vision: bool = False
+    timesheet_extraction_quality: str | None = None
+    timesheet_page_index: int | None = None
+    timesheet_page_count: int | None = None
     preview_cache_stale: bool = False
     preview_pdf_available: bool = False
     source_file_path: str | None = None
@@ -458,6 +463,8 @@ class EmailStageConfirmRequest(BaseModel):
 
 class EmailStageAttachmentAnalyzeRequest(BaseModel):
     force: bool = False
+    force_vision: bool = False
+    retry_reason: str | None = None
 
 
 class EmailStageAttachmentAnalyzeResponse(BaseModel):

@@ -670,10 +670,19 @@ def _build_stage_attachment_list_payload(
     payload["finalize_contract_complete"] = bool(finalize_contract.get("finalize_contract_complete"))
     payload["logical_complete_count"] = int(finalize_contract.get("logical_complete_count") or 0)
     payload["logical_complete_total"] = int(finalize_contract.get("logical_complete_total") or 0)
-    payload["document_prefill"] = document_preview.get("prefill")
+    document_prefill = dict(document_preview.get("prefill") or {})
+    for extra_key in ("document_subtype", "lines", "worker_matches", "worker_entity_id"):
+        if document_preview.get(extra_key) is not None:
+            document_prefill[extra_key] = document_preview.get(extra_key)
+    payload["document_prefill"] = document_prefill
     payload["document_fillable_fields"] = document_preview.get("fillable_fields") or []
     payload["document_fillable_count"] = int(document_preview.get("fillable_count") or 0)
     payload["document_fillable_total"] = int(document_preview.get("fillable_total") or 0)
+    payload["document_subtype"] = document_preview.get("document_subtype")
+    payload["timesheet_needs_vision"] = bool(document_preview.get("needs_vision"))
+    payload["timesheet_extraction_quality"] = document_preview.get("extraction_quality")
+    payload["timesheet_page_index"] = document_preview.get("page_index")
+    payload["timesheet_page_count"] = document_preview.get("page_count")
     payload["preview_cache_stale"] = preview_cache_stale
     existing_doc_id = str(payload.get("existing_document_id") or "").strip()
     if existing_doc_id:
@@ -1527,6 +1536,7 @@ def analyze_attachment(
             db,
             attachment_id=attachment_id,
             force=payload.force,
+            force_vision=payload.force_vision,
         )
     except ValueError as exc:
         if str(exc) == "analysis_lock_busy":

@@ -37,9 +37,12 @@ def run_local_tesseract_ocr(
         if settings.tesseract_cmd:
             pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
         lang = str(settings.local_ocr_langs or "deu+pol+eng").strip() or "deu+pol+eng"
+        from app.services.ocr_rotation import auto_rotate_image
+
         chunks: list[str] = []
         for png in pages:
             img = Image.open(BytesIO(png))
+            img = auto_rotate_image(img)
             chunks.append(pytesseract.image_to_string(img, lang=lang) or "")
         text = "\n".join(part.strip() for part in chunks if part and part.strip()).strip()
         return LocalOcrResult(text=text[:20000], page_count=len(pages), engine="tesseract")

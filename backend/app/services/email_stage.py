@@ -1372,6 +1372,11 @@ def build_attachment_document_preview(item: MailStageItem, attachment: MailStage
             for key in TIMESHEET_PREFILL_FIELDS
         }
         fillable_fields = [key for key in TIMESHEET_PREFILL_FIELDS if str(normalized.get(key) or "").strip()]
+        # DB-resolved subtype/lines/worker data persisted during analysis (db-backed),
+        # falling back to the on-demand (db-less) accepted fields.
+        ts_extraction = features.get("timesheet_extraction") if isinstance(features.get("timesheet_extraction"), dict) else {}
+        ts_lines = ts_extraction.get("lines") if isinstance(ts_extraction.get("lines"), list) else lines
+        manual_lines = manual.get("lines") if isinstance(manual.get("lines"), list) else None
         return {
             "prefill": normalized,
             "fillable_fields": fillable_fields,
@@ -1381,6 +1386,15 @@ def build_attachment_document_preview(item: MailStageItem, attachment: MailStage
             "doc_type_confidence": features.get("doc_type_confidence"),
             "required_missing": list(typed_extract.get("missing_required") or features.get("required_missing") or []),
             "validation_flags": list(typed_extract.get("validation_flags") or features.get("validation_flags") or []),
+            "document_subtype": ts_extraction.get("document_subtype"),
+            "lines": manual_lines if manual_lines is not None else (ts_lines or []),
+            "worker_matches": ts_extraction.get("worker_matches") or [],
+            "worker_entity_id": manual.get("worker_entity_id") or ts_extraction.get("worker_entity_id"),
+            "needs_vision": bool(ts_extraction.get("needs_vision")),
+            "extraction_quality": ts_extraction.get("extraction_quality"),
+            "page_index": ts_extraction.get("page_index"),
+            "page_count": ts_extraction.get("page_count"),
+            "document_group_id": ts_extraction.get("document_group_id"),
         }
 
     del item
@@ -4106,6 +4120,8 @@ def _ingest_stage_item_attachments(
             item.message_id,
         )
 
+    split_stats = _split_timesheet_bundles_for_item(db, item)
+
     return {
         "listed": len(meta_rows),
         "stored": downloaded,
@@ -4113,7 +4129,151 @@ def _ingest_stage_item_attachments(
         "skipped_inline": skipped_inline,
         "skipped_non_file": skipped_non_file,
         "skipped_duplicate": skipped_duplicate,
+        "timesheet_split_parents": split_stats.get("split_parents", 0),
+        "timesheet_child_pages": split_stats.get("child_pages", 0),
     }
+
+
+# Inline Tesseract OCR budget for split child pages; remaining pages are created
+# queued and picked up by Step-6 / deferred enrichment to avoid ingest timeouts.
+_TIMESHEET_SPLIT_INLINE_OCR_BUDGET = 10
+_TIMESHEET_HINT_CODES = {
+    "subcontractor_timesheet",
+    "customer_timesheet",
+    "timesheet",
+    "stundenzettel",
+    "stundennachweis",
+    "stundenabrechnung",
+}
+
+
+def _split_timesheet_bundles_for_item(db: Session, item: MailStageItem) -> dict[str, int]:
+    """Split multi-page timesheet PDFs into one child attachment per page.
+
+    One page == one subcontractor unit, so each child gets its own
+    classification/extraction/form. The bundle parent is kept but excluded from
+    commit. Non-timesheet PDFs and invoice-attachment collisions are untouched.
+    """
+    from app.services.local_ocr import run_local_tesseract_ocr
+    from app.services.matchers import timesheet_subtype
+    from app.services.pdf_page_split import pdf_page_count, split_pdf_to_single_pages
+
+    attachments = db.execute(
+        select(MailStageAttachment).where(
+            MailStageAttachment.mail_stage_item_id == item.id,
+            MailStageAttachment.deleted_at.is_(None),
+        )
+    ).scalars().all()
+    existing_hashes = {a.file_hash for a in attachments if a.file_hash}
+
+    split_parents = 0
+    child_pages = 0
+    inline_ocr_used = 0
+
+    for att in attachments:
+        feats = dict(att.extracted_features or {})
+        if feats.get("timesheet_split_child") or feats.get("timesheet_bundle_parent"):
+            continue
+        name_low = str(att.attachment_name or "").lower()
+        mime_low = str(att.mime_type or "").lower()
+        if not (name_low.endswith(".pdf") or "pdf" in mime_low):
+            continue
+        path = Path(str(att.storage_path or ""))
+        if not path.exists():
+            continue
+        try:
+            payload = path.read_bytes()
+        except Exception:  # noqa: BLE001
+            continue
+        if pdf_page_count(payload) <= 1:
+            continue
+
+        text = str(att.ocr_text or feats.get("invoices_text_original") or "")
+        subtype_result = timesheet_subtype.detect_subtype(
+            text,
+            mime_type=att.mime_type,
+            source_folder=item.source_folder_name or item.source_folder_path,
+            db=db,
+        )
+        hint = str(att.extracted_classification or feats.get("classification_hint") or "").lower()
+        is_timesheet = bool(subtype_result.subtype) or hint in _TIMESHEET_HINT_CODES
+        if subtype_result.is_invoice_attachment_collision or not is_timesheet:
+            continue
+
+        page_blobs = split_pdf_to_single_pages(payload)
+        if len(page_blobs) <= 1:
+            continue
+
+        group_id = str(att.id)
+        stem = re.sub(r"\.pdf$", "", str(att.attachment_name or "page"), flags=re.IGNORECASE)
+        page_created = 0
+        for idx, page_bytes in enumerate(page_blobs):
+            sha = _file_hash(page_bytes)
+            if sha in existing_hashes:
+                continue
+            child_name = f"{stem}_p{idx + 1:02d}.pdf"
+            storage_path = _store_bytes(item.mailbox, item.message_id, child_name, page_bytes)
+
+            page_text: str | None = None
+            ocr_status = "queued"
+            if inline_ocr_used < _TIMESHEET_SPLIT_INLINE_OCR_BUDGET:
+                ocr = run_local_tesseract_ocr(page_bytes, child_name, max_pages=1)
+                inline_ocr_used += 1
+                page_text = (ocr.text or "").strip() or None
+                ocr_status = "done" if page_text else "failed"
+
+            child_feats = _extract_attachment_features(
+                attachment_name=child_name,
+                ocr_text=page_text,
+                sender_email=item.sender_email,
+                sender_name=item.sender_name,
+                subject_hint=item.subject,
+                body_hint=stage_item_mail_body_text(item),
+                db=db,
+                entity_kind=item.entity_kind,
+                mail_direction=_stage_item_direction(item),
+            )
+            child_feats["timesheet_split_child"] = True
+            child_feats["document_group_id"] = group_id
+            child_feats["page_index"] = idx
+            child_feats["page_count"] = len(page_blobs)
+            child_feats["parent_attachment_id"] = group_id
+            child_feats["invoices_text_original"] = page_text
+            child_flags = list(child_feats.get("analysis_flags") or [])
+            child_flags.append("timesheet_split_child")
+            child_feats["analysis_flags"] = child_flags[-20:]
+
+            db.add(
+                MailStageAttachment(
+                    mail_stage_item_id=item.id,
+                    attachment_name=child_name,
+                    mime_type="application/pdf",
+                    size_bytes=len(page_bytes),
+                    file_hash=sha,
+                    storage_path=storage_path,
+                    ocr_text=page_text,
+                    ocr_status=ocr_status,
+                    text_is_empty=not bool(page_text),
+                    extracted_features=child_feats,
+                    extracted_classification=child_feats.get("classification_hint"),
+                )
+            )
+            existing_hashes.add(sha)
+            page_created += 1
+            child_pages += 1
+
+        if page_created:
+            parent_feats = dict(att.extracted_features or {})
+            parent_feats["timesheet_bundle_parent"] = True
+            parent_feats["timesheet_split_pages"] = page_created
+            att.extracted_features = parent_feats
+            att.exclude_from_commit = True
+            att.exclude_reason_code = "timesheet_bundle_parent"
+            split_parents += 1
+
+    if child_pages:
+        db.flush()
+    return {"split_parents": split_parents, "child_pages": child_pages}
 
 
 def _folder_path_map(client: GraphMailClient, mailbox: str) -> dict[str, str]:
@@ -8201,6 +8361,42 @@ def _refresh_attachment_preview_cache(
                         typed_fields[key] = val
                 typed["fields"] = typed_fields
                 features["typed_extraction"] = typed
+            elif code in {"subcontractor_timesheet", "customer_timesheet"}:
+                # Persist DB-resolved subtype/lines/worker matches so the preview and
+                # Stage-1 list can surface them without a DB session.
+                accepted = _attachment_matcher_accepted_fields(
+                    item=item,
+                    att=att,
+                    doc_type_code=route_code,
+                    db=db,
+                )
+                lines = accepted.get("lines") if isinstance(accepted.get("lines"), list) else []
+                worker_matches = (
+                    accepted.get("worker_matches")
+                    if isinstance(accepted.get("worker_matches"), list)
+                    else []
+                )
+                worker_entity_id = accepted.get("worker_entity_id")
+                if lines and worker_entity_id:
+                    extraction_quality = "high"
+                elif lines or worker_matches:
+                    extraction_quality = "partial"
+                else:
+                    extraction_quality = "low"
+                features["timesheet_extraction"] = {
+                    "document_subtype": accepted.get("document_subtype"),
+                    "lines": lines,
+                    "worker_matches": worker_matches,
+                    "worker_entity_id": worker_entity_id,
+                    "worker_name": accepted.get("worker_name"),
+                    "period_start": accepted.get("period_start"),
+                    "period_end": accepted.get("period_end"),
+                    "document_group_id": accepted.get("document_group_id"),
+                    "page_index": accepted.get("page_index"),
+                    "page_count": accepted.get("page_count"),
+                    "needs_vision": (not lines) or (not worker_entity_id),
+                    "extraction_quality": extraction_quality,
+                }
             features["document_preview_cached"] = build_attachment_document_preview(item, att)
     except Exception:
         logger.exception(
@@ -8288,6 +8484,7 @@ def _analyze_attachment(
     item: MailStageItem,
     att: MailStageAttachment,
     force: bool = False,
+    force_vision: bool = False,
     preloaded_text: str | None = None,
     preloaded_translation_de: str | None = None,
     preload_source: str | None = None,
@@ -8300,8 +8497,10 @@ def _analyze_attachment(
     source_fingerprint = _analysis_source_fingerprint(att)
     pre_contract = _attachment_contract(att, features=existing_features)
     checkpoint = dict(existing_features.get("analysis_checkpoint") or {})
+    # A forced Vision retry must re-run even when the page is already "done".
+    effective_force = bool(force or force_vision)
     if (
-        not force
+        not effective_force
         and att.ocr_status == "done"
         and checkpoint.get("source_fingerprint") == source_fingerprint
         and checkpoint.get("result_status") == "done"
@@ -8309,10 +8508,10 @@ def _analyze_attachment(
         and not bool(pre_contract.get("needs_classification"))
     ):
         return _attachment_analysis_payload(att)
-    if not force and att.ocr_status == "processing":
+    if not effective_force and att.ocr_status == "processing":
         return _attachment_analysis_payload(att)
     needs_processing = bool(
-        force
+        effective_force
         or att.ocr_status in {"queued", "failed"}
         or att.text_is_empty
         or not text_is_usable(
@@ -8341,7 +8540,11 @@ def _analyze_attachment(
     translation_text_de: str | None = None
     try:
         # Stage-1 cache first: message/hash and global document hash.
-        if preloaded_text and str(preloaded_text).strip():
+        # A forced Vision retry intentionally ignores cached/preloaded text so the
+        # Vision branch runs on the raw page (handwriting that Tesseract missed).
+        if force_vision:
+            flags.append("force_vision_skip_cache")
+        elif preloaded_text and str(preloaded_text).strip():
             if text_is_usable(
                 preloaded_text,
                 text_german=preloaded_translation_de,
@@ -8436,7 +8639,7 @@ def _analyze_attachment(
                     filename=att.attachment_name,
                 )
                 flags.append(f"vision_gate:{vision_gate.reason_code}")
-                if vision_gate.should_run_vision:
+                if vision_gate.should_run_vision or force_vision:
                     scan = run_scan_ocr_fallback(
                         payload,
                         att.attachment_name or "attachment.pdf",
@@ -8445,6 +8648,7 @@ def _analyze_attachment(
                         text_german=translation_text_de,
                         file_size_bytes=att.size_bytes or len(payload),
                         mime_type=att.mime_type or mime_low,
+                        force_vision=force_vision,
                     )
                     flags.extend(list(scan.flags or []))
                     if scan.ocr_text:
@@ -8614,7 +8818,13 @@ def _analyze_attachment(
                 attachment_id=str(att.id),
             )
         hash_key = str(att.file_hash or "").strip()
-        if not text_is_empty and hash_key and any(str(f) == "local_ocr_success" for f in merged_flags):
+        local_ocr_success = any(str(f) == "local_ocr_success" for f in merged_flags)
+        vision_ocr_success = any(
+            str(f) in {"vision_fallback_used", "force_vision_override"}
+            or str(f).startswith("vision_attempted")
+            for f in merged_flags
+        )
+        if not text_is_empty and hash_key and (local_ocr_success or vision_ocr_success):
             from app.tools.reclassify.ocr_cache import upsert_ocr_cache
 
             upsert_ocr_cache(
@@ -8622,7 +8832,7 @@ def _analyze_attachment(
                 content_hash=hash_key,
                 text_original=extracted_text,
                 text_german=translation_text_de,
-                source="tesseract",
+                source="vision" if vision_ocr_success and not local_ocr_success else "tesseract",
                 flags=merged_flags,
                 file_name=att.attachment_name,
                 mime_type=att.mime_type,
@@ -8740,6 +8950,10 @@ def _run_item_attachment_enrichment(
             processed += 1
         except Exception:
             failed += 1
+    try:
+        _auto_vision_timesheet_pages(db, item)
+    except Exception:
+        logger.exception("auto_vision_timesheet_pass_failed item_id=%s", item.id)
     _recompute_item_matching(db, item)
     db.flush()
     counts = _attachment_ocr_counters(db, item_id=item.id)
@@ -8762,6 +8976,84 @@ def _run_item_attachment_enrichment(
         "pending_without_text": int(pending_without_text),
         "ready": counts["ready"],
     }
+
+
+# Per-mail cap on targeted handwriting Vision retries (cost control).
+_TIMESHEET_VISION_BUDGET_PER_MAIL = 4
+
+
+def _auto_vision_timesheet_pages(db: Session, item: MailStageItem) -> int:
+    """Targeted, budget-capped GPT-Vision retry for timesheet pages.
+
+    Only fires for timesheet attachments where Tesseract left no usable hours/worker
+    data (handwriting). Printed pages with extracted rows never trigger. No-op when
+    Vision is not configured.
+    """
+    from app.core.config import get_settings
+    from app.services.matchers import timesheet_subtype
+    from app.services.matchers.timesheet_lines_extract import (
+        collect_worker_names,
+        extract_lines_from_text,
+    )
+
+    settings = get_settings()
+    if not (settings.vision_ocr_enabled or settings.openai_api_key):
+        return 0
+
+    used = 0
+    for att in list_stage_attachments(db, item_id=item.id):
+        if used >= _TIMESHEET_VISION_BUDGET_PER_MAIL:
+            break
+        feats = dict(att.extracted_features or {})
+        if feats.get("timesheet_bundle_parent") or feats.get("timesheet_vision_attempted"):
+            continue
+        if bool(getattr(att, "exclude_from_commit", False)):
+            continue
+        name_low = str(att.attachment_name or "").lower()
+        mime_low = str(att.mime_type or "").lower()
+        if not (name_low.endswith(".pdf") or "pdf" in mime_low):
+            continue
+
+        text = str(att.ocr_text or feats.get("invoices_text_original") or "")
+        subtype_result = timesheet_subtype.detect_subtype(
+            text,
+            mime_type=att.mime_type,
+            source_folder=item.source_folder_name or item.source_folder_path,
+            db=db,
+        )
+        hint = str(att.extracted_classification or feats.get("classification_hint") or "").lower()
+        is_timesheet = (
+            bool(subtype_result.subtype)
+            or hint in _TIMESHEET_HINT_CODES
+            or bool(feats.get("timesheet_split_child"))
+        )
+        if subtype_result.is_invoice_attachment_collision or not is_timesheet:
+            continue
+
+        missing = (
+            bool(att.text_is_empty)
+            or not extract_lines_from_text(text)
+            or not collect_worker_names(text)
+        )
+        if not missing:
+            continue
+
+        try:
+            _analyze_attachment(db, item=item, att=att, force_vision=True)
+            used += 1
+        except Exception:
+            logger.exception(
+                "auto_vision_timesheet_failed item_id=%s attachment_id=%s", item.id, att.id
+            )
+        refreshed = db.get(MailStageAttachment, att.id)
+        if refreshed is not None:
+            marked = dict(refreshed.extracted_features or {})
+            marked["timesheet_vision_attempted"] = True
+            refreshed.extracted_features = marked
+
+    if used:
+        db.flush()
+    return used
 
 
 def analyze_pending_attachments_for_item(
@@ -8837,7 +9129,13 @@ def prefill_stage_attachment(
     return preview_result_to_stage_response(attachment_id, result)
 
 
-def analyze_stage_attachment(db: Session, *, attachment_id: UUID, force: bool = False) -> dict[str, Any]:
+def analyze_stage_attachment(
+    db: Session,
+    *,
+    attachment_id: UUID,
+    force: bool = False,
+    force_vision: bool = False,
+) -> dict[str, Any]:
     if not _ATTACHMENT_ANALYSIS_LOCK.acquire(blocking=False):
         raise ValueError("analysis_lock_busy")
     try:
@@ -8847,7 +9145,7 @@ def analyze_stage_attachment(db: Session, *, attachment_id: UUID, force: bool = 
         item = db.get(MailStageItem, att.mail_stage_item_id)
         if not item or item.deleted_at is not None:
             raise ValueError("Stage item not found")
-        payload = _analyze_attachment(db, item=item, att=att, force=force)
+        payload = _analyze_attachment(db, item=item, att=att, force=force, force_vision=force_vision)
         db.commit()
         return payload
     finally:
@@ -10501,14 +10799,19 @@ def _persist_timesheet_lines(
     timesheet_row: DocumentTimesheet,
     lines: list[dict[str, Any]],
     item: MailStageItem,
+    worker_entity_id: str | None = None,
 ) -> None:
     if not lines:
         return
     db.execute(
         delete(DocumentTimesheetLine).where(DocumentTimesheetLine.timesheet_id == timesheet_row.id)
     )
+    # Document-driven worker entity takes precedence over the mail prematch
+    # (the timesheet worker is not the mail sender/recipient).
     sub_id = None
-    if item.prematch_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id):
+    if worker_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", str(worker_entity_id)):
+        sub_id = UUID(str(worker_entity_id))
+    elif item.prematch_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id):
         sub_id = UUID(item.prematch_entity_id)
     for raw in lines:
         if not isinstance(raw, dict):
@@ -10532,12 +10835,18 @@ def _persist_timesheet_lines(
 
 def _timesheet_field_builder(accepted: dict[str, Any], suggestion: dict[str, Any]) -> dict[str, Any]:
     _ = suggestion
-    return {
+    out: dict[str, Any] = {
         "period_start": accepted.get("period_start"),
         "period_end": accepted.get("period_end"),
         "hours_total": accepted.get("hours_total"),
         "worker_name": accepted.get("worker_name"),
     }
+    if accepted.get("document_subtype"):
+        out["document_subtype"] = accepted.get("document_subtype")
+    for key in ("document_group_id", "page_index", "page_count"):
+        if accepted.get(key) is not None:
+            out[key] = accepted.get(key)
+    return out
 
 
 def _contract_field_builder(accepted: dict[str, Any], suggestion: dict[str, Any]) -> dict[str, Any]:
@@ -10885,7 +11194,15 @@ def _sync_timesheet_documents_from_stage_item(
             .limit(1)
         ).scalar_one_or_none()
         if row is not None:
-            _persist_timesheet_lines(db, timesheet_row=row, lines=lines, item=item)
+            if accepted.get("document_subtype") and not row.document_subtype:
+                row.document_subtype = str(accepted.get("document_subtype"))
+            _persist_timesheet_lines(
+                db,
+                timesheet_row=row,
+                lines=lines,
+                item=item,
+                worker_entity_id=accepted.get("worker_entity_id"),
+            )
     if item.entity_kind == "subunternehmer" and item.prematch_entity_id:
         from app.services import invoice_commit_resolution
 

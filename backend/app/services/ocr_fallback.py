@@ -199,8 +199,15 @@ def run_scan_ocr_fallback(
     text_german: str | None = None,
     file_size_bytes: int | None = None,
     mime_type: str | None = None,
+    force_vision: bool = False,
 ) -> ScanOcrResult:
-    """Run local Tesseract then optional GPT-Vision when textread left no usable text."""
+    """Run local Tesseract then optional GPT-Vision when textread left no usable text.
+
+    ``force_vision`` is an explicit per-call override (e.g. timesheet handwriting
+    retry): it bypasses the text-usable gate, skips the local-OCR early return,
+    and runs GPT-Vision even when ``vision_ocr_enabled`` is globally False. The
+    text-first invariant for the default path is unchanged.
+    """
     from app.core.config import get_settings
     from app.services.local_ocr import run_local_tesseract_ocr
 
@@ -215,7 +222,9 @@ def run_scan_ocr_fallback(
     flags.append(f"vision_gate:{gate.reason_code}")
     if pdf_textlayer_looks_garbled(str(text_original or text_german or "")):
         flags.append("pdf_textlayer_garbage")
-    if not gate.should_run_vision:
+    if force_vision:
+        flags.append("force_vision_override")
+    if not force_vision and not gate.should_run_vision:
         return ScanOcrResult(
             skipped=True,
             skip_reason=gate.reason_code,
@@ -234,7 +243,9 @@ def run_scan_ocr_fallback(
     derived_contact_flags: list[str] = []
     used_fallback = False
 
-    if settings.local_ocr_enabled:
+    # On a forced Vision retry we skip Tesseract entirely (it already ran and the
+    # page is handwritten/structured), going straight to GPT-Vision.
+    if settings.local_ocr_enabled and not force_vision:
         flags.append("local_ocr_attempted")
         flags.append(f"local_ocr:{settings.local_ocr_langs}")
         local = run_local_tesseract_ocr(pdf_bytes, filename)
@@ -264,7 +275,7 @@ def run_scan_ocr_fallback(
                 error=None,
             )
 
-    if not settings.vision_ocr_enabled:
+    if not settings.vision_ocr_enabled and not force_vision:
         flags.append("vision_disabled")
         return ScanOcrResult(
             ocr_text=extracted,

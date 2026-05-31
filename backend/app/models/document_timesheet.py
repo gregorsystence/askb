@@ -5,7 +5,7 @@ import uuid
 from datetime import date
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Date, ForeignKey, Index, Numeric, String, Text
+from sqlalchemy import BigInteger, Date, ForeignKey, Index, Integer, Numeric, String, Text
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -34,6 +34,10 @@ class DocumentTimesheet(Base, TimestampMixin, SoftDeleteMixin):
     period_end: Mapped[date | None] = mapped_column(Date, nullable=True)
     hours_total: Mapped[Decimal | None] = mapped_column(Numeric(10, 2), nullable=True)
     worker_name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    document_subtype: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    document_group_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
+    page_index: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    page_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
     document_text_original: Mapped[str | None] = mapped_column(Text, nullable=True)
     document_text_german: Mapped[str | None] = mapped_column(Text, nullable=True)
     source_stage_item_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)

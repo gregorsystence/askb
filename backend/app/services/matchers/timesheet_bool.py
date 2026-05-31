@@ -130,7 +130,19 @@ def _extract_lines_from_spreadsheet_preview(preview: dict[str, Any]) -> list[dic
     return lines
 
 
-def evaluate(ctx: InputContext) -> Decision:
+def _spreadsheet_header_text(features: dict[str, Any]) -> str:
+    preview = features.get("spreadsheet_preview")
+    if not isinstance(preview, dict):
+        return ""
+    sheets = preview.get("sheets")
+    if not isinstance(sheets, list) or not sheets:
+        return ""
+    first = sheets[0] if isinstance(sheets[0], dict) else {}
+    headers = first.get("headers") or []
+    return " ".join(str(h or "") for h in headers)
+
+
+def evaluate(ctx: InputContext, db: Any = None) -> Decision:
     decision = Decision(doc_type_code=ctx.doc_type_code or "timesheet")
     text = ctx.text_german or ctx.text_original or ""
     has_text = _has_text(ctx)
@@ -168,21 +180,106 @@ def evaluate(ctx: InputContext) -> Decision:
     )
 
     features = dict(ctx.extracted_features or {})
+    structure_text = _spreadsheet_header_text(features)
+
+    # Carry page-split bundle metadata through to commit (set at ingest).
+    for carry in ("document_group_id", "page_index", "page_count"):
+        if features.get(carry) is not None:
+            decision.accepted_fields[carry] = features.get(carry)
+
+    # --- DB-driven subtype detection + invoice-attachment collision guard ---
+    from app.services.matchers import timesheet_subtype
+
+    subtype_result = timesheet_subtype.detect_subtype(
+        text,
+        structure_text=structure_text,
+        mime_type=ctx.mime_type,
+        source_folder=features.get("source_folder_name") or features.get("source_folder_path"),
+        db=db,
+    )
+    if subtype_result.is_invoice_attachment_collision:
+        # A billing summary ("Anhang zur Rechnung") belongs to the invoice flow.
+        decision.blocking_reasons.append("invoice_attachment_collision")
+        decision.validation_flags.append("invoice_attachment_collision")
+        decision.accepted_fields["invoice_attachment_collision"] = True
+        decision.add_node(
+            name="timesheet_invoice_attachment_collision",
+            value=True,
+            reason_code="invoice_attachment_collision",
+            confidence=1.0,
+            detail=";".join(subtype_result.collision_reasons),
+        )
+    elif subtype_result.subtype:
+        decision.accepted_fields["document_subtype"] = subtype_result.subtype
+        decision.add_node(
+            name="timesheet_subtype_detected",
+            value=True,
+            reason_code=f"subtype:{subtype_result.subtype}",
+            confidence=subtype_result.confidence,
+            detail=";".join(subtype_result.matched_markers[:6]),
+        )
+
     preview = features.get("spreadsheet_preview")
     lines: list[dict[str, Any]] = []
+    line_source = ""
     if isinstance(preview, dict):
         lines = _extract_lines_from_spreadsheet_preview(preview)
+        if lines:
+            line_source = "excel_lines_extracted"
+    if not lines and has_text:
+        from app.services.matchers.timesheet_lines_extract import extract_lines_from_text
+
+        lines = extract_lines_from_text(text)
+        if lines:
+            line_source = "ocr_text_lines_extracted"
     if lines:
         decision.accepted_fields["lines"] = lines
         decision.add_node(
             name="timesheet_lines_extracted",
             value=True,
-            reason_code="excel_lines_extracted",
-            confidence=0.65,
+            reason_code=line_source,
+            confidence=0.65 if line_source == "excel_lines_extracted" else 0.5,
             detail=str(len(lines)),
         )
     elif has_text:
+        # No structured rows from text -> page likely handwritten -> Vision retry.
         decision.required_missing.append("timesheet_lines")
+
+    # --- worker (subcontractor) names from the document text ---
+    if has_text:
+        from app.services.matchers.timesheet_lines_extract import collect_worker_names
+
+        worker_names = collect_worker_names(text)
+        if worker_names:
+            decision.accepted_fields["worker_names"] = worker_names
+            decision.accepted_fields.setdefault("worker_name", worker_names[0])
+            if db is not None:
+                from app.services.timesheet_worker_resolver import resolve_workers
+
+                matches = resolve_workers(db, worker_names)
+                decision.accepted_fields["worker_matches"] = [
+                    {
+                        "query_name": m.query_name,
+                        "contractor_id": m.contractor_id,
+                        "contractor_label": m.contractor_label,
+                        "confidence": m.confidence,
+                        "needs_review": m.needs_review,
+                        "reason": m.reason,
+                        "candidates": [
+                            {"contractor_id": c.contractor_id, "label": c.label, "score": c.score}
+                            for c in m.candidates
+                        ],
+                    }
+                    for m in matches
+                ]
+                confident = next((m for m in matches if not m.needs_review and m.contractor_id), None)
+                if confident is not None:
+                    decision.accepted_fields["worker_entity_id"] = confident.contractor_id
+                    decision.accepted_fields.setdefault("worker_name", confident.query_name)
+                elif any(m.needs_review for m in matches):
+                    decision.required_missing.append("worker_entity")
+        else:
+            decision.required_missing.append("worker_entity")
 
     if not type_hit:
         decision.required_missing.append("timesheet_type")

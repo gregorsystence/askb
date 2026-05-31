@@ -104,7 +104,7 @@ def evaluate_for_doctype(ctx: InputContext, *, db: Any = None) -> Decision:
     if code in _TIMESHEET_CODES:
         from app.services.matchers import timesheet_bool
 
-        return timesheet_bool.evaluate(ctx)
+        return timesheet_bool.evaluate(ctx, db=db)
     if code in _CONTRACT_CODES:
         from app.services.matchers import contract_bool
 

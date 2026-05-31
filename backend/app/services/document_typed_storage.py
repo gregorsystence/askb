@@ -113,6 +113,27 @@ def upsert_timesheet_by_storage_payload(
         row.hours_total = _safe_decimal(payload.get("hours_total"))
     if "worker_name" in payload:
         row.worker_name = str(payload.get("worker_name") or "").strip() or None
+    if "document_subtype" in payload:
+        row.document_subtype = str(payload.get("document_subtype") or "").strip() or None
+    if "document_group_id" in payload:
+        raw = payload.get("document_group_id")
+        if raw in (None, ""):
+            row.document_group_id = None
+        else:
+            try:
+                row.document_group_id = UUID(str(raw))
+            except (ValueError, TypeError):
+                row.document_group_id = None
+    if "page_index" in payload and payload.get("page_index") is not None:
+        try:
+            row.page_index = int(payload.get("page_index"))
+        except (ValueError, TypeError):
+            pass
+    if "page_count" in payload and payload.get("page_count") is not None:
+        try:
+            row.page_count = int(payload.get("page_count"))
+        except (ValueError, TypeError):
+            pass
     db.flush()
     return row
 

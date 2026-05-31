@@ -20,6 +20,14 @@ _INVOICE_CODES = frozenset(
     }
 )
 
+_TIMESHEET_CODES = frozenset(
+    {
+        "subcontractor_timesheet",
+        "customer_timesheet",
+        "timesheet",
+    }
+)
+
 
 def commit_for_doctype(
     db: Session,
@@ -45,6 +53,16 @@ def commit_for_doctype(
         )
     if code in _INVOICE_CODES:
         return commit_invoice_document(
+            db,
+            doc_type_code=code,
+            decision=decision,
+            target=target,
+            user_fields=user_fields,
+        )
+    if code in _TIMESHEET_CODES:
+        from app.services.matchers.commit_timesheet import commit_timesheet_document
+
+        return commit_timesheet_document(
             db,
             doc_type_code=code,
             decision=decision,
