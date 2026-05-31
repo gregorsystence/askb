@@ -31,6 +31,49 @@ _DEFAULT_ORDER_MANDANT = (
     "steuernummer",
 )
 
+_DEFAULT_ORDER_HARD = (
+    "bestellung",
+    "bestellnummer",
+    "bestell-nr",
+    "purchase order",
+)
+
+_DEFAULT_ORDER_INCOMING = (
+    "einkäufer",
+    "einkaeufer",
+    "ihre lieferantennummer",
+    "unsere kundennummer",
+    "incoterms",
+    "einkaufsbedingungen",
+    "lieferantenanschrift",
+)
+
+_DEFAULT_ORDER_OUTGOING = (
+    "vertragsnummer",
+    "leistungsbeschreibung",
+    "nachunternehmer",
+    "bestellbetrag",
+    "regiestunden",
+    "info@askb.eu",
+    "askb anlagenservice",
+)
+
+_DEFAULT_ORDER_STRUCTURAL = (
+    "lieferanschrift",
+    "rechnungsanschrift",
+    "liefertermin",
+    "zahlungsbedingungen",
+    "leistungszeitraum",
+    "position",
+)
+
+_DEFAULT_ORDER_EXCLUSION = (
+    "auftragsbestätigung",
+    "auftragsbestaetigung",
+    "lieferschein",
+    "lieferscheinnummer",
+)
+
 
 def load_literal_buzzwords(db: Session | None, field_key: str, *, fallback: tuple[str, ...] = ()) -> list[str]:
     if db is None:
@@ -85,10 +128,40 @@ def order_mandant_markers(db: Session | None) -> list[str]:
     return load_literal_buzzwords(db, "order_mandant", fallback=_DEFAULT_ORDER_MANDANT)
 
 
+def order_hard_markers(db: Session | None) -> list[str]:
+    return load_literal_buzzwords(db, "order_hard", fallback=_DEFAULT_ORDER_HARD)
+
+
+def order_incoming_markers(db: Session | None) -> list[str]:
+    return load_literal_buzzwords(db, "order_incoming_marker", fallback=_DEFAULT_ORDER_INCOMING)
+
+
+def order_outgoing_markers(db: Session | None) -> list[str]:
+    return load_literal_buzzwords(db, "order_outgoing_marker", fallback=_DEFAULT_ORDER_OUTGOING)
+
+
+def order_structural_markers(db: Session | None) -> list[str]:
+    return load_literal_buzzwords(db, "order_structural", fallback=_DEFAULT_ORDER_STRUCTURAL)
+
+
+def order_exclusion_markers(db: Session | None) -> list[str]:
+    return load_literal_buzzwords(db, "order_exclusion", fallback=_DEFAULT_ORDER_EXCLUSION)
+
+
+def order_project_number_patterns(db: Session | None) -> list:
+    return load_regex_buzzwords(db, "order_project_number")
+
+
 __all__ = [
     "load_literal_buzzwords",
     "load_regex_buzzwords",
+    "order_exclusion_markers",
+    "order_hard_markers",
+    "order_incoming_markers",
     "order_mandant_markers",
+    "order_outgoing_markers",
+    "order_project_number_patterns",
+    "order_structural_markers",
     "order_su_header_markers",
     "order_su_signals",
 ]

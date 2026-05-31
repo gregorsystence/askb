@@ -3365,7 +3365,12 @@ def purchase_order_entity_kind_from_item_text(
     *,
     attachment_texts: list[str] | None = None,
 ) -> str:
-    from app.services.matchers.order_buzzwords import order_su_header_markers, order_su_signals
+    from app.services.matchers.order_buzzwords import (
+        order_incoming_markers,
+        order_outgoing_markers,
+        order_su_header_markers,
+        order_su_signals,
+    )
 
     parts = [
         str(getattr(item, "subject", None) or ""),
@@ -3375,14 +3380,20 @@ def purchase_order_entity_kind_from_item_text(
     if attachment_texts:
         parts.extend(str(t or "") for t in attachment_texts if str(t or "").strip())
     text = " ".join(parts).lower()
-    markers = order_su_header_markers(db)
-    marker_hits = sum(1 for marker in markers if marker in text)
-    if marker_hits >= 2:
+    # Outgoing Bestellung (ASKB -> Subunternehmer): strong outgoing markers + ASKB issuer.
+    outgoing_hits = sum(1 for marker in order_outgoing_markers(db) if marker in text)
+    issuer = ("askb anlagenservice" in text) or ("info@askb.eu" in text)
+    if outgoing_hits >= 2 and issuer:
         return "subunternehmer"
+    # Incoming Bestellung (Kunde -> ASKB): incoming markers anchor the customer counterparty.
+    if any(marker in text for marker in order_incoming_markers(db)):
+        return "kunde"
+    # Legacy SU fallbacks (do not let incoming layout markers force subunternehmer above).
     signals = order_su_signals(db)
     if any(token in text for token in signals):
         return "subunternehmer"
-    if "bestellung" in text and any(token in text for token in ("lieferanschrift", "rechnungsanschrift", "leistungszeitraum")):
+    markers = order_su_header_markers(db)
+    if sum(1 for marker in markers if marker in text) >= 2:
         return "subunternehmer"
     return "kunde"
 

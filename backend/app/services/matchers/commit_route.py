@@ -28,6 +28,15 @@ _TIMESHEET_CODES = frozenset(
     }
 )
 
+_ORDER_CODES = frozenset(
+    {
+        "purchase_order",
+        "order",
+        "bestellung",
+        "order_attachment",
+    }
+)
+
 
 def commit_for_doctype(
     db: Session,
@@ -43,6 +52,16 @@ def commit_for_doctype(
     from app.services.matchers.commit_document_other import commit_document_other
 
     code = normalize_doc_type_code(doc_type_code)
+    if code in _ORDER_CODES:
+        from app.services.matchers.commit_order import commit_order_document
+
+        return commit_order_document(
+            db,
+            doc_type_code=code,
+            decision=decision,
+            target=target,
+            user_fields=user_fields,
+        )
     if normalize_storage_table(resolve_storage_data_table(db, code)) == STORAGE_OTHER:
         return commit_document_other(
             db,

@@ -13,6 +13,7 @@ FormFieldType = Literal[
     "boolean",
     "date",
     "select",
+    "lines",
     "readonly",
 ]
 

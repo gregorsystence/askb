@@ -89,6 +89,8 @@ class EmailStageAttachmentRead(BaseModel):
     timesheet_extraction_quality: str | None = None
     timesheet_page_index: int | None = None
     timesheet_page_count: int | None = None
+    order_direction: str | None = None
+    order_bucket: str | None = None
     preview_cache_stale: bool = False
     preview_pdf_available: bool = False
     source_file_path: str | None = None

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from app.forms.invoice_data import MODULE as INVOICE_INCOMING
+from app.forms.order_data import MODULE as ORDER_INCOMING
 from app.forms.schein_data import MODULE as SUBSCHEIN
 from app.forms.add_account_data import MODULE as ADD_ACCOUNT
 from app.forms.add_address_data import MODULE as ADD_ADDRESS
@@ -12,6 +13,7 @@ from app.forms.types import FormModule
 
 _REGISTRY: dict[str, FormModule] = {
     INVOICE_INCOMING.form_code: INVOICE_INCOMING,
+    ORDER_INCOMING.form_code: ORDER_INCOMING,
     SUBSCHEIN.form_code: SUBSCHEIN,
     ADD_ACCOUNT.form_code: ADD_ACCOUNT,
     ADD_ADDRESS.form_code: ADD_ADDRESS,

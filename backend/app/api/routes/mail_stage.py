@@ -151,6 +151,7 @@ from app.services.email_stage import (
     scan_mailbox_stage1,
     confirm_stage_item,
     upsert_invoice_for_stage_attachment,
+    upsert_order_for_stage_attachment,
     upsert_invoice_attachment_for_stage_attachment,
     update_run_status,
     update_stage_item,
@@ -671,7 +672,18 @@ def _build_stage_attachment_list_payload(
     payload["logical_complete_count"] = int(finalize_contract.get("logical_complete_count") or 0)
     payload["logical_complete_total"] = int(finalize_contract.get("logical_complete_total") or 0)
     document_prefill = dict(document_preview.get("prefill") or {})
-    for extra_key in ("document_subtype", "lines", "worker_matches", "worker_entity_id"):
+    for extra_key in (
+        "document_subtype",
+        "lines",
+        "worker_matches",
+        "worker_entity_id",
+        "direction",
+        "bucket",
+        "sender_type",
+        "sender_reference_id",
+        "mandant_id",
+        "construction_site_id",
+    ):
         if document_preview.get(extra_key) is not None:
             document_prefill[extra_key] = document_preview.get(extra_key)
     payload["document_prefill"] = document_prefill
@@ -683,6 +695,8 @@ def _build_stage_attachment_list_payload(
     payload["timesheet_extraction_quality"] = document_preview.get("extraction_quality")
     payload["timesheet_page_index"] = document_preview.get("page_index")
     payload["timesheet_page_count"] = document_preview.get("page_count")
+    payload["order_direction"] = document_preview.get("direction")
+    payload["order_bucket"] = document_preview.get("bucket")
     payload["preview_cache_stale"] = preview_cache_stale
     existing_doc_id = str(payload.get("existing_document_id") or "").strip()
     if existing_doc_id:
@@ -1841,6 +1855,23 @@ def upsert_attachment_invoice(
 ) -> dict:
     try:
         return upsert_invoice_for_stage_attachment(
+            db,
+            attachment_id=attachment_id,
+            payload=payload or {},
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.put("/attachments/{attachment_id}/order", summary="Upsert purchase order metadata for staged attachment")
+def upsert_attachment_order(
+    attachment_id: UUID,
+    payload: dict,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    try:
+        return upsert_order_for_stage_attachment(
             db,
             attachment_id=attachment_id,
             payload=payload or {},

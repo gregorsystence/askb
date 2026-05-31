@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import date
+from decimal import Decimal
 
-from sqlalchemy import BigInteger, Date, ForeignKey, Index, String, Text
+from sqlalchemy import BigInteger, Date, ForeignKey, Index, Numeric, String, Text
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -30,8 +31,16 @@ class DocumentOrder(Base, TimestampMixin, SoftDeleteMixin):
     sender_reference_id: Mapped[str | None] = mapped_column(String(64), nullable=True, index=True)
     mandant_id: Mapped[uuid.UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True, index=True)
     order_number: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    project_number: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
     order_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     contract_number: Mapped[str | None] = mapped_column(String(128), nullable=True, index=True)
+    # Direction is the order flow: ``received`` (customer -> ASKB, bucket kunde) or
+    # ``sent`` (ASKB -> subcontractor, bucket subunternehmer).
+    direction: Mapped[str | None] = mapped_column(String(16), nullable=True, index=True)
+    value_net_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    value_vat_percent: Mapped[Decimal | None] = mapped_column(Numeric(5, 2), nullable=True)
+    value_vat_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
+    value_gross_euro: Mapped[Decimal | None] = mapped_column(Numeric(12, 2), nullable=True)
     service_period_start: Mapped[date | None] = mapped_column(Date, nullable=True)
     service_period_end: Mapped[date | None] = mapped_column(Date, nullable=True)
     construction_site_id: Mapped[uuid.UUID | None] = mapped_column(

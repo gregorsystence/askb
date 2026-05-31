@@ -68,6 +68,47 @@ _TRANSACTION_KEYWORDS = ("soll", "haben", "saldo", "umsatz", "buchung")
 _BANK_KEYWORDS = ("sparkasse", "volksbank", "deutsche bank", "commerzbank", "santander", "ing-diba", "postbank")
 _POSITION_KEYWORDS = ("positionsliste", "artikel", "menge", "stück", "pos.", "line item", "quantity")
 
+# Bestellung delineation markers. Mirrored in DB buzzwords (order_incoming_marker /
+# order_outgoing_marker / order_exclusion) which order_bool consumes; the arbitrator is
+# the frozen signal layer and cannot load the DB, so the constants live here too.
+_ORDER_INCOMING_MARKERS = (
+    "einkäufer",
+    "einkaeufer",
+    "ihre lieferantennummer",
+    "unsere kundennummer",
+    "incoterms",
+    "einkaufsbedingungen",
+    "lieferantenanschrift",
+)
+_ORDER_OUTGOING_MARKERS = (
+    "vertragsnummer",
+    "leistungsbeschreibung",
+    "nachunternehmer",
+    "bestellbetrag",
+    "regiestunden",
+)
+_ORDER_ISSUER_MARKERS = ("askb anlagenservice", "info@askb.eu")
+_ORDER_EXCLUSION_HEADERS = ("auftragsbestätigung", "auftragsbestaetigung", "lieferschein")
+_ORDER_HARD_LABELS = ("bestellung", "bestellnummer", "bestell-nr", "bestell nr", "purchase order")
+_ORDER_DE_NR_PATTERN = re.compile(r"\b(?:\d{9}-\d{9}-\d{3}|DE\d{2}-\d{3}-\d{3})\b", re.IGNORECASE)
+_ORDER_NR_LOOSE_PATTERN = re.compile(r"bestell(?:ung|nummer|[-\s]?nr\.?)\s+([A-Z0-9][A-Z0-9/.\-]{3,})", re.IGNORECASE)
+# Generic order structure markers (cover the IFT layout with techn./kaufm. Ansprechpartner
+# and Beleg-Datum instead of Einkäufer/Lieferantennummer).
+_ORDER_STRUCTURAL_MARKERS = (
+    "lieferanschrift",
+    "rechnungsanschrift",
+    "liefertermin",
+    "leistungszeitraum",
+    "projekt-nr",
+    "projektnr",
+    "projekt :",
+    "e-preis",
+    "g-preis",
+    "ansprechpartner",
+    "beleg-datum",
+    "zahlungsbedingungen",
+)
+
 
 _INVOICE_ATTACHMENT_NAME_PATTERN = re.compile(r"anhang.*rg[-_]?nr|anhang_rg", re.IGNORECASE)
 _INVOICE_ATTACHMENT_TEXT_PATTERN = re.compile(r"anhang\s+zur\s+rechnung", re.IGNORECASE)
@@ -144,6 +185,54 @@ def _transaction_table_detected(text: str) -> bool:
         return False
     dates = _DATE_LINE_PATTERN.findall(text)
     return len(dates) >= 3
+
+
+def _order_header_direction(text: str) -> str | None:
+    """High-precision Bestellung gate covering BOTH layouts.
+
+    Returns ``"received"`` (customer -> ASKB) or ``"sent"`` (ASKB -> subcontractor)
+    when the document is unambiguously a purchase order, else ``None``. Designed to
+    beat the generic invoice/amount-cluster signal WITHOUT swallowing real invoices,
+    Auftragsbestätigungen, Lieferscheine or timesheets.
+    """
+    if not _has_any(text, _ORDER_HARD_LABELS):
+        return None
+    # A dominant Auftragsbestätigung / Lieferschein TITLE is NOT a Bestellung. Check only the
+    # header region: orders frequently mention "Auftragsbestätigungen: ..." / "...lieferscheine@"
+    # as instruction/email lines deep in the body, which must not exclude them.
+    head = text[:280].lower()
+    if _has_any(head, _ORDER_EXCLUSION_HEADERS):
+        return None
+    # A real invoice number (Rechnungsnummer/Faktura) means this is an invoice, not an order.
+    # Orders only mention "Rechnungsanschrift" / "Rechnungen an ..." (no number).
+    if _INVOICE_NR_PATTERN.search(text) or _FS_INVOICE_PATTERN.search(text) or _FV_INVOICE_PATTERN.search(text):
+        return None
+    order_number = bool(
+        _ORDER_NR_PATTERN.search(text)
+        or _ORDER_DE_NR_PATTERN.search(text)
+        or _ORDER_NR_LOOSE_PATTERN.search(text)
+    )
+    if not order_number:
+        return None
+    incoming = sum(1 for m in _ORDER_INCOMING_MARKERS if m in text)
+    outgoing = sum(1 for m in _ORDER_OUTGOING_MARKERS if m in text)
+    issuer = _has_any(text, _ORDER_ISSUER_MARKERS)
+    structural = sum(1 for m in _ORDER_STRUCTURAL_MARKERS if m in text)
+    # Outgoing (ASKB -> subcontractor): own issuer header + outgoing markers.
+    if outgoing >= 2 and issuer:
+        return "sent"
+    # Incoming (customer -> ASKB): explicit incoming markers ...
+    if incoming >= 1:
+        return "received"
+    # ... or a generic order structure (covers IFT-style layout without Einkäufer label).
+    if structural >= 2:
+        return "received"
+    # Highly specific customer-PO number formats (9-9-3 Exyte / DE-NN-NNN-NNN) combined with
+    # the hard order label and no invoice number are unambiguous Bestellungen even when the
+    # sparse header carries no explicit direction marker (e.g. Terminplan-Ergänzung).
+    if _ORDER_DE_NR_PATTERN.search(text):
+        return "received"
+    return None
 
 
 def _invoice_signal_winner(
@@ -240,6 +329,14 @@ def arbitrate_doc_type_signals(
                     reasons.append("rg_filename_invoice_signal")
                     return "subcontractor_invoice", reasons
 
+    # Strong Bestellung header wins over the generic invoice/amount-cluster signal.
+    # Orders carry amounts (Nettobetrag/E-Preis/G-Preis) and the literal
+    # "Rechnungsanschrift"/"Rechnungen an ...", which would otherwise be read as invoice.
+    order_direction = _order_header_direction(text)
+    if order_direction:
+        reasons.append(f"order_strong_header_{order_direction}")
+        return "purchase_order", reasons
+
     invoice_code, invoice_reasons = _invoice_signal_winner(
         text,
         sender=sender,
@@ -281,6 +378,12 @@ def arbitrate_doc_type_signals(
         return _timesheet_doc_type(entity_kind), reasons
 
     if order_label and order_number and not invoice_cluster:
+        # A dominant Auftragsbestätigung / Lieferschein TITLE in the header is NOT a
+        # Bestellung (they reference order numbers too). Apply the same head-only
+        # exclusion as the strong order gate so the weak fallback cannot swallow them.
+        if _has_any(text[:280].lower(), _ORDER_EXCLUSION_HEADERS):
+            reasons.append("order_signal_excluded_ab_or_lieferschein_header")
+            return None, reasons
         if position_list or order_label:
             reasons.append("order_signal_label_and_number")
             return "purchase_order", reasons

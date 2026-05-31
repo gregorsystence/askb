@@ -15,6 +15,7 @@ from app.models.document_invoice_attachment import DocumentInvoiceAttachment
 from app.models.document_invoice_wrong import DocumentInvoiceWrong
 from app.models.document_bank_statement import DocumentBankStatement
 from app.models.document_order import DocumentOrder
+from app.models.document_order_line import DocumentOrderLine
 from app.models.document_timesheet import DocumentTimesheet
 from app.models.document_timesheet_line import DocumentTimesheetLine
 from app.models.document_value_buzzword import DocumentValueBuzzword
@@ -76,6 +77,7 @@ __all__ = [
     "DocumentInvoiceWrong",
     "DocumentBankStatement",
     "DocumentOrder",
+    "DocumentOrderLine",
     "DocumentTimesheet",
     "DocumentTimesheetLine",
     "DocumentValueBuzzword",

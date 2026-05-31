@@ -1146,6 +1146,32 @@ TIMESHEET_PREFILL_FIELDS = [
     "notes",
 ]
 
+ORDER_PREFILL_FIELDS = [
+    "order_number",
+    "project_number",
+    "contract_number",
+    "order_date",
+    "service_period_start",
+    "service_period_end",
+    "value_net_euro",
+    "value_vat_percent",
+    "value_vat_euro",
+    "value_gross_euro",
+    "auftraggeber_company",
+    "auftraggeber_street",
+    "auftraggeber_hausnr",
+    "auftraggeber_plz",
+    "auftraggeber_city",
+    "auftraggeber_country",
+    "auftragnehmer_company",
+    "auftragnehmer_street",
+    "auftragnehmer_hausnr",
+    "auftragnehmer_plz",
+    "auftragnehmer_city",
+    "auftragnehmer_country",
+    "notes",
+]
+
 DOC_TYPE_EXTRACTION_PROMPTS: dict[str, str] = {
     "invoice": (
         "Extrahiere Rechnungsfelder als JSON. Keys: "
@@ -1323,6 +1349,67 @@ def _llm_extract_by_doc_type(
     }
 
 
+def _order_bucket_for(direction: str | None, sender_type: str | None) -> str:
+    """Storage/UX bucket: subunternehmer for outgoing, kunde for incoming."""
+    if str(sender_type or "").strip().lower() == "subunternehmer":
+        return "subunternehmer"
+    if str(direction or "").strip().lower() == "sent":
+        return "subunternehmer"
+    return "kunde"
+
+
+def build_attachment_order_preview(item: MailStageItem, attachment: MailStageAttachment) -> dict[str, Any]:
+    """Standalone Bestellung preview (invoice-derived, with position lines).
+
+    Reads the DB-resolved ``order_extraction`` persisted during analysis (direction,
+    numbers, amounts, party blocks, lines) and overlays manual edits. No DB session
+    required, mirroring the timesheet preview contract.
+    """
+    del item
+    features = dict(attachment.extracted_features or {})
+    manual = dict(features.get("order_meta_manual") or {})
+    extraction = features.get("order_extraction") if isinstance(features.get("order_extraction"), dict) else {}
+
+    def _pick(key: str) -> Any:
+        if manual.get(key) is not None and str(manual.get(key)).strip() != "":
+            return manual.get(key)
+        return extraction.get(key)
+
+    prefill = {key: _pick(key) for key in ORDER_PREFILL_FIELDS}
+    normalized = {
+        key: (str(value).strip() or None) if value is not None else None
+        for key, value in prefill.items()
+    }
+    fillable_fields = [key for key in ORDER_PREFILL_FIELDS if str(normalized.get(key) or "").strip()]
+
+    manual_lines = manual.get("lines") if isinstance(manual.get("lines"), list) else None
+    extraction_lines = extraction.get("lines") if isinstance(extraction.get("lines"), list) else []
+    lines = manual_lines if manual_lines is not None else extraction_lines
+
+    direction = manual.get("direction") or extraction.get("direction")
+    sender_type = extraction.get("sender_type")
+    bucket = _order_bucket_for(direction, sender_type)
+
+    typed_extract = features.get("typed_extraction") if isinstance(features.get("typed_extraction"), dict) else {}
+    return {
+        "prefill": normalized,
+        "fillable_fields": fillable_fields,
+        "fillable_count": len(fillable_fields),
+        "fillable_total": len(ORDER_PREFILL_FIELDS),
+        "language_detected": features.get("language_detected"),
+        "doc_type_confidence": features.get("doc_type_confidence"),
+        "required_missing": list(typed_extract.get("missing_required") or features.get("required_missing") or []),
+        "validation_flags": list(typed_extract.get("validation_flags") or features.get("validation_flags") or []),
+        "direction": direction,
+        "bucket": bucket,
+        "sender_type": sender_type,
+        "sender_reference_id": extraction.get("sender_reference_id"),
+        "mandant_id": extraction.get("mandant_id"),
+        "construction_site_id": extraction.get("construction_site_id"),
+        "lines": lines or [],
+    }
+
+
 def build_attachment_document_preview(item: MailStageItem, attachment: MailStageAttachment) -> dict[str, Any]:
     features = dict(attachment.extracted_features or {})
     manual = dict(features.get("document_meta_manual") or {})
@@ -1336,6 +1423,9 @@ def build_attachment_document_preview(item: MailStageItem, attachment: MailStage
             or ""
         ).strip()
     )
+    if doc_type == "purchase_order":
+        return build_attachment_order_preview(item, attachment)
+
     if doc_type in {"subcontractor_timesheet", "customer_timesheet"}:
         accepted: dict[str, Any] = {}
         try:
@@ -8397,6 +8487,49 @@ def _refresh_attachment_preview_cache(
                     "needs_vision": (not lines) or (not worker_entity_id),
                     "extraction_quality": extraction_quality,
                 }
+            elif code == "purchase_order":
+                # Persist DB-resolved direction/numbers/amounts/parties/lines so the
+                # order preview + Stage-1 list work without a DB session.
+                accepted = _attachment_matcher_accepted_fields(
+                    item=item,
+                    att=att,
+                    doc_type_code=route_code,
+                    db=db,
+                )
+                order_lines = accepted.get("lines") if isinstance(accepted.get("lines"), list) else []
+                features["order_extraction"] = {
+                    key: accepted.get(key)
+                    for key in (
+                        "order_number",
+                        "project_number",
+                        "contract_number",
+                        "order_date",
+                        "service_period_start",
+                        "service_period_end",
+                        "value_net_euro",
+                        "value_vat_percent",
+                        "value_vat_euro",
+                        "value_gross_euro",
+                        "direction",
+                        "sender_type",
+                        "sender_reference_id",
+                        "mandant_id",
+                        "construction_site_id",
+                        "auftraggeber_company",
+                        "auftraggeber_street",
+                        "auftraggeber_hausnr",
+                        "auftraggeber_plz",
+                        "auftraggeber_city",
+                        "auftraggeber_country",
+                        "auftragnehmer_company",
+                        "auftragnehmer_street",
+                        "auftragnehmer_hausnr",
+                        "auftragnehmer_plz",
+                        "auftragnehmer_city",
+                        "auftragnehmer_country",
+                    )
+                }
+                features["order_extraction"]["lines"] = order_lines
             features["document_preview_cached"] = build_attachment_document_preview(item, att)
     except Exception:
         logger.exception(
@@ -10864,8 +10997,14 @@ def _order_field_builder(accepted: dict[str, Any], suggestion: dict[str, Any]) -
     _ = suggestion
     out: dict[str, Any] = {
         "order_number": accepted.get("order_number"),
+        "project_number": accepted.get("project_number"),
         "order_date": accepted.get("order_date"),
         "contract_number": accepted.get("contract_number"),
+        "direction": accepted.get("direction"),
+        "value_net_euro": accepted.get("value_net_euro"),
+        "value_vat_percent": accepted.get("value_vat_percent"),
+        "value_vat_euro": accepted.get("value_vat_euro"),
+        "value_gross_euro": accepted.get("value_gross_euro"),
         "service_period_start": accepted.get("service_period_start"),
         "service_period_end": accepted.get("service_period_end"),
         "construction_site_id": accepted.get("construction_site_id"),
@@ -10876,6 +11015,24 @@ def _order_field_builder(accepted: dict[str, Any], suggestion: dict[str, Any]) -
     if accepted.get("notes"):
         out["notes"] = accepted.get("notes")
     return out
+
+
+def _order_after_upsert(
+    db: Session,
+    *,
+    row: DocumentOrder,
+    item: MailStageItem | None = None,
+    bucket: str | None = None,
+    accepted: dict[str, Any] | None = None,
+) -> None:
+    """Persist order position lines (delegated to commit_order) then mark the
+    SharePoint copy pending — keeps line persistence symmetric with commit_order."""
+    lines = (accepted or {}).get("lines")
+    if isinstance(lines, list) and lines:
+        from app.services.matchers.commit_order import _persist_order_lines
+
+        _persist_order_lines(db, order_row=row, lines=lines)
+    _mark_order_sharepoint_pending(db, row=row, item=item, bucket=bucket, accepted=accepted)
 
 
 def _order_notes_dict(row: DocumentOrder) -> dict[str, Any]:
@@ -11234,13 +11391,27 @@ def _sync_contract_documents_from_stage_item(
     )
 
 
+def _order_direction_bucket(attachments: list[MailStageAttachment]) -> str | None:
+    """Prefer the document-extracted direction for the storage bucket:
+    received (Kunde -> ASKB) -> ``kunde``, sent (ASKB -> Subunternehmer) -> ``subunternehmer``."""
+    for att in attachments or []:
+        feats = att.extracted_features or {}
+        direction = str((feats.get("order_extraction") or {}).get("direction") or "").strip().lower()
+        if direction == "received":
+            return "kunde"
+        if direction == "sent":
+            return "subunternehmer"
+    return None
+
+
 def _sync_order_documents_from_stage_item(
     db: Session,
     *,
     item: MailStageItem,
     attachments: list[MailStageAttachment],
 ) -> None:
-    bucket = order_bucket_for_entity_kind(item.entity_kind)
+    # Direction-aware bucket first (document SoT), entity-kind as fallback.
+    bucket = _order_direction_bucket(attachments) or order_bucket_for_entity_kind(item.entity_kind)
     _sync_typed_storage_documents_from_stage_item(
         db,
         item=item,
@@ -11252,7 +11423,7 @@ def _sync_order_documents_from_stage_item(
         bucket=bucket,
         field_builder=_order_field_builder,
         preferred_name_builder=_build_order_preferred_name,
-        after_upsert=_mark_order_sharepoint_pending,
+        after_upsert=_order_after_upsert,
     )
 
 
@@ -14034,6 +14205,66 @@ def reply_mailbox_message(
         attachments=attachments or None,
     )
     return {"status": "sent", "email_id": email.id, "message": None}
+
+
+def _normalize_order_meta(data: dict[str, Any]) -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    for key in ORDER_PREFILL_FIELDS:
+        value = data.get(key)
+        if value is None:
+            continue
+        text_value = str(value).strip()
+        meta[key] = text_value or None
+    direction = str(data.get("direction") or "").strip().lower()
+    if direction in {"received", "sent"}:
+        meta["direction"] = direction
+    lines = data.get("lines")
+    if isinstance(lines, list):
+        clean_lines: list[dict[str, Any]] = []
+        for idx, raw in enumerate(lines, start=1):
+            if not isinstance(raw, dict):
+                continue
+            entry = {k: raw.get(k) for k in (
+                "position", "description", "quantity", "unit",
+                "delivery_date", "unit_price", "total_price",
+            ) if str(raw.get(k) or "").strip()}
+            if entry:
+                entry["line_no"] = int(raw.get("line_no") or idx)
+                clean_lines.append(entry)
+        meta["lines"] = clean_lines
+    return meta
+
+
+def upsert_order_for_stage_attachment(
+    db: Session,
+    *,
+    attachment_id: UUID,
+    payload: dict[str, Any],
+) -> dict[str, Any]:
+    """Persist manual Bestellung edits (order_meta_manual) + refresh the preview.
+
+    Commit to ``documents_orders`` happens later via ``commit_for_doctype`` in the
+    batch commit flow; this only stores user overrides so they survive and feed the
+    preview/commit.
+    """
+    att = db.get(MailStageAttachment, attachment_id)
+    if not att or att.deleted_at is not None:
+        raise ValueError("Attachment not found")
+    item = db.get(MailStageItem, att.mail_stage_item_id)
+    if not item or item.deleted_at is not None:
+        raise ValueError("Stage item not found")
+    features = dict(att.extracted_features or {})
+    features["order_meta_manual"] = _normalize_order_meta(payload or {})
+    meta_code = str(payload.get("document_type_code") or payload.get("classification_type") or "").strip()
+    if meta_code:
+        att.extracted_classification = meta_code
+        features["classification_hint"] = meta_code
+    att.extracted_features = features
+    _refresh_attachment_preview_cache(db, item=item, att=att)
+    _recompute_item_classification_aggregate(db, item)
+    db.commit()
+    db.refresh(att)
+    return {"ok": True, "preview": build_attachment_order_preview(item, att)}
 
 
 def upsert_invoice_for_stage_attachment(

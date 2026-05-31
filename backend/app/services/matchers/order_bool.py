@@ -8,9 +8,12 @@ from datetime import date
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.models.construction_site import ConstructionSite
 from app.models.document_value_buzzword import DocumentValueBuzzword
-from app.services.matchers.order_buzzwords import load_literal_buzzwords, load_regex_buzzwords
+from app.services.matchers.order_buzzwords import (
+    load_literal_buzzwords,
+    load_regex_buzzwords,
+    order_project_number_patterns,
+)
 from app.services.matchers.types import Decision, InputContext
 
 _ORDER_LABELS_FALLBACK = (
@@ -41,6 +44,10 @@ _SERVICE_PERIOD_PATTERN = re.compile(
 )
 _CONTRACT_NR_PATTERN = re.compile(
     r"vertragsnummer\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{1,})",
+    re.IGNORECASE,
+)
+_PROJECT_NR_FALLBACK_PATTERN = re.compile(
+    r"projekt[-\s]?nr\.?\s*[:#\-]?\s*([A-Z0-9][A-Z0-9/.\-]{2,})",
     re.IGNORECASE,
 )
 _POSITION_PATTERN = re.compile(
@@ -142,48 +149,12 @@ def _order_type_labels(db: Session | None) -> list[str]:
     return list(dict.fromkeys([*labels, *_ORDER_LABELS_FALLBACK]))
 
 
-def _extract_section(text: str, start_markers: list[str], end_markers: list[str]) -> str | None:
-    lower = text.lower()
-    start_idx = -1
-    start_len = 0
-    for marker in start_markers:
-        token = str(marker or "").strip().lower()
-        if not token:
-            continue
-        idx = lower.find(token)
-        if idx >= 0 and (start_idx < 0 or idx < start_idx):
-            start_idx = idx
-            start_len = len(token)
-    if start_idx < 0:
-        return None
-    tail = text[start_idx + start_len :]
-    tail_lower = tail.lower()
-    end_idx = len(tail)
-    for marker in end_markers:
-        token = str(marker or "").strip().lower()
-        if not token:
-            continue
-        idx = tail_lower.find(token)
-        if idx > 0:
-            end_idx = min(end_idx, idx)
-    block = re.sub(r"\s+", " ", tail[:end_idx]).strip(" ,;:\n")
-    return block or None
-
-
-def _extract_subcontractor_block(text: str, db: Session | None) -> str | None:
-    lower = text.lower()
-    bestell_idx = lower.find("bestellung")
-    if bestell_idx <= 0:
-        return None
-    header = text[:bestell_idx]
-    kemberg_idx = lower.rfind("kemberg", 0, bestell_idx)
-    if kemberg_idx >= 0:
-        block = header[kemberg_idx + len("kemberg") :].strip()
-        if block:
-            return re.sub(r"\s+", " ", block).strip()
-    lines = [ln.strip() for ln in header.splitlines() if ln.strip()]
-    if len(lines) >= 2:
-        return " ".join(lines[-4:])
+def _project_number_from_text(text: str, db: Session | None) -> str | None:
+    for pattern in (*order_project_number_patterns(db), _PROJECT_NR_FALLBACK_PATTERN):
+        for match in pattern.finditer(text):
+            candidate = (match.group(1) if match.lastindex else match.group(0)).strip()
+            if candidate and re.search(r"\d", candidate):
+                return candidate
     return None
 
 
@@ -221,56 +192,6 @@ def _service_period_from_text(text: str, db: Session | None) -> tuple[date | Non
     return None, None
 
 
-def _normalize_site_token(value: str | None) -> str:
-    return re.sub(r"[^a-z0-9]+", "", str(value or "").lower())
-
-
-def _find_construction_site(
-    db: Session,
-    *,
-    customer_id: str | None,
-    delivery_text: str,
-) -> tuple[ConstructionSite | None, dict[str, str | None]]:
-    if not customer_id:
-        return None, {"extracted_delivery_hint": delivery_text[:500]}
-    try:
-        from uuid import UUID
-
-        customer_uuid = UUID(str(customer_id))
-    except ValueError:
-        return None, {"extracted_delivery_hint": delivery_text[:500]}
-
-    sites = db.execute(
-        select(ConstructionSite).where(
-            ConstructionSite.customer_id == customer_uuid,
-            ConstructionSite.deleted_at.is_(None),
-        )
-    ).scalars().all()
-    if not sites:
-        return None, {"extracted_delivery_hint": delivery_text[:500]}
-
-    delivery_norm = _normalize_site_token(delivery_text)
-    best: ConstructionSite | None = None
-    best_score = 0
-    for site in sites:
-        score = 0
-        name_norm = _normalize_site_token(site.name)
-        addr_norm = _normalize_site_token(site.address)
-        if name_norm and name_norm in delivery_norm:
-            score += 4
-        if addr_norm and len(addr_norm) >= 8 and addr_norm in delivery_norm:
-            score += 3
-        for token in re.findall(r"[a-z0-9]{5,}", delivery_norm):
-            if token in name_norm or token in addr_norm:
-                score += 1
-        if score > best_score:
-            best_score = score
-            best = site
-    if best is not None and best_score >= 3:
-        return best, {"extracted_delivery_hint": delivery_text[:500]}
-    return None, {"extracted_delivery_hint": delivery_text[:500], "suggested_construction_site": delivery_text[:500]}
-
-
 def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
     decision = Decision(doc_type_code=ctx.doc_type_code or "purchase_order")
     text = ctx.text_german or ctx.text_original or ""
@@ -293,9 +214,13 @@ def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
 
     order_number = None
     for pattern in _load_order_nr_patterns(db):
-        nr_match = pattern.search(text)
-        if nr_match:
-            order_number = nr_match.group(1).strip() if nr_match.lastindex else nr_match.group(0).strip()
+        for nr_match in pattern.finditer(text):
+            candidate = (nr_match.group(1) if nr_match.lastindex else nr_match.group(0)).strip()
+            # An order number must contain a digit (guards "po" matching inside "Position").
+            if candidate and re.search(r"\d", candidate):
+                order_number = candidate
+                break
+        if order_number:
             break
     decision.add_node(
         name="order_number_detected",
@@ -366,83 +291,94 @@ def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
     if period_end:
         decision.accepted_fields["service_period_end"] = period_end.isoformat()
 
+    project_number = _project_number_from_text(text, db)
+    decision.add_node(
+        name="order_project_number_detected",
+        value=bool(project_number),
+        reason_code="order_project_number_match" if project_number else "order_project_number_missing",
+        confidence=0.62 if project_number else 0.0,
+        detail=project_number,
+    )
+    if project_number:
+        decision.accepted_fields["project_number"] = project_number
+
+    # Amounts: reuse the invoice amount breakdown (orders carry Nettobetrag/USt/Brutto).
+    from app.services.matchers.invoice_bool import extract_invoice_amount_breakdown
+
+    amount_breakdown = extract_invoice_amount_breakdown(text, db=db) if has_text else {}
+    amount_field_map = {
+        "gross": "value_gross_euro",
+        "net": "value_net_euro",
+        "vat": "value_vat_euro",
+        "vat_percent": "value_vat_percent",
+    }
+    amount_hit = False
+    for breakdown_key, field_key in amount_field_map.items():
+        value = amount_breakdown.get(breakdown_key)
+        if value is not None and str(value).strip() != "":
+            decision.accepted_fields[field_key] = str(value)
+            amount_hit = True
+    decision.add_node(
+        name="order_amounts_detected",
+        value=amount_hit,
+        reason_code="order_amounts_match" if amount_hit else "order_amounts_missing",
+        confidence=0.6 if amount_hit else 0.0,
+    )
+
+    # Position lines (isolated extractor; same keys as DocumentOrderLine).
+    from app.services.matchers.order_lines_extract import extract_order_lines_from_text
+
+    lines = extract_order_lines_from_text(text)
+    decision.add_node(
+        name="order_lines_detected",
+        value=bool(lines),
+        reason_code="order_lines_match" if lines else "order_lines_missing",
+        confidence=0.55 if lines else 0.0,
+        detail=str(len(lines)) if lines else None,
+    )
+    if lines:
+        decision.accepted_fields["lines"] = lines
+
     notes_meta: dict[str, str] = {}
 
+    # Direction (received/sent) + content-based party resolution + DB-fill (UUID-referenced).
+    from app.services.matchers.order_parties import detect_direction, resolve_order_parties
+
+    direction = detect_direction(text, db)
+    decision.add_node(
+        name="order_direction_detected",
+        value=bool(direction),
+        reason_code=f"order_direction_{direction}" if direction else "order_direction_unknown",
+        confidence=0.7 if direction else 0.0,
+        detail=direction,
+    )
+    if direction:
+        decision.accepted_fields["direction"] = direction
+
     if db is not None:
-        from app.services.matchers.invoice_bool import (
-            find_best_contractor_by_invoice_text,
-            find_best_customer_by_invoice_text,
-            find_best_mandant_by_invoice_text,
-        )
-
-        delivery_markers = load_literal_buzzwords(db, "order_delivery_section", fallback=("lieferanschrift",))
-        billing_markers = load_literal_buzzwords(db, "order_billing_section", fallback=("rechnungsanschrift",))
-        delivery_block = _extract_section(text, delivery_markers, billing_markers)
-        billing_block = _extract_section(
-            text,
-            billing_markers,
-            ["beschreibung", "leistungsbeschreibung", "bestellbetrag", "leistungszeitraum"],
-        )
-
-        subcontractor_block = _extract_subcontractor_block(text, db)
-        contractor_text = subcontractor_block or text
-        contractor, contractor_meta = find_best_contractor_by_invoice_text(db, invoice_text=contractor_text)
-        if contractor is not None:
-            contractor_id = str(getattr(contractor, "id", "") or "")
-            label = str(
-                getattr(contractor, "contractor_name", None)
-                or getattr(contractor, "contractor_company", None)
-                or contractor_id
-            )
+        parties = resolve_order_parties(db, text=text, direction=direction)
+        for node_name, confidence, detail in parties.get("nodes", []):
             decision.add_node(
-                name="subcontractor_order_match",
+                name=node_name,
                 value=True,
-                reason_code="subcontractor_order_text_match",
-                confidence=float(contractor_meta.get("score") or 0.7),
-                detail=label,
+                reason_code=f"{node_name}_text",
+                confidence=float(confidence),
+                detail=detail,
             )
-            if contractor_id:
-                decision.accepted_fields["sender_reference_id"] = contractor_id
-                decision.accepted_fields["sender_type"] = "subunternehmer"
-
-        mandant_text = billing_block or text
-        mandant, mandant_meta = find_best_mandant_by_invoice_text(db, invoice_text=mandant_text)
-        if mandant is not None:
-            mandant_id = str(getattr(mandant, "id", "") or "")
-            decision.add_node(
-                name="order_mandant_match",
-                value=True,
-                reason_code="order_mandant_text_match",
-                confidence=float(mandant_meta.get("score") or 0.7),
-                detail=str(getattr(mandant, "company_name", None) or mandant_id),
-            )
-            if mandant_id:
-                decision.accepted_fields["mandant_id"] = mandant_id
-        if billing_block:
-            notes_meta["extracted_billing_hint"] = billing_block[:500]
-
-        if delivery_block:
-            customer, customer_meta = find_best_customer_by_invoice_text(db, invoice_text=delivery_block)
-            customer_id = str(getattr(customer, "id", "") or "") if customer is not None else None
-            if customer is not None:
-                decision.add_node(
-                    name="order_delivery_customer_match",
-                    value=True,
-                    reason_code="order_delivery_customer_text_match",
-                    confidence=float(customer_meta.get("score") or 0.65),
-                    detail=str(getattr(customer, "company_name", None) or customer_id),
-                )
-            site, site_meta = _find_construction_site(db, customer_id=customer_id, delivery_text=delivery_block)
-            notes_meta.update({k: v for k, v in site_meta.items() if v})
-            if site is not None:
-                decision.add_node(
-                    name="order_construction_site_match",
-                    value=True,
-                    reason_code="order_construction_site_text_match",
-                    confidence=0.72,
-                    detail=str(site.name),
-                )
-                decision.accepted_fields["construction_site_id"] = str(site.id)
+        if parties.get("mandant_id"):
+            decision.accepted_fields["mandant_id"] = parties["mandant_id"]
+        if parties.get("sender_type"):
+            decision.accepted_fields["sender_type"] = parties["sender_type"]
+        if parties.get("sender_reference_id"):
+            decision.accepted_fields["sender_reference_id"] = parties["sender_reference_id"]
+        if parties.get("construction_site_id"):
+            decision.accepted_fields["construction_site_id"] = parties["construction_site_id"]
+        for block_key in ("auftraggeber", "auftragnehmer"):
+            block = parties.get(block_key) or {}
+            for sub_key, sub_val in block.items():
+                if str(sub_val or "").strip():
+                    decision.accepted_fields[f"{block_key}_{sub_key}"] = str(sub_val)
+        notes_meta.update({k: v for k, v in (parties.get("notes_meta") or {}).items() if v})
 
     if notes_meta:
         decision.accepted_fields["notes"] = json.dumps(notes_meta, ensure_ascii=False)
