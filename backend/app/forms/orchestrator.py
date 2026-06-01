@@ -13,6 +13,13 @@ from sqlalchemy.orm import Session
 from app.forms.master_data_batch import run_step7_for_stage_item as _run_step7
 from app.forms.types import FormContext, SubmitPlan
 from app.models.banking_account import BankingAccount
+from app.services.address_validation import (
+    is_plausible_city,
+    is_plausible_country,
+    is_plausible_house_number,
+    is_plausible_postal_code,
+    is_plausible_street,
+)
 from app.models.contractor import Contractor
 from app.models.contractor_contact import ContractorContact
 from app.models.customer import Customer
@@ -89,10 +96,23 @@ def _handle_entity_address_upsert(db: Session, payload: dict[str, Any]) -> dict[
     if row is None or getattr(row, "deleted_at", None) is not None:
         return {"status": "failed", "reason": "entity_not_found"}
 
+    _PLAUSIBILITY_GUARDS = {
+        "street": is_plausible_street,
+        "house_number": is_plausible_house_number,
+        "postal_code": is_plausible_postal_code,
+        "city": is_plausible_city,
+        "country": is_plausible_country,
+    }
+
     updated: list[str] = []
+    skipped: list[str] = []
     for key in ("street", "house_number", "postal_code", "city", "country"):
         value = _trim(fields.get(key))
         if not value:
+            continue
+        guard = _PLAUSIBILITY_GUARDS.get(key)
+        if guard and not guard(value):
+            skipped.append(f"{key}:implausible")
             continue
         column = f"{prefix}{key}"
         if not hasattr(row, column):
@@ -102,7 +122,13 @@ def _handle_entity_address_upsert(db: Session, payload: dict[str, Any]) -> dict[
             setattr(row, column, value)
             updated.append(column)
     db.flush()
-    return {"status": "ok", "owner_kind": owner_kind, "entity_id": str(owner_id), "updated": updated}
+    return {
+        "status": "ok",
+        "owner_kind": owner_kind,
+        "entity_id": str(owner_id),
+        "updated": updated,
+        "skipped": skipped,
+    }
 
 
 def _handle_contact_data_upsert(db: Session, payload: dict[str, Any]) -> dict[str, Any]:

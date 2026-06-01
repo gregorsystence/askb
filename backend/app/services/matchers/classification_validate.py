@@ -182,6 +182,8 @@ _INVOICE_AMOUNT_LABELS = (
     "kwota",
     "do zapłaty",
     "do zaplaty",
+    "betrag",
+    "gesamtbetrag",
 )
 _CURRENCY_AMOUNT_PATTERN = re.compile(
     r"\d[\d\s.,]{2,}\s*(?:eur|pln|€|zł|zl)\b",
@@ -196,6 +198,17 @@ _RACHUNEK_EXCLUDE_PATTERN = re.compile(
     r"(?:na\s+w[l\u0142]asny\s+rachunek|dzia[lł]alno[śćsc]\s+na\s+w[l\u0142]asny\s+rachunek|osoba\s+prowadz[aą]ca\s+dzia[lł]alno[śćsc]\s+na\s+w[l\u0142]asny\s+rachunek|rachun(?:ek|ku)\s+bankow|numer\s+rachunku|nr\s+rachunku)",
     re.IGNORECASE,
 )
+_IBAN_PATTERN = re.compile(r"\b[A-Z]{2}\d{2}[\dA-Z]{4,30}\b")
+
+
+def _has_iban(blob: str) -> bool:
+    """Return True if the text contains what looks like an IBAN.
+
+    Subcontractor A1 forms never contain IBANs; invoices almost always do.
+    """
+    return bool(_IBAN_PATTERN.search(blob.upper()))
+
+
 _A1_STRONG_SIGNAL_PATTERNS = (
     r"\bformular\s*a1\b",
     r"\ba1[-\s]?bescheinigung\b",
@@ -326,7 +339,8 @@ def _looks_like_invoice_document(blob: str) -> bool:
     polish_invoice_party = ("sprzedawca" in normalized and "nabywca" in normalized) or (
         "nip" in normalized and ("sprzedawca" in normalized or "nabywca" in normalized)
     )
-    return has_invoice_number or has_amount_cluster or polish_invoice_party
+    has_iban = _has_iban(normalized)
+    return has_invoice_number or has_amount_cluster or polish_invoice_party or has_iban
 
 
 def _has_invoice_structural_markers(blob: str) -> bool:
@@ -419,6 +433,8 @@ def validate_classification_candidate(
             reasons.append("counter_validation:a1_invoice_conflict")
         if _has_invoice_structural_markers(blob):
             reasons.append("counter_validation:a1_invoice_structure_conflict")
+        if _has_iban(blob):
+            reasons.append("counter_validation:a1_has_iban_payment_signal")
         if reasons:
             return None, reasons
 

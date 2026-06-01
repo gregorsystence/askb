@@ -15,7 +15,6 @@ Usage:
 from __future__ import annotations
 
 import argparse
-import re
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -29,6 +28,13 @@ from sqlalchemy import desc, or_, select
 from app.core.db import SessionLocal
 from app.models.contractor import Contractor
 from app.models.document_invoice import DocumentInvoice
+from app.services.address_validation import (
+    is_plausible_city as _is_plausible_city,
+    is_plausible_country as _is_plausible_country,
+    is_plausible_house_number as _is_plausible_house_number,
+    is_plausible_postal_code as _is_plausible_postal_code,
+    is_plausible_street as _is_plausible_street,
+)
 from app.services.email_stage import _extract_invoice_party_fields
 
 ACCOUNTING_MARKERS = (
@@ -47,42 +53,12 @@ ADDRESS_FIELDS = (
     "contractor_country",
 )
 
-_GARBAGE_STREET_TOKENS = (
-    "eur",
-    "pln",
-    "faktura",
-    "rechnung",
-    "invoice",
-    "ausstellung",
-    "regon",
-    "steuernr",
-    "nip",
-    "kemberg",
-    "auftraggeber",
-    "sprzedawca",
-    "tabela",
-    "steuernummer",
-)
-_GARBAGE_CITY_TOKENS = (
-    "ausstellungsdatum",
-    "regon",
-    "steuernr",
-    "datum",
-    "invoice date",
-    "faktura",
-    "z dnia",
-    "tabela",
-)
-_YEAR_LIKE = re.compile(r"^20(2[0-9]|3[0-9])$")
-_POSTAL_DE = re.compile(r"^\d{5}$")
-_POSTAL_PL = re.compile(r"^\d{2}-\d{3}$|^\d{5}$")
 _RECIPIENT_ADDRESS_SIGNATURES = (
     ("06901", "kemberg"),
     ("06901", "kemberg  de"),
     ("353882328",),
 )
 _MANDANT_CITY_TOKENS = ("kemberg", "askb", "anlagen")
-_HOUSE_NUMBER = re.compile(r"^[0-9A-Za-z][0-9A-Za-z/\-]{0,9}$")
 
 
 def _text(value: Any) -> str:
@@ -107,70 +83,6 @@ def _looks_like_accounting_sender(row: DocumentInvoice) -> bool:
         ]
     ).lower()
     return any(marker in blob for marker in ACCOUNTING_MARKERS)
-
-
-def _is_plausible_postal_code(value: str | None) -> bool:
-    raw = _text(value).replace(" ", "")
-    if not raw or _YEAR_LIKE.match(raw):
-        return False
-    return bool(_POSTAL_DE.match(raw) or _POSTAL_PL.match(raw))
-
-
-def _is_plausible_street(value: str | None) -> bool:
-    raw = _text(value)
-    if len(raw) < 3 or len(raw) > 120 or "\n" in raw:
-        return False
-    low = raw.lower()
-    if low in _GARBAGE_STREET_TOKENS:
-        return False
-    if any(token in low for token in _GARBAGE_STREET_TOKENS):
-        return False
-    if re.fullmatch(r"[\d\s./-]+", raw):
-        return False
-    if len(raw.split()) == 1 and len(raw) <= 4:
-        return False
-    if re.match(r"^[A-Za-zÄÖÜäöüß]\s+[A-Za-zÄÖÜäöüß]{1,2}$", raw):
-        return False
-    return True
-
-
-def _is_plausible_city(value: str | None) -> bool:
-    raw = _text(value).split("\n", 1)[0].strip()
-    if len(raw) < 2 or len(raw) > 80:
-        return False
-    low = raw.lower()
-    if low in _GARBAGE_CITY_TOKENS or any(token in low for token in _GARBAGE_CITY_TOKENS):
-        return False
-    if _YEAR_LIKE.match(raw):
-        return False
-    return True
-
-
-def _is_plausible_house_number(value: str | None) -> bool:
-    raw = _text(value)
-    if not raw:
-        return False
-    if len(raw) > 10 or re.fullmatch(r"\d{6,}", raw):
-        return False
-    return bool(_HOUSE_NUMBER.match(raw))
-
-
-def _is_plausible_country(value: str | None) -> bool:
-    raw = _text(value)
-    if not raw or len(raw) > 64 or "\n" in raw:
-        return False
-    low = raw.lower()
-    return low in {
-        "deutschland",
-        "germany",
-        "polen",
-        "polska",
-        "poland",
-        "österreich",
-        "osterreich",
-        "schweiz",
-        "niemcy",
-    } or len(raw.split()) <= 3
 
 
 def _sanitize_address_payload(payload: dict[str, str | None]) -> dict[str, str | None]:
