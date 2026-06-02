@@ -487,6 +487,17 @@ class EmailStageAttachmentAnalyzeResponse(BaseModel):
     validation_flags: list[str] = Field(default_factory=list)
 
 
+class EmailStageSplitPagesRequest(BaseModel):
+    document_type_code: str | None = None
+
+
+class EmailStageSplitPagesResponse(BaseModel):
+    stage_item_id: str
+    pages_created: int
+    total_pages: int
+    parent_attachment_id: str
+
+
 class EmailStageAttachmentPrefillRequest(BaseModel):
     document_type_code: str
     entity_kind: str | None = None

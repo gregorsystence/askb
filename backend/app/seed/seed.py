@@ -200,6 +200,7 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "label_de": "Sonstiges Dokument",
         "has_expiry": False,
         "is_mandatory_default": False,
+        "storage_data_table": "documents_other",
     },
 ]
 

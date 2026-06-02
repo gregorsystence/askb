@@ -8,14 +8,17 @@ from app.models.customer import Customer
 from app.models.customer_contact import CustomerContact
 from app.models.customer_timesheet_entry import CustomerTimesheetEntry
 from app.models.document import Document, DocumentType
+from app.models.document_category import DocumentCategory
 from app.models.document_contract import DocumentContract
 from app.models.document_customer import DocumentCustomer
 from app.models.document_invoice import DocumentInvoice
 from app.models.document_invoice_attachment import DocumentInvoiceAttachment
 from app.models.document_invoice_wrong import DocumentInvoiceWrong
 from app.models.document_bank_statement import DocumentBankStatement
+from app.models.document_keyword import DocumentKeyword
 from app.models.document_order import DocumentOrder
 from app.models.document_order_line import DocumentOrderLine
+from app.models.document_other import DocumentOther
 from app.models.document_timesheet import DocumentTimesheet
 from app.models.document_timesheet_line import DocumentTimesheetLine
 from app.models.document_value_buzzword import DocumentValueBuzzword
@@ -70,14 +73,17 @@ __all__ = [
     "CustomerContact",
     "CustomerTimesheetEntry",
     "Document",
+    "DocumentCategory",
     "DocumentContract",
     "DocumentCustomer",
     "DocumentInvoice",
     "DocumentInvoiceAttachment",
     "DocumentInvoiceWrong",
     "DocumentBankStatement",
+    "DocumentKeyword",
     "DocumentOrder",
     "DocumentOrderLine",
+    "DocumentOther",
     "DocumentTimesheet",
     "DocumentTimesheetLine",
     "DocumentValueBuzzword",

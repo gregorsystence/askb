@@ -104,6 +104,15 @@ DOCUMENT_STORAGE_PATH_SEEDS: tuple[tuple[str, str | None, str, str | None], ...]
         None,
     ),
     (
+        # Andere Dokumente: local layout groups by category path + year. The
+        # SharePoint root is the dedicated "Andere Dokumente" share; category
+        # subfolders are created on demand. DB row (/einstellungen/pfade) overrides.
+        "anderedokumente",
+        "other",
+        "{datastore}/anderedokumente/{category_path}/{year}/",
+        "https://anlagenservicekaibischoff.sharepoint.com/:f:/s/AnlagenserviceKaiBischoff2/IgDqhdXWx9mxRa87xjLJR6zbAf2GBmSE0dM2__xWkeUncoY?e=lhYEIK",
+    ),
+    (
         "sharepoint_import_default",
         None,
         "",

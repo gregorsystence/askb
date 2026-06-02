@@ -14,6 +14,7 @@ from app.api.routes import customers as customers_routes
 from app.api.routes import contractor_contacts as contractor_contacts_routes
 from app.api.routes import contractors as contractors_routes
 from app.api.routes import document_integrity as document_integrity_routes
+from app.api.routes import document_taxonomy as document_taxonomy_routes
 from app.api.routes import documents as documents_routes
 from app.api.routes import documents_invoices as documents_invoices_routes
 from app.api.routes import documents_invoices_attachments as documents_invoices_attachments_routes
@@ -95,6 +96,7 @@ app.include_router(reclassify_routes.router, prefix="/api/v1")
 app.include_router(buchhaltungsbutler_sync_routes.router, prefix="/api/v1")
 app.include_router(finanzen_routes.router, prefix="/api/v1")
 app.include_router(document_integrity_routes.router, prefix="/api/v1")
+app.include_router(document_taxonomy_routes.router, prefix="/api/v1")
 
 
 @app.get("/", tags=["root"], include_in_schema=False)

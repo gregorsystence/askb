@@ -5,6 +5,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import BigInteger, Date, DateTime, Enum as SAEnum, ForeignKey, Index, Integer, String, Text
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -78,8 +79,21 @@ class DocumentOther(Base, TimestampMixin, SoftDeleteMixin):
     )
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
 
+    # --- LLM-derived metadata + decoupled taxonomy (additive) -------------
+    title: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    document_modified_date: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Decoupled taxonomy reference (taxonomy tables never reference documents).
+    category_id: Mapped[uuid.UUID | None] = mapped_column(
+        PGUUID(as_uuid=True),
+        ForeignKey("documents_categories.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    keywords: Mapped[list[str] | None] = mapped_column(ARRAY(String(200)), nullable=True)
+
     __table_args__ = (
         Index("ix_documents_other_owner", "owner_kind", "owner_id"),
         Index("ix_documents_other_type_expiry", "document_type_id", "valid_until"),
         Index("ix_documents_other_content_hash", "content_hash"),
+        Index("ix_documents_other_category", "category_id"),
     )

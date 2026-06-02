@@ -45,6 +45,23 @@ class _HTMLTextExtractor(HTMLParser):
         return text.strip()
 
 
+def _strip_surrogates(text: str | None) -> str | None:
+    """Replace lone surrogate characters (invalid UTF-8) with the replacement char U+FFFD.
+
+    PostgreSQL / psycopg cannot encode lone surrogates in UTF-8.  This sanitizer
+    runs as early as possible on all body content received from Graph so that the
+    encoding error never propagates into the DB or classifier pipeline.
+    """
+    if not text:
+        return text
+    try:
+        # surrogatepass round-trip: encode surrogates as raw bytes, then decode
+        # back to str — any invalid UTF-8 bytes become U+FFFD replacement chars.
+        return text.encode("utf-8", errors="surrogatepass").decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return text.encode("ascii", errors="replace").decode("ascii")
+
+
 def html_to_plain_text(value: str | None) -> str:
     raw = str(value or "").strip()
     if not raw:
@@ -78,9 +95,9 @@ def graph_body_to_stage_fields(
 
     signature_fn = extract_signature or _extract_signature
     content_type = str(body.content_type or "text").strip().lower()
-    plain = str(body.plain_text or "").strip()
-    html_body = str(body.html or "").strip() or None
-    preview = str(graph_preview or body.preview or "").strip()
+    plain = _strip_surrogates(str(body.plain_text or "").strip()) or ""
+    html_body = _strip_surrogates(str(body.html or "").strip()) or None
+    preview = _strip_surrogates(str(graph_preview or body.preview or "").strip()) or ""
     return {
         "body_content_type": "html" if content_type == "html" else "text",
         "body_text": plain or None,

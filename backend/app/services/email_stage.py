@@ -29,7 +29,9 @@ from app.models.contractor_contact import ContractorContact
 from app.models.customer import Customer
 from app.models.customer_contact import CustomerContact
 from app.models.document import Document, DocumentType
+from app.models.document_category import DocumentCategory
 from app.models.document_customer import DocumentCustomer
+from app.models.document_other import DocumentOther
 from app.models.document_invoice import DocumentInvoice
 from app.models.document_invoice_wrong import DocumentInvoiceWrong
 from app.models.document_bank_statement import DocumentBankStatement
@@ -1280,6 +1282,90 @@ def _normalize_document_meta(payload: dict[str, Any] | None) -> dict[str, Any]:
             continue
         text_value = str(value).strip()
         out[key] = text_value or None
+    return out
+
+
+# Registry of allowed manual-meta fields per doc-type (used by _patch_document_meta).
+# Keys in this dict control what is accepted from the upsert_document_metadata save path.
+# Only listed keys survive; unlisted keys (junk) are silently ignored.
+# Patch semantics: leer/None = no-op (existing value preserved); non-empty = update.
+_TIMESHEET_MANUAL_FIELDS: list[str] = [
+    "period_start",
+    "period_end",
+    "total_hours",
+    "hours_total",
+    "worker_entity_id",
+    "document_subtype",
+    "notes",
+    # lines is a list — handled separately in _patch_document_meta
+    "lines",
+]
+
+_OTHER_MANUAL_FIELDS: list[str] = [
+    "title",
+    "summary",
+    "category_id",
+    "document_modified_date",
+    "notes",
+    # keywords is a list — handled separately in _patch_document_meta
+    "keywords",
+]
+
+MANUAL_META_FIELDS_BY_DOCTYPE: dict[str, list[str]] = {
+    "subcontractor_timesheet": _TIMESHEET_MANUAL_FIELDS,
+    "customer_timesheet": _TIMESHEET_MANUAL_FIELDS,
+    "other": _OTHER_MANUAL_FIELDS,
+}
+
+# List-type keys in the manual meta stores (need special merge logic).
+_LIST_MANUAL_KEYS: frozenset[str] = frozenset({"lines", "keywords"})
+
+
+def _allowed_manual_fields(doc_type_code: str) -> list[str]:
+    """Return the list of allowed manual-meta field keys for a given doc-type.
+
+    Falls back to the generic schein/document field list for all other types.
+    """
+    code = str(doc_type_code or "").strip().lower()
+    if code in MANUAL_META_FIELDS_BY_DOCTYPE:
+        return MANUAL_META_FIELDS_BY_DOCTYPE[code]
+    return DOCUMENT_PREFILL_FIELDS
+
+
+def _patch_document_meta(
+    existing: dict[str, Any] | None,
+    payload: dict[str, Any],
+    doc_type_code: str,
+) -> dict[str, Any]:
+    """Merge payload into the existing document_meta_manual with patch semantics.
+
+    Rules:
+    - Only keys in allowed_manual_fields(doc_type_code) are considered (junk filtered).
+    - Scalar: non-empty value after strip -> update; empty/None -> keep existing (no-op).
+    - List keys (lines, keywords): non-empty list -> update; empty/None -> keep existing.
+    - Existing keys NOT in the payload are preserved unchanged.
+    - Never writes None for keys absent from payload.
+    """
+    out: dict[str, Any] = dict(existing or {})
+    allowed = _allowed_manual_fields(doc_type_code)
+
+    for key in allowed:
+        if key not in payload:
+            continue
+        incoming = payload[key]
+
+        if key in _LIST_MANUAL_KEYS:
+            if isinstance(incoming, list) and incoming:
+                out[key] = incoming
+            # else: keep existing
+        else:
+            if incoming is None:
+                continue
+            text = str(incoming).strip()
+            if text:
+                out[key] = text
+            # else: keep existing (leer = no-op)
+
     return out
 
 
@@ -4355,8 +4441,6 @@ def _ingest_stage_item_attachments(
             item.message_id,
         )
 
-    split_stats = _split_timesheet_bundles_for_item(db, item)
-
     return {
         "listed": len(meta_rows),
         "stored": downloaded,
@@ -4364,8 +4448,6 @@ def _ingest_stage_item_attachments(
         "skipped_inline": skipped_inline,
         "skipped_non_file": skipped_non_file,
         "skipped_duplicate": skipped_duplicate,
-        "timesheet_split_parents": split_stats.get("split_parents", 0),
-        "timesheet_child_pages": split_stats.get("child_pages", 0),
     }
 
 
@@ -4509,6 +4591,154 @@ def _split_timesheet_bundles_for_item(db: Session, item: MailStageItem) -> dict[
     if child_pages:
         db.flush()
     return {"split_parents": split_parents, "child_pages": child_pages}
+
+
+def split_stage_attachment_pages(
+    db: Session,
+    *,
+    attachment_id: UUID,
+    document_type_code: str | None = None,
+) -> dict[str, Any]:
+    """Split a multi-page PDF stage attachment into one child attachment per page.
+
+    This is a MANUAL user-initiated action (not automatic on ingest). Any multi-page
+    PDF attachment can be split regardless of doc-type. The parent is excluded from
+    commit; each child is stored, OCR-extracted (text-first, OCR only when no text),
+    and re-classified. If document_type_code is provided it is preselected as the
+    classification hint on all children.
+
+    Returns the refreshed list of attachments for the parent stage item.
+    """
+    from app.services.local_ocr import run_local_tesseract_ocr
+    from app.services.pdf_page_split import pdf_page_count, split_pdf_to_single_pages
+    from app.services.text_extraction import extract_text_from_pdf_bytes
+
+    att = db.get(MailStageAttachment, attachment_id)
+    if not att or att.deleted_at is not None:
+        raise ValueError("Attachment not found")
+    item = db.get(MailStageItem, att.mail_stage_item_id)
+    if not item or item.deleted_at is not None:
+        raise ValueError("Stage item not found")
+
+    name_low = str(att.attachment_name or "").lower()
+    mime_low = str(att.mime_type or "").lower()
+    if not (name_low.endswith(".pdf") or "pdf" in mime_low):
+        raise ValueError("not_a_pdf")
+
+    path = Path(str(att.storage_path or ""))
+    if not path.exists():
+        raise ValueError("attachment_file_missing")
+
+    payload = path.read_bytes()
+    if pdf_page_count(payload) <= 1:
+        raise ValueError("pdf_is_single_page")
+
+    page_blobs = split_pdf_to_single_pages(payload)
+    if len(page_blobs) <= 1:
+        raise ValueError("pdf_split_produced_no_pages")
+
+    existing_hashes = {
+        a.file_hash
+        for a in db.execute(
+            select(MailStageAttachment).where(
+                MailStageAttachment.mail_stage_item_id == item.id,
+                MailStageAttachment.deleted_at.is_(None),
+            )
+        ).scalars().all()
+        if a.file_hash
+    }
+
+    group_id = str(att.id)
+    stem = re.sub(r"\.pdf$", "", str(att.attachment_name or "page"), flags=re.IGNORECASE)
+    page_created = 0
+
+    for idx, page_bytes in enumerate(page_blobs):
+        sha = _file_hash(page_bytes)
+        if sha in existing_hashes:
+            continue
+        child_name = f"{stem}_p{idx + 1:02d}.pdf"
+        storage_path = _store_bytes(item.mailbox, item.message_id, child_name, page_bytes)
+
+        # Text-first: try native text layer before OCR
+        page_text: str | None = None
+        ocr_status = "queued"
+        try:
+            extracted = extract_text_from_pdf_bytes(page_bytes)
+            page_text = (extracted or "").strip() or None
+            if page_text:
+                ocr_status = "done"
+        except Exception:  # noqa: BLE001
+            pass
+        # OCR only when no usable text
+        if not page_text:
+            try:
+                ocr = run_local_tesseract_ocr(page_bytes, child_name, max_pages=1)
+                page_text = (ocr.text or "").strip() or None
+                ocr_status = "done" if page_text else "failed"
+            except Exception:  # noqa: BLE001
+                pass
+
+        child_feats = _extract_attachment_features(
+            attachment_name=child_name,
+            ocr_text=page_text,
+            sender_email=item.sender_email,
+            sender_name=item.sender_name,
+            subject_hint=item.subject,
+            body_hint=stage_item_mail_body_text(item),
+            db=db,
+            entity_kind=item.entity_kind,
+            mail_direction=_stage_item_direction(item),
+        )
+        child_feats["split_child"] = True
+        child_feats["document_group_id"] = group_id
+        child_feats["page_index"] = idx
+        child_feats["page_count"] = len(page_blobs)
+        child_feats["parent_attachment_id"] = group_id
+        child_feats["invoices_text_original"] = page_text
+
+        # Allow caller to preselect the doc-type for all child pages
+        effective_hint = document_type_code or child_feats.get("classification_hint")
+        if document_type_code:
+            child_feats["classification_hint"] = document_type_code
+
+        child_flags = list(child_feats.get("analysis_flags") or [])
+        child_flags.append("manual_split_child")
+        child_feats["analysis_flags"] = child_flags[-20:]
+
+        db.add(
+            MailStageAttachment(
+                mail_stage_item_id=item.id,
+                attachment_name=child_name,
+                mime_type="application/pdf",
+                size_bytes=len(page_bytes),
+                file_hash=sha,
+                storage_path=storage_path,
+                ocr_text=page_text,
+                ocr_status=ocr_status,
+                text_is_empty=not bool(page_text),
+                extracted_features=child_feats,
+                extracted_classification=effective_hint,
+            )
+        )
+        existing_hashes.add(sha)
+        page_created += 1
+
+    if page_created:
+        parent_feats = dict(att.extracted_features or {})
+        parent_feats["split_bundle_parent"] = True
+        parent_feats["split_pages"] = page_created
+        att.extracted_features = parent_feats
+        att.exclude_from_commit = True
+        att.exclude_reason_code = "split_bundle_parent"
+        db.flush()
+
+    db.commit()
+    return {
+        "stage_item_id": str(item.id),
+        "pages_created": page_created,
+        "total_pages": len(page_blobs),
+        "parent_attachment_id": str(att.id),
+    }
 
 
 def _folder_path_map(client: GraphMailClient, mailbox: str) -> dict[str, str]:
@@ -11055,6 +11285,19 @@ def _sync_typed_storage_documents_from_stage_item(
         if not source_path.exists():
             continue
         accepted = _attachment_matcher_accepted_fields(item=item, att=att, doc_type_code=doc_type_code, db=db)
+        # Apply user-saved manual edits (from upsert_document_metadata) as overrides.
+        # Only non-empty registry keys are merged; empty/None values are no-op (same
+        # semantics as _patch_document_meta). This ensures user edits committed via
+        # DOKUMENTDATA SPEICHERN win over auto-prefill from the matcher.
+        _att_manual = dict((att.extracted_features or {}).get("document_meta_manual") or {})
+        if _att_manual:
+            for _key in _allowed_manual_fields(doc_type_code):
+                _val = _att_manual.get(_key)
+                if _key in _LIST_MANUAL_KEYS:
+                    if isinstance(_val, list) and _val:
+                        accepted[_key] = _val
+                elif _val is not None and str(_val).strip():
+                    accepted[_key] = _val
         payload = {
             "storage_data_table": storage_table,
             "original_filename": att.attachment_name,
@@ -12324,6 +12567,231 @@ def _sync_scheine_attachment_from_stage_item(
             )
 
 
+_ENTITY_KIND_TO_OTHER_OWNER_KIND = {
+    "lieferant": OwnerKind.supplier.value,
+    "subunternehmer": OwnerKind.contractor.value,
+    "kunde": OwnerKind.customer.value,
+}
+
+
+def _other_document_category_path(db: Session, document: DocumentOther) -> str:
+    """Materialized slug path of the document's category, or 'unkategorisiert'."""
+    cid = getattr(document, "category_id", None)
+    if cid:
+        cat = db.get(DocumentCategory, cid)
+        if cat is not None and str(getattr(cat, "path", "") or "").strip():
+            return str(cat.path).strip("/")
+    return "unkategorisiert"
+
+
+def _other_document_year(document: DocumentOther) -> int:
+    if document.document_modified_date is not None:
+        return int(document.document_modified_date.year)
+    return int(datetime.now(UTC).year)
+
+
+def _place_other_document_locally(db: Session, document: DocumentOther) -> None:
+    """Move a committed 'andere' document into
+    ``{datastore}/anderedokumente/{category_path}/{year}/`` and update file_path.
+    """
+    src = Path(str(document.file_path or ""))
+    if not src.exists():
+        return
+    category_path = _other_document_category_path(db, document)
+    year = _other_document_year(document)
+    try:
+        target_dir = resolve_storage_directory(
+            db, ort="anderedokumente", create=True, category_path=category_path, year=str(year)
+        )
+    except ValueError:
+        return
+    file_name = str(document.new_filename or document.original_filename or src.name).strip() or src.name
+    target = target_dir / file_name
+    if target.resolve() == src.resolve():
+        return
+    if target.exists():
+        stem, suffix = Path(file_name).stem, Path(file_name).suffix
+        target = target_dir / f"{stem}_{str(document.content_hash or '')[:8] or 'copy'}{suffix}"
+    try:
+        shutil.move(str(src), str(target))
+        document.file_path = str(target)
+    except OSError as exc:
+        logger.warning("other_local_place_failed document_id=%s reason=%s", str(document.id), str(exc)[:200])
+
+
+def _try_sharepoint_copy_for_other_document(db: Session, document: DocumentOther) -> bool:
+    """Async-style copy of an 'andere' document into the SharePoint share, under
+    category subfolders + year, mirroring the invoice/order copy pattern."""
+    path = Path(str(document.file_path or ""))
+    if not path.exists():
+        document.sharepoint_copy_status = "failed"
+        document.sharepoint_copy_last_error = "local_file_missing"
+        document.sharepoint_copy_last_attempt_at = datetime.now(UTC)
+        document.sharepoint_copy_next_retry_at = datetime.now(UTC) + timedelta(minutes=15)
+        document.sharepoint_copy_attempts = int(document.sharepoint_copy_attempts or 0) + 1
+        return False
+    root_url = get_sharepoint_url(db, ort="anderedokumente")
+    if not root_url:
+        return False
+    file_name = str(document.new_filename or document.original_filename or path.name).strip() or path.name
+    try:
+        if str(document.sharepoint_copy_status or "") == "done" and str(document.sharepoint_item_id or "").strip():
+            return True
+        client = SharePointClient()
+        root = client.resolve_shared_folder(root_url)
+        if not root.drive_id or not root.id:
+            raise SharePointError("anderedokumente root could not be resolved")
+        parent_id = str(root.id)
+        # Category subfolders (level by level) then year.
+        for segment in [s for s in _other_document_category_path(db, document).split("/") if s]:
+            folder = client.ensure_child_folder(root.drive_id, parent_id, segment)
+            parent_id = str(folder.id)
+        year_folder = client.ensure_child_folder(root.drive_id, parent_id, str(_other_document_year(document)))
+        parent_id = str(year_folder.id)
+        existing = client.find_child_by_name(root.drive_id, parent_id, file_name)
+        if existing is not None and not existing.is_folder:
+            document.sharepoint_item_id = existing.id
+            document.sharepoint_copy_status = "done"
+            document.sharepoint_copy_last_error = None
+            document.sharepoint_copy_last_attempt_at = datetime.now(UTC)
+            document.sharepoint_copy_next_retry_at = None
+            document.sharepoint_copy_attempts = int(document.sharepoint_copy_attempts or 0) + 1
+            return True
+        uploaded = client.upload_file_to_folder(
+            drive_id=root.drive_id,
+            parent_item_id=parent_id,
+            file_name=file_name,
+            content=path.read_bytes(),
+        )
+        document.sharepoint_item_id = uploaded.id
+        document.sharepoint_copy_status = "done"
+        document.sharepoint_copy_last_error = None
+        document.sharepoint_copy_last_attempt_at = datetime.now(UTC)
+        document.sharepoint_copy_next_retry_at = None
+        document.sharepoint_copy_attempts = int(document.sharepoint_copy_attempts or 0) + 1
+        return True
+    except Exception as exc:  # noqa: BLE001
+        document.sharepoint_copy_status = "failed"
+        document.sharepoint_copy_last_error = str(exc)[:600]
+        document.sharepoint_copy_last_attempt_at = datetime.now(UTC)
+        document.sharepoint_copy_next_retry_at = datetime.now(UTC) + timedelta(minutes=15)
+        document.sharepoint_copy_attempts = int(document.sharepoint_copy_attempts or 0) + 1
+        logger.warning("sharepoint other copy failed document_id=%s reason=%s", str(document.id), str(exc)[:240])
+        return False
+
+
+def _derive_other_modified_date(file_path: Path, item: MailStageItem) -> str | None:
+    """Best-effort modification date for an 'andere' document: file mtime first
+    (ingest fingerprint on disk), then the mail sent/received timestamp."""
+    try:
+        mtime = file_path.stat().st_mtime
+        if mtime:
+            return datetime.fromtimestamp(mtime, tz=UTC).isoformat()
+    except (OSError, ValueError):
+        pass
+    for candidate in (item.sent_at, item.received_at):
+        text = str(candidate or "").strip()
+        if text:
+            return text
+    return None
+
+
+def _sync_other_documents_from_stage_item(
+    db: Session,
+    *,
+    item: MailStageItem,
+    attachments: list[MailStageAttachment],
+    doc_type_code: str,
+) -> None:
+    """Commit ``other`` (documents_other) attachments strictly via the modular
+    commit engine (commit_for_doctype → commit_document_other). No legacy
+    ``Document``/suscheine double-insert; the scheine path stays untouched.
+    """
+    owner_kind = _ENTITY_KIND_TO_OTHER_OWNER_KIND.get(str(item.entity_kind or "").strip(), OwnerKind.none.value)
+    owner_id = (
+        UUID(item.prematch_entity_id)
+        if owner_kind != OwnerKind.none.value
+        and item.prematch_entity_id
+        and re.fullmatch(r"[0-9a-fA-F-]{36}", item.prematch_entity_id)
+        else None
+    )
+
+    for att in attachments:
+        features = dict(att.extracted_features or {})
+        meta = dict(features.get("document_meta_manual") or {})
+        notes = str(meta.get("notes") or "").strip() or None
+        user_fields: dict[str, Any] = {
+            "title": meta.get("title"),
+            "summary": meta.get("summary"),
+            "notes": notes,
+            "category_id": meta.get("category_id"),
+            "keywords": meta.get("keywords") if isinstance(meta.get("keywords"), list) else None,
+            "document_modified_date": meta.get("document_modified_date"),
+        }
+
+        decision = evaluate_for_doctype(
+            InputContext(
+                doc_type_code="other",
+                text_original=str(features.get("invoices_text_original") or att.ocr_text or ""),
+                text_german=str(
+                    features.get("invoice_text_german")
+                    or features.get("translation_text_de")
+                    or att.ocr_text
+                    or ""
+                ),
+                attachment_filename=att.attachment_name,
+                sender_email=item.sender_email,
+                prematch_entity_kind=item.entity_kind,
+                prematch_entity_id=str(item.prematch_entity_id) if item.prematch_entity_id else None,
+                extracted_features=features,
+            ),
+            db=db,
+        )
+
+        commit_path = _copy_stage_attachment_for_commit(item, att, doc_type_code="other")
+        file_path = commit_path or (Path(att.storage_path) if att.storage_path else None)
+        if file_path is None or not file_path.exists():
+            logger.warning(
+                "skip_other_commit attachment=%s item=%s reason=missing_commit_file",
+                att.id,
+                item.id,
+            )
+            continue
+
+        # Modification date: prefer file mtime (ingest fingerprint), then mail date.
+        if not user_fields.get("document_modified_date"):
+            user_fields["document_modified_date"] = _derive_other_modified_date(file_path, item)
+
+        result = commit_for_doctype(
+            db,
+            doc_type_code="other",
+            decision=decision,
+            target=CommitTarget(
+                scope="stage",
+                owner_kind=owner_kind,
+                owner_id=owner_id,
+                file_path=str(file_path),
+                original_filename=att.attachment_name,
+                mime_type=_attachment_mime_type(att),
+                size_bytes=att.size_bytes,
+                content_hash=att.file_hash,
+                ocr_text=att.ocr_text,
+                source=DocumentSource.email.value,
+                notes=notes,
+                stage_item=item,
+                stage_attachment=att,
+                extra={"user_fields": user_fields},
+            ),
+            user_fields=user_fields,
+        )
+
+        if result.document_id:
+            document = db.get(DocumentOther, result.document_id)
+            if document is not None:
+                _place_other_document_locally(db, document)
+                _try_sharepoint_copy_for_other_document(db, document)
+
+
 def _sync_non_invoice_documents_from_stage_item(
     db: Session,
     *,
@@ -12365,6 +12833,14 @@ def _sync_non_invoice_documents_from_stage_item(
     from app.services.doc_type_registry import is_other_storage_table, is_suscheine_storage_table
 
     if not is_suscheine_storage_table(storage_table) and not is_other_storage_table(storage_table):
+        return
+
+    # documents_other is committed exclusively via the modular engine
+    # (commit_document_other) — no legacy Document/suscheine double-insert.
+    if is_other_storage_table(storage_table):
+        _sync_other_documents_from_stage_item(
+            db, item=item, attachments=pending, doc_type_code=doc_type_code
+        )
         return
 
     owner_kind = (
@@ -13483,10 +13959,21 @@ def apply_stage_item_action(
         if not attachment or attachment.deleted_at is not None or attachment.mail_stage_item_id != item.id:
             raise ValueError("attachment not found for item")
         features = dict(attachment.extracted_features or {})
-        features["document_meta_manual"] = _normalize_document_meta(data)
+        # Resolve the doc-type so _patch_document_meta selects the right field registry.
+        meta_code_for_patch = str(
+            data.get("document_type_code") or data.get("classification_type") or ""
+        ).strip()
+        if not meta_code_for_patch:
+            meta_code_for_patch = _attachment_classification_code(attachment, item) or ""
+        patched_meta = _patch_document_meta(
+            features.get("document_meta_manual"),
+            data,
+            meta_code_for_patch,
+        )
+        features["document_meta_manual"] = patched_meta
         attachment.extracted_features = features
         meta_code = str(data.get("document_type_code") or data.get("classification_type") or "").strip()
-        if meta_code:
+        if meta_code:  # only update classification when explicitly provided in the save payload
             attachment.extracted_classification = meta_code
             features["classification_hint"] = meta_code
             attachment.extracted_features = features

@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import MultipleResultsFound
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, get_current_user_from_bearer_or_query
 from app.core.config import get_settings
 from app.core.db import SessionLocal, get_db
 from app.models.document import Document
@@ -91,6 +91,8 @@ from app.schemas.email_stage import (
     EmailStageLiveReadTestResponse,
     EmailStageManualMergeRequest,
     EmailStageManualMergeResponse,
+    EmailStageSplitPagesRequest,
+    EmailStageSplitPagesResponse,
 )
 from app.services.invoice_amount_extract import reconcile_invoice_amount_fields
 from app.services.ocr_failure_utils import derive_analysis_error
@@ -109,6 +111,7 @@ from app.services.email_stage import (
     patch_cron_state,
     process_pending_attachment_enrichment,
     prefill_stage_attachment,
+    split_stage_attachment_pages,
     repair_stage_items_missing_attachments,
     run_bulk_reclassification,
     soft_reset_stage_items,
@@ -1110,7 +1113,7 @@ def mailbox_attachment_file(
     email_id: UUID,
     attachment_id: UUID,
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(get_current_user_from_bearer_or_query),
 ) -> FileResponse:
     try:
         file_path, filename, mime_type = resolve_mailbox_attachment_file(
@@ -1121,7 +1124,17 @@ def mailbox_attachment_file(
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     media_type = mime_type or mimetypes.guess_type(filename)[0] or "application/octet-stream"
-    return FileResponse(path=file_path, media_type=media_type, filename=filename)
+    if not media_type or media_type == "application/octet-stream":
+        guessed = mimetypes.guess_type(str(filename))[0]
+        if guessed:
+            media_type = guessed
+        elif str(filename or "").lower().endswith(".pdf"):
+            media_type = "application/pdf"
+    inline_headers: dict[str, str] | None = None
+    if media_type == "application/pdf":
+        safe_name = str(filename or "document.pdf").replace('"', "")
+        inline_headers = {"Content-Disposition": f'inline; filename="{safe_name}"'}
+    return FileResponse(path=file_path, media_type=media_type, filename=filename, headers=inline_headers)
 
 
 @router.post("/mailbox/compose/upload", response_model=MailboxComposeUploadResponse, summary="Upload compose attachment")
@@ -1566,6 +1579,32 @@ def analyze_attachment(
 
 
 @router.post(
+    "/attachments/{attachment_id}/split-pages",
+    response_model=EmailStageSplitPagesResponse,
+    summary="Split a multi-page PDF attachment into one entry per page (manual action)",
+)
+def split_attachment_pages(
+    attachment_id: UUID,
+    payload: EmailStageSplitPagesRequest,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> EmailStageSplitPagesResponse:
+    try:
+        result = split_stage_attachment_pages(
+            db,
+            attachment_id=attachment_id,
+            document_type_code=payload.document_type_code or None,
+        )
+    except ValueError as exc:
+        detail = str(exc)
+        status = 400
+        if detail == "Attachment not found":
+            status = 404
+        raise HTTPException(status_code=status, detail=detail) from exc
+    return EmailStageSplitPagesResponse(**result)
+
+
+@router.post(
     "/attachments/{attachment_id}/prefill",
     response_model=EmailStageAttachmentPrefillResponse,
     summary="Prefill attachment form fields via HeuristicEngine",
@@ -1749,7 +1788,7 @@ def attachment_file(
     attachment_id: UUID,
     variant: str | None = Query(default=None, max_length=16),
     db: Session = Depends(get_db),
-    _: User = Depends(get_current_user),
+    _: User = Depends(get_current_user_from_bearer_or_query),
 ) -> FileResponse:
     ensure_mail_stage_attachments_schema(db)
     row = ensure_stage_attachment_file_available(db, attachment_id=attachment_id)
@@ -1808,7 +1847,11 @@ def attachment_file(
             media_type = guessed
         elif str(filename or "").lower().endswith(".pdf"):
             media_type = "application/pdf"
-    return FileResponse(path=file_path, media_type=media_type, filename=filename)
+    inline_headers: dict[str, str] | None = None
+    if media_type == "application/pdf":
+        safe_name = str(filename or "document.pdf").replace('"', "")
+        inline_headers = {"Content-Disposition": f'inline; filename="{safe_name}"'}
+    return FileResponse(path=file_path, media_type=media_type, filename=filename, headers=inline_headers)
 
 
 @router.get("/attachments/{attachment_id}/spreadsheet-preview", summary="Read-only spreadsheet preview for staged attachment")

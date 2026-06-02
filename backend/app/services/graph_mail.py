@@ -14,6 +14,16 @@ from app.services.mail_body import html_to_plain_text
 settings = get_settings()
 
 
+def _sanitize_surrogates(text: str) -> str:
+    """Replace lone Unicode surrogate characters with U+FFFD so they can be stored in UTF-8."""
+    if not text:
+        return text
+    try:
+        return text.encode("utf-8", errors="surrogatepass").decode("utf-8", errors="replace")
+    except Exception:  # noqa: BLE001
+        return text.encode("ascii", errors="replace").decode("ascii")
+
+
 class GraphMailError(RuntimeError):
     pass
 
@@ -347,7 +357,9 @@ class GraphMailClient:
         body_obj = payload.get("body") if isinstance(payload.get("body"), dict) else {}
         content_type = str(body_obj.get("contentType") or "text").strip().lower()
         raw_content = str(body_obj.get("content") or "")
-        preview = str(payload.get("bodyPreview") or "").strip() or None
+        # Strip lone surrogate characters that cannot be encoded as UTF-8 (psycopg/PG error)
+        raw_content = _sanitize_surrogates(raw_content)
+        preview = _sanitize_surrogates(str(payload.get("bodyPreview") or "").strip()) or None
         if content_type == "html":
             plain = html_to_plain_text(raw_content)
             return GraphMessageBody(

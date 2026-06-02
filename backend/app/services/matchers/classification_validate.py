@@ -21,7 +21,26 @@ _REQUIRED_FIELD_PREFIX = "doc_type_required_"
 # Legacy fallback until DB rows exist (mirrored by migrate_positive_signals_to_buzzwords.py).
 _POSITIVE_SIGNALS: dict[str, tuple[str, ...]] = {
     "a1": (
-        r"\ba1\b",
+        # Precise A1-only phrases — none appear in any commercial invoice.
+        # DB rows (doc_type_required_a1) are the authoritative SoT; this
+        # code-fallback is only active when the DB returns no rows at all.
+        # The bare r"\ba1\b" has been removed: it was the root cause of
+        # invoices incorrectly passing the A1 required-gate.
+        r"\b883/2004\b",
+        r"\b987/2009\b",
+        r"zus\.pl/a1",
+        r"zabezpieczenia społecznego",
+        r"zabezpieczenia spolecznego",
+        r"ustawodawstwie dotycz\w+",
+        r"koordynacja systemów zabezpieczenia społecznego",
+        r"koordynacja systemow zabezpieczenia spolecznego",
+        r"zakład ubezpieczeń społecznych",
+        r"zaklad ubezpieczen spolecznych",
+        r"coordination of social security systems",
+        r"the validity of the a1 certificate",
+        r"portable document a1",
+        r"koordinierung der systeme der sozialen sicherheit",
+        # Short explicit A1 phrases (kept, these are already precise):
         "formular a1",
         "a1-bescheinigung",
         "a1 bescheinigung",
@@ -210,6 +229,7 @@ def _has_iban(blob: str) -> bool:
 
 
 _A1_STRONG_SIGNAL_PATTERNS = (
+    # Explicit A1 form/certificate phrases
     r"\bformular\s*a1\b",
     r"\ba1[-\s]?bescheinigung\b",
     r"\ba1[-\s]?formular\b",
@@ -222,6 +242,24 @@ _A1_STRONG_SIGNAL_PATTERNS = (
     r"\bpd\s*a1\b",
     r"\bsozialversicher\w*.*\ba1\b",
     r"\bubezpiecze\w*.*\ba1\b",
+    # EU regulation references — only on genuine A1 forms, never on invoices
+    r"\b883/2004\b",
+    r"\b987/2009\b",
+    # ZUS (Polish social-insurance authority) A1 validation URL
+    r"zus\.pl/a1",
+    # Social-security coordination phrases (PL / DE / EN)
+    r"zabezpieczenia społecznego",
+    r"zabezpieczenia spolecznego",
+    r"ustawodawstwie dotycz\w+",
+    r"koordynacja systemów zabezpieczenia społecznego",
+    r"koordynacja systemow zabezpieczenia spolecznego",
+    r"zakład ubezpieczeń społecznych",
+    r"zaklad ubezpieczen spolecznych",
+    r"coordination of social security systems",
+    r"the validity of the a1 certificate",
+    r"koordinierung der systeme der sozialen sicherheit",
+    r"bescheinigung über die\b.*\brechtsvorschriften",
+    r"bescheinigung uber die\b.*\brechtsvorschriften",
 )
 _INVOICE_PARTY_MARKERS = ("sprzedawca", "nabywca", "verkäufer", "verkaeufer", "auftraggeber")
 _ADDRESS_BLOCK_MARKERS = (

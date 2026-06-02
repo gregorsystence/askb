@@ -1,6 +1,7 @@
 """Commit handler for generic non-scheine documents (documents_other)."""
 from __future__ import annotations
 
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -15,12 +16,33 @@ from app.services.doc_type_registry import STORAGE_OTHER, normalize_storage_tabl
 from app.services.matchers.commit_types import CommitResult, CommitTarget
 from app.services.matchers.types import Decision
 
+_VALID_OWNER_KINDS = {k.value for k in OwnerKind}
+
 
 def _resolve_document_type_id(db: Session, code: str) -> UUID | None:
     row = db.execute(
         select(DocumentType.id).where(DocumentType.code == code).order_by(DocumentType.created_at.desc()).limit(1)
     ).scalar_one_or_none()
     return row
+
+
+def _coerce_owner_kind(value: str | None) -> str:
+    raw = str(value or "").strip().lower()
+    return raw if raw in _VALID_OWNER_KINDS else OwnerKind.none.value
+
+
+def _coerce_modified(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, date):
+        return datetime(value.year, value.month, value.day)
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
 
 
 def commit_document_other(
@@ -44,8 +66,11 @@ def commit_document_other(
 
     fields = {**dict((decision.accepted_fields if decision else {}) or {}), **dict(user_fields or {})}
     notes = str(fields.get("notes") or target.notes or "").strip() or None
-    owner_kind = OwnerKind.none.value
-    owner_id = target.owner_id
+    title = str(fields.get("title") or "").strip() or None
+    summary = str(fields.get("summary") or "").strip() or None
+    modified = _coerce_modified(fields.get("document_modified_date"))
+    owner_kind = _coerce_owner_kind(target.owner_kind)
+    owner_id = target.owner_id if owner_kind != OwnerKind.none.value else None
 
     existing = None
     if target.content_hash:
@@ -68,10 +93,31 @@ def commit_document_other(
         owner_kind=owner_kind,
         owner_id=owner_id,
         content_hash=target.content_hash,
+        ocr_text=target.ocr_text,
         status=DocumentStatus.assigned.value,
         review_status=ReviewStatus.classified.value,
         notes=notes,
+        title=title,
+        summary=summary,
+        document_modified_date=modified,
     )
     db.add(row)
+    db.flush()
+
+    # Decoupled taxonomy assignment (import + function call only).
+    from app.services import document_taxonomy
+
+    category_id = fields.get("category_id")
+    if category_id:
+        try:
+            document_taxonomy.set_document_category(db, row, category_id)
+        except (ValueError, AttributeError):
+            row.category_id = None
+    keywords = fields.get("keywords")
+    if isinstance(keywords, list) and keywords:
+        try:
+            document_taxonomy.set_document_keywords(db, row, [str(k) for k in keywords])
+        except AttributeError:
+            pass
     db.flush()
     return CommitResult(status="ok", message="committed", document_id=str(row.id))
