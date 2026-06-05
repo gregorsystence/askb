@@ -200,6 +200,8 @@ def run_scan_ocr_fallback(
     file_size_bytes: int | None = None,
     mime_type: str | None = None,
     force_vision: bool = False,
+    max_ocr_pages: int = 6,
+    max_ocr_chars: int = 20000,
 ) -> ScanOcrResult:
     """Run local Tesseract then optional GPT-Vision when textread left no usable text.
 
@@ -207,6 +209,10 @@ def run_scan_ocr_fallback(
     retry): it bypasses the text-usable gate, skips the local-OCR early return,
     and runs GPT-Vision even when ``vision_ocr_enabled`` is globally False. The
     text-first invariant for the default path is unchanged.
+
+    ``max_ocr_pages`` / ``max_ocr_chars`` control the Tesseract pass only (Vision
+    stays at its own internal limit). Raise them for multi-page machine-printed
+    documents such as Tisoware monthly overviews.
     """
     from app.core.config import get_settings
     from app.services.local_ocr import run_local_tesseract_ocr
@@ -248,13 +254,13 @@ def run_scan_ocr_fallback(
     if settings.local_ocr_enabled and not force_vision:
         flags.append("local_ocr_attempted")
         flags.append(f"local_ocr:{settings.local_ocr_langs}")
-        local = run_local_tesseract_ocr(pdf_bytes, filename)
+        local = run_local_tesseract_ocr(pdf_bytes, filename, max_pages=max_ocr_pages, max_chars=max_ocr_chars)
         local_used = True
         if local.error:
             flags.append(f"local_ocr_error:{str(local.error)[:80]}")
             error = local.error
         elif local.text.strip():
-            extracted = local.text.strip()[:20000]
+            extracted = local.text.strip()[:max_ocr_chars]
             flags.append("local_ocr_success")
         if text_is_usable(
             extracted,

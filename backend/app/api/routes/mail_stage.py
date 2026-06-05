@@ -681,6 +681,7 @@ def _build_stage_attachment_list_payload(
         "lines",
         "worker_matches",
         "worker_entity_id",
+        "employees",
         "direction",
         "bucket",
         "sender_type",

@@ -58,11 +58,26 @@ def _has_text(ctx: InputContext) -> bool:
     return len(body) > 0
 
 
+_CONTRACT_WORD_BOUNDARY_TOKENS: frozenset[str] = frozenset({"contract"})
+
+
 def _label_in_text(text: str, labels: tuple[str, ...] | list[str]) -> str | None:
+    """Return the first label found in text.
+
+    German multi-word labels (e.g. 'vertrag', 'rahmenvertrag') use simple
+    substring matching.  Generic English tokens in
+    ``_CONTRACT_WORD_BOUNDARY_TOKENS`` (currently only 'contract') are matched
+    on a word boundary so they do not trigger on 'subcontractor'.
+    """
     lower = text.lower()
     for label in labels:
         token = str(label or "").strip().lower()
-        if token and token in lower:
+        if not token:
+            continue
+        if token in _CONTRACT_WORD_BOUNDARY_TOKENS:
+            if re.search(r"\b" + re.escape(token) + r"\b", lower):
+                return token
+        elif token in lower:
             return token
     return None
 

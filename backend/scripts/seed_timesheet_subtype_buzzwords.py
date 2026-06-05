@@ -41,12 +41,18 @@ PRIORITY_EXCLUSION = 400
 ENTRIES: list[tuple[str, str, bool, int]] = [
     # --- tisoware (StundenErfassung) ---
     ("timesheet_subtype_tisoware_hard", "tisoware", False, PRIORITY_HARD),
+    # Additional hard anchors: Atoria copyright and Seriennummer appear on every Tisoware page footer.
+    ("timesheet_subtype_tisoware_hard", "atoria", False, PRIORITY_HARD),
     ("timesheet_subtype_tisoware_structure", "monatsübersicht", False, PRIORITY_STRUCTURE),
     ("timesheet_subtype_tisoware_structure", "monatsubersicht", False, PRIORITY_STRUCTURE),
     ("timesheet_subtype_tisoware_structure", "personalnr", False, PRIORITY_STRUCTURE),
     ("timesheet_subtype_tisoware_structure", "kostenstelle", False, PRIORITY_STRUCTURE),
     ("timesheet_subtype_tisoware_structure", "personengrp", False, PRIORITY_STRUCTURE),
     ("timesheet_subtype_tisoware_structure", "subcontractor hours", False, PRIORITY_STRUCTURE),
+    # Additional structure markers found in every Tisoware monthly overview
+    ("timesheet_subtype_tisoware_structure", "bruttosollzeit", False, PRIORITY_STRUCTURE),
+    ("timesheet_subtype_tisoware_structure", "istzeit", False, PRIORITY_STRUCTURE),
+    ("timesheet_subtype_tisoware_structure", "998-subunternehmer", False, PRIORITY_STRUCTURE),
     # --- standard_a (ASKB Stundennachweis) ---
     ("timesheet_subtype_standard_a_hard", "askb anlagenservice", False, PRIORITY_HARD),
     ("timesheet_subtype_standard_a_structure", "stundennachweis", False, PRIORITY_STRUCTURE),

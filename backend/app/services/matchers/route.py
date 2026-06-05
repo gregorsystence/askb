@@ -46,6 +46,7 @@ _TIMESHEET_CODES = {
     "stundennachweis",
     "subcontractor_timesheet",
     "customer_timesheet",
+    "internal_timesheet",
 }
 
 _CONTRACT_CODES = {

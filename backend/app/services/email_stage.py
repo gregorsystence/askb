@@ -1716,6 +1716,7 @@ def build_attachment_document_preview(item: MailStageItem, attachment: MailStage
             "page_index": ts_extraction.get("page_index"),
             "page_count": ts_extraction.get("page_count"),
             "document_group_id": ts_extraction.get("document_group_id"),
+            "employees": ts_extraction.get("employees") or [],
         }
 
     del item
@@ -8842,13 +8843,22 @@ def _refresh_attachment_preview_cache(
                     else []
                 )
                 worker_entity_id = accepted.get("worker_entity_id")
-                if lines and worker_entity_id:
+                employees = (
+                    accepted.get("employees")
+                    if isinstance(accepted.get("employees"), list)
+                    else []
+                )
+                # Quality: tisoware multi-employee docs are high-quality if at least
+                # one employee was matched with confidence; partial otherwise.
+                if employees and worker_entity_id:
                     extraction_quality = "high"
-                elif lines or worker_matches:
+                elif lines and worker_entity_id:
+                    extraction_quality = "high"
+                elif lines or worker_matches or employees:
                     extraction_quality = "partial"
                 else:
                     extraction_quality = "low"
-                features["timesheet_extraction"] = {
+                ts_extraction: dict[str, Any] = {
                     "document_subtype": accepted.get("document_subtype"),
                     "lines": lines,
                     "worker_matches": worker_matches,
@@ -8862,6 +8872,9 @@ def _refresh_attachment_preview_cache(
                     "needs_vision": (not lines) or (not worker_entity_id),
                     "extraction_quality": extraction_quality,
                 }
+                if employees:
+                    ts_extraction["employees"] = employees
+                features["timesheet_extraction"] = ts_extraction
             elif code == "purchase_order":
                 # Persist DB-resolved direction/numbers/amounts/parties/lines so the
                 # order preview + Stage-1 list work without a DB session.
@@ -9522,6 +9535,62 @@ def _run_item_attachment_enrichment(
 # Per-mail cap on targeted handwriting Vision retries (cost control).
 _TIMESHEET_VISION_BUDGET_PER_MAIL = 4
 
+# For Tisoware full-OCR: read up to this many pages (covers the largest known bundles).
+_TISOWARE_MAX_PAGES = 60
+_TISOWARE_MAX_CHARS = 120000
+
+
+def _run_tisoware_full_ocr(db: Session, att: MailStageAttachment) -> bool:
+    """Run an uncapped Tesseract pass for a Tisoware monthly overview PDF.
+
+    Reads the full PDF (up to ``_TISOWARE_MAX_PAGES`` pages), replaces the
+    previously capped OCR text, and marks the attachment so Vision retry never
+    fires on it.  Returns True if new text was produced.
+    """
+    from app.services.local_ocr import run_local_tesseract_ocr
+
+    storage_path = Path(str(att.storage_path or ""))
+    if not storage_path.exists():
+        logger.warning("tisoware_full_ocr: storage_path missing att_id=%s path=%s", att.id, storage_path)
+        return False
+
+    payload = storage_path.read_bytes()
+    if not payload:
+        return False
+
+    local = run_local_tesseract_ocr(
+        payload,
+        att.attachment_name or storage_path.name,
+        max_pages=_TISOWARE_MAX_PAGES,
+        max_chars=_TISOWARE_MAX_CHARS,
+    )
+    if local.error or not local.text.strip():
+        logger.warning(
+            "tisoware_full_ocr: tesseract failed att_id=%s error=%s",
+            att.id,
+            local.error,
+        )
+        return False
+
+    full_text = local.text.strip()
+    att.ocr_text = full_text
+    att.text_is_empty = False
+    features = dict(att.extracted_features or {})
+    features["invoices_text_original"] = full_text
+    # Tisoware text is already German — reuse original as German to avoid lossy summarization.
+    features["invoice_text_german"] = full_text
+    features["tisoware_full_ocr_done"] = True
+    features["tisoware_full_ocr_pages"] = local.page_count
+    features["tisoware_vision_attempted"] = True  # prevent Vision retry
+    att.extracted_features = features
+    logger.info(
+        "tisoware_full_ocr: done att_id=%s pages=%s chars=%s",
+        att.id,
+        local.page_count,
+        len(full_text),
+    )
+    return True
+
 
 def _auto_vision_timesheet_pages(db: Session, item: MailStageItem) -> int:
     """Targeted, budget-capped GPT-Vision retry for timesheet pages.
@@ -9570,6 +9639,24 @@ def _auto_vision_timesheet_pages(db: Session, item: MailStageItem) -> int:
         )
         if subtype_result.is_invoice_attachment_collision or not is_timesheet:
             continue
+
+        # --- Tisoware: full Tesseract pass instead of Vision (machine-printed) ---
+        if subtype_result.subtype == "tisoware" and not feats.get("tisoware_full_ocr_done"):
+            try:
+                changed = _run_tisoware_full_ocr(db, att)
+                if changed:
+                    used += 1
+            except Exception:
+                logger.exception(
+                    "tisoware_full_ocr_failed item_id=%s attachment_id=%s", item.id, att.id
+                )
+            # always mark attempted so we do not loop
+            refreshed = db.get(MailStageAttachment, att.id)
+            if refreshed is not None:
+                marked = dict(refreshed.extracted_features or {})
+                marked["tisoware_vision_attempted"] = True
+                refreshed.extracted_features = marked
+            continue  # skip Vision retry for Tisoware
 
         missing = (
             bool(att.text_is_empty)
@@ -11348,6 +11435,25 @@ def _sync_typed_storage_documents_from_stage_item(
             after_upsert(db, row=row, item=item, bucket=bucket, accepted=accepted)
 
 
+def _parse_hhmm_time(value: Any) -> "time | None":
+    """Parse 'HH:MM' or 'HH:MM:SS' string into a Python time object."""
+    from datetime import time as time_cls
+
+    if value is None or str(value).strip() == "":
+        return None
+    if isinstance(value, time_cls):
+        return value
+    raw = str(value).strip()
+    for fmt in ("%H:%M:%S", "%H:%M"):
+        try:
+            from datetime import datetime as dt_cls
+
+            return dt_cls.strptime(raw[:8], fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
 def _persist_timesheet_lines(
     db: Session,
     *,
@@ -11378,6 +11484,8 @@ def _persist_timesheet_lines(
             subunternehmer_name=str(raw.get("subunternehmer_name") or "").strip() or None,
             datum=_coerce_date(raw.get("datum")),
             baustelle=str(raw.get("baustelle") or "").strip() or None,
+            kommt_zeit=_parse_hhmm_time(raw.get("kommt_zeit")),
+            geht_zeit=_parse_hhmm_time(raw.get("geht_zeit")),
             abzug_pause=_parse_euro_decimal(raw.get("abzug_pause")),
             stunden_arbeitszeit=_parse_euro_decimal(raw.get("stunden_arbeitszeit")),
             extraction_source=str(raw.get("extraction_source") or "ocr_heuristic").strip() or None,
@@ -11385,6 +11493,51 @@ def _persist_timesheet_lines(
             raw_text=str(raw.get("raw_text") or "").strip() or None,
         )
         db.add(line)
+    db.flush()
+
+
+def _persist_timesheet_employees(
+    db: Session,
+    *,
+    timesheet_row: DocumentTimesheet,
+    employees: list[dict[str, Any]],
+) -> None:
+    """Write multi-employee Tisoware lines with per-employee subunternehmer_id."""
+    if not employees:
+        return
+    db.execute(
+        delete(DocumentTimesheetLine).where(DocumentTimesheetLine.timesheet_id == timesheet_row.id)
+    )
+    global_line_no = 0
+    for emp in employees:
+        if not isinstance(emp, dict):
+            continue
+        emp_entity_id = emp.get("worker_entity_id")
+        sub_id = None
+        if emp_entity_id and re.fullmatch(r"[0-9a-fA-F-]{36}", str(emp_entity_id)):
+            sub_id = UUID(str(emp_entity_id))
+        emp_name = str(emp.get("worker_name") or "").strip() or None
+        for raw in (emp.get("lines") or []):
+            if not isinstance(raw, dict):
+                continue
+            global_line_no += 1
+            db.add(
+                DocumentTimesheetLine(
+                    timesheet_id=timesheet_row.id,
+                    line_no=global_line_no,
+                    subunternehmer_id=sub_id,
+                    subunternehmer_name=str(raw.get("subunternehmer_name") or emp_name or "").strip() or None,
+                    datum=_coerce_date(raw.get("datum")),
+                    baustelle=str(raw.get("baustelle") or "").strip() or None,
+                    kommt_zeit=_parse_hhmm_time(raw.get("kommt_zeit")),
+                    geht_zeit=_parse_hhmm_time(raw.get("geht_zeit")),
+                    abzug_pause=_parse_euro_decimal(raw.get("abzug_pause")),
+                    stunden_arbeitszeit=_parse_euro_decimal(raw.get("stunden_arbeitszeit")),
+                    extraction_source=str(raw.get("extraction_source") or "tisoware_ocr").strip() or None,
+                    confidence=_parse_euro_decimal(raw.get("confidence")),
+                    raw_text=str(raw.get("raw_text") or "").strip() or None,
+                )
+            )
     db.flush()
 
 
@@ -12051,13 +12204,17 @@ def _sync_timesheet_documents_from_stage_item(
         if row is not None:
             if accepted.get("document_subtype") and not row.document_subtype:
                 row.document_subtype = str(accepted.get("document_subtype"))
-            _persist_timesheet_lines(
-                db,
-                timesheet_row=row,
-                lines=lines,
-                item=item,
-                worker_entity_id=accepted.get("worker_entity_id"),
-            )
+            employees = accepted.get("employees")
+            if isinstance(employees, list) and employees:
+                _persist_timesheet_employees(db, timesheet_row=row, employees=employees)
+            else:
+                _persist_timesheet_lines(
+                    db,
+                    timesheet_row=row,
+                    lines=lines,
+                    item=item,
+                    worker_entity_id=accepted.get("worker_entity_id"),
+                )
     if item.entity_kind == "subunternehmer" and item.prematch_entity_id:
         from app.services import invoice_commit_resolution
 

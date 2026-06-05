@@ -63,6 +63,9 @@ _TIMESHEET_LABELS = (
     "gesamte stunden",
     "arbeitsstunden",
     "timesheet",
+    # Tisoware-specific structural marker (appears in every Tisoware summary footer;
+    # will not appear in real invoices or bank statements).
+    "bruttosollzeit",
 )
 _TRANSACTION_KEYWORDS = ("soll", "haben", "saldo", "umsatz", "buchung")
 _BANK_KEYWORDS = ("sparkasse", "volksbank", "deutsche bank", "commerzbank", "santander", "ing-diba", "postbank")
@@ -120,6 +123,10 @@ _CONTRACT_EXCLUSION_HEADERS = (
     "stundennachweis",
     "auftragsbestätigung",
     "auftragsbestaetigung",
+    # Tisoware Monatsübersicht appears in the first ~80 chars → excludes contract classification
+    "monatsübersicht",
+    "monatsubersicht",
+    "subcontractor hours",
 )
 # Title-region markers (checked in the first ~200 chars / document head). A genuine contract
 # carries its type in the title; clauses deep in the body (e.g. "Ergänzungen dieses Vertrages",
@@ -433,12 +440,6 @@ def arbitrate_doc_type_signals(
         reasons.extend(invoice_reasons)
         return invoice_code, reasons
 
-    iban = _iban_detected(text)
-    statement_label = _has_any(text, _STATEMENT_LABELS)
-    transaction_table = _transaction_table_detected(text)
-    bank_name = _has_any(text, _BANK_KEYWORDS)
-    account_winner = iban and (statement_label or transaction_table or bank_name)
-
     order_label = _has_any(text, _ORDER_LABELS)
     order_number = bool(_ORDER_NR_PATTERN.search(text))
     position_list = _has_any(text, _POSITION_KEYWORDS)
@@ -450,18 +451,24 @@ def arbitrate_doc_type_signals(
             reasons.append("payment_confirmation_not_invoice")
             return "other_proof", reasons
 
-    if account_winner:
-        reasons.append("account_signal_iban_and_statement_or_transactions")
-        return "bank_statement", reasons
-
-    # Timesheets must beat purchase orders: a Stundennachweis frequently carries a
-    # "Bestellnummer"/"Projektnummer", which would otherwise trigger the order signal even though
-    # the document is clearly a timesheet. Entity-aware subtype; the allowed_entity_kinds gate
-    # later remaps to the variant the matched entity is authorized for.
+    # Timesheets must beat BOTH purchase orders and bank-statement signals.
+    # A Stundennachweis/Tisoware Monatsübersicht carries project numbers, date tables,
+    # and KW## tokens that can false-trigger IBAN + transaction detectors.  Timesheet
+    # labels are strong domain markers — no real bank statement uses them.
     timesheet_label = _has_any(text, _TIMESHEET_LABELS)
     if timesheet_label and not invoice_cluster:
         reasons.append("timesheet_signal_before_order")
         return _timesheet_doc_type(entity_kind), reasons
+
+    iban = _iban_detected(text)
+    statement_label = _has_any(text, _STATEMENT_LABELS)
+    transaction_table = _transaction_table_detected(text)
+    bank_name = _has_any(text, _BANK_KEYWORDS)
+    account_winner = iban and (statement_label or transaction_table or bank_name)
+
+    if account_winner:
+        reasons.append("account_signal_iban_and_statement_or_transactions")
+        return "bank_statement", reasons
 
     if order_label and order_number and not invoice_cluster:
         # A dominant Auftragsbestätigung / Lieferschein TITLE in the header is NOT a

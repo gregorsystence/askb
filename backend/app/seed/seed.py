@@ -121,6 +121,20 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "is_mandatory_default": False,
     },
     {
+        "code": DocumentTypeCode.internal_timesheet.value,
+        "label_de": "Stundenabrechnung intern",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+        "storage_data_table": "documents_timesheets",
+    },
+    {
+        "code": DocumentTypeCode.stundenzettel.value,
+        "label_de": "Stundenzettel",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+        "storage_data_table": "documents_timesheets",
+    },
+    {
         "code": DocumentTypeCode.supplier_invoice.value,
         "label_de": "Lieferantenrechnung",
         "has_expiry": False,

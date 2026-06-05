@@ -45,6 +45,24 @@ def _safe_decimal(value: Any) -> Decimal | None:
         return None
 
 
+def _safe_time(value: Any) -> "time | None":
+    from datetime import time as time_cls
+
+    if value in (None, ""):
+        return None
+    if isinstance(value, time_cls):
+        return value
+    raw = str(value).strip()
+    for fmt in ("%H:%M:%S", "%H:%M"):
+        try:
+            from datetime import datetime
+
+            return datetime.strptime(raw[:8], fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
 def _merged_fields(decision: Decision | None, user_fields: dict[str, Any] | None) -> dict[str, Any]:
     merged: dict[str, Any] = {}
     if decision is not None:
@@ -52,6 +70,36 @@ def _merged_fields(decision: Decision | None, user_fields: dict[str, Any] | None
     if user_fields:
         merged.update({k: v for k, v in user_fields.items() if v is not None})
     return merged
+
+
+def _make_line_row(
+    *,
+    timesheet_id: UUID,
+    idx: int,
+    raw: dict[str, Any],
+    worker_entity_id: str | None,
+) -> DocumentTimesheetLine:
+    sub_id = None
+    if worker_entity_id and _UUID_RE.match(str(worker_entity_id)):
+        sub_id = UUID(str(worker_entity_id))
+    # For Tisoware lines, try to build a proper date from datum_tag + period context.
+    # Falls back to the generic `datum` ISO string when available.
+    raw_datum = raw.get("datum") or raw.get("datum_iso")
+    return DocumentTimesheetLine(
+        timesheet_id=timesheet_id,
+        line_no=int(raw.get("line_no") or idx),
+        subunternehmer_id=sub_id,
+        subunternehmer_name=str(raw.get("subunternehmer_name") or "").strip() or None,
+        datum=_safe_date(raw_datum),
+        baustelle=str(raw.get("baustelle") or "").strip() or None,
+        kommt_zeit=_safe_time(raw.get("kommt_zeit")),
+        geht_zeit=_safe_time(raw.get("geht_zeit")),
+        abzug_pause=_safe_decimal(raw.get("abzug_pause")),
+        stunden_arbeitszeit=_safe_decimal(raw.get("stunden_arbeitszeit")),
+        extraction_source=str(raw.get("extraction_source") or "ocr_heuristic").strip() or None,
+        confidence=_safe_decimal(raw.get("confidence")),
+        raw_text=str(raw.get("raw_text") or "").strip() or None,
+    )
 
 
 def _persist_lines(
@@ -64,29 +112,55 @@ def _persist_lines(
     db.execute(
         delete(DocumentTimesheetLine).where(DocumentTimesheetLine.timesheet_id == timesheet_row.id)
     )
-    sub_id = None
-    if worker_entity_id and _UUID_RE.match(str(worker_entity_id)):
-        sub_id = UUID(str(worker_entity_id))
     written = 0
     for idx, raw in enumerate(lines, start=1):
         if not isinstance(raw, dict):
             continue
-        db.add(
-            DocumentTimesheetLine(
-                timesheet_id=timesheet_row.id,
-                line_no=int(raw.get("line_no") or idx),
-                subunternehmer_id=sub_id,
-                subunternehmer_name=str(raw.get("subunternehmer_name") or "").strip() or None,
-                datum=_safe_date(raw.get("datum")),
-                baustelle=str(raw.get("baustelle") or "").strip() or None,
-                abzug_pause=_safe_decimal(raw.get("abzug_pause")),
-                stunden_arbeitszeit=_safe_decimal(raw.get("stunden_arbeitszeit")),
-                extraction_source=str(raw.get("extraction_source") or "ocr_heuristic").strip() or None,
-                confidence=_safe_decimal(raw.get("confidence")),
-                raw_text=str(raw.get("raw_text") or "").strip() or None,
-            )
-        )
+        db.add(_make_line_row(timesheet_id=timesheet_row.id, idx=idx, raw=raw, worker_entity_id=worker_entity_id))
         written += 1
+    db.flush()
+    return written
+
+
+def _persist_employees(
+    db: Session,
+    *,
+    timesheet_row: DocumentTimesheet,
+    employees: list[dict[str, Any]],
+) -> int:
+    """Persist multi-employee Tisoware lines with per-employee subunternehmer_id.
+
+    All employees' lines are written into the same ``documents_timesheets`` row
+    with ``line_no`` being a global counter.  Each line carries the UUID of its
+    employee's contractor (when resolved by the user via the UI select).
+    """
+    db.execute(
+        delete(DocumentTimesheetLine).where(DocumentTimesheetLine.timesheet_id == timesheet_row.id)
+    )
+    global_line_no = 0
+    written = 0
+    for emp in employees:
+        if not isinstance(emp, dict):
+            continue
+        emp_worker_id = emp.get("worker_entity_id")
+        emp_lines = emp.get("lines") or []
+        for raw in emp_lines:
+            if not isinstance(raw, dict):
+                continue
+            global_line_no += 1
+            # Prefer the employee-level entity; fall back to line-level name for display.
+            raw_with_name = {**raw}
+            if not raw_with_name.get("subunternehmer_name"):
+                raw_with_name["subunternehmer_name"] = emp.get("worker_name") or ""
+            db.add(
+                _make_line_row(
+                    timesheet_id=timesheet_row.id,
+                    idx=global_line_no,
+                    raw={**raw_with_name, "line_no": global_line_no},
+                    worker_entity_id=emp_worker_id,
+                )
+            )
+            written += 1
     db.flush()
     return written
 
@@ -140,15 +214,20 @@ def commit_timesheet_document(
         source_email_id=UUID(str(source_email_id)) if source_email_id and _UUID_RE.match(str(source_email_id)) else None,
     )
 
-    lines = fields.get("lines")
+    # Multi-employee path (Tisoware): employees[] carries per-employee lines + entity IDs.
+    employees = fields.get("employees")
     line_count = 0
-    if isinstance(lines, list) and lines:
-        line_count = _persist_lines(
-            db,
-            timesheet_row=row,
-            lines=lines,
-            worker_entity_id=fields.get("worker_entity_id"),
-        )
+    if isinstance(employees, list) and employees:
+        line_count = _persist_employees(db, timesheet_row=row, employees=employees)
+    else:
+        lines = fields.get("lines")
+        if isinstance(lines, list) and lines:
+            line_count = _persist_lines(
+                db,
+                timesheet_row=row,
+                lines=lines,
+                worker_entity_id=fields.get("worker_entity_id"),
+            )
 
     return CommitResult(
         status="committed",
@@ -157,6 +236,7 @@ def commit_timesheet_document(
         details={
             "document_subtype": fields.get("document_subtype"),
             "lines": line_count,
+            "employees": len(employees) if isinstance(employees, list) else 0,
             "worker_entity_id": fields.get("worker_entity_id"),
         },
     )

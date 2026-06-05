@@ -79,6 +79,8 @@ class DocumentTypeCode(str, enum.Enum):
     subcontractor_invoice = "subcontractor_invoice"
     customer_timesheet = "customer_timesheet"
     subcontractor_timesheet = "subcontractor_timesheet"
+    internal_timesheet = "internal_timesheet"
+    stundenzettel = "stundenzettel"
     supplier_invoice = "supplier_invoice"
     ausgangsrechnung = "ausgangsrechnung"
     bank_statement = "bank_statement"

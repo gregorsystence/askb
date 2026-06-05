@@ -142,6 +142,87 @@ def _spreadsheet_header_text(features: dict[str, Any]) -> str:
     return " ".join(str(h or "") for h in headers)
 
 
+def _extract_tisoware_employees(decision: "Decision", text: str, db: Any = None) -> None:
+    """Run the Tisoware extractor and populate ``decision.accepted_fields``.
+
+    Emits ``employees[]`` (multi-employee format) plus back-compat single-worker
+    fields (``worker_name``, ``worker_names``, ``lines``, ``worker_matches``).
+    Called only when ``document_subtype == 'tisoware'``.
+    """
+    from app.services.matchers import timesheet_tisoware
+
+    employees = timesheet_tisoware.extract_tisoware(text)
+    if not employees:
+        decision.required_missing.append("worker_entity")
+        return
+
+    # --- resolve each employee's name via existing contractor resolver ---
+    if db is not None:
+        from app.services.timesheet_worker_resolver import resolve_workers
+
+        all_names = [e.worker_name for e in employees]
+        matches_by_name: dict[str, Any] = {}
+        for wm in resolve_workers(db, all_names):
+            matches_by_name[wm.query_name] = {
+                "query_name": wm.query_name,
+                "contractor_id": wm.contractor_id,
+                "contractor_label": wm.contractor_label,
+                "confidence": wm.confidence,
+                "needs_review": wm.needs_review,
+                "reason": wm.reason,
+                "candidates": [
+                    {"contractor_id": c.contractor_id, "label": c.label, "score": c.score}
+                    for c in wm.candidates
+                ],
+            }
+        for emp in employees:
+            wm = matches_by_name.get(emp.worker_name)
+            if wm:
+                emp.worker_matches = [wm]
+
+    # --- build employees[] payload ---
+    employees_payload: list[dict[str, Any]] = []
+    for emp in employees:
+        d = emp.to_dict()
+        # also attach lines in timesheet_bool line format for per-employee use
+        employees_payload.append(d)
+
+    decision.accepted_fields["employees"] = employees_payload
+
+    # --- back-compat single-worker fields (first employee) ---
+    first = employees[0]
+    decision.accepted_fields.setdefault("worker_name", first.worker_name)
+    decision.accepted_fields["worker_names"] = [e.worker_name for e in employees]
+
+    # Top-level lines = first employee's lines (legacy back-compat path)
+    if first.lines:
+        decision.accepted_fields["lines"] = first.lines
+
+    # If any employee needs review or no confident match found, flag it
+    has_confident = any(
+        e.worker_matches and e.worker_matches[0].get("contractor_id") and not e.worker_matches[0].get("needs_review")
+        for e in employees
+    )
+    if not has_confident:
+        decision.required_missing.append("worker_entity")
+    else:
+        # Set first confident worker as top-level worker_entity_id
+        for emp in employees:
+            if emp.worker_matches:
+                wm = emp.worker_matches[0]
+                if wm.get("contractor_id") and not wm.get("needs_review"):
+                    decision.accepted_fields.setdefault("worker_entity_id", wm["contractor_id"])
+                    break
+
+    decision.add_node(
+        name="tisoware_employees_extracted",
+        value=True,
+        reason_code="tisoware_multi_employee",
+        confidence=0.8,
+        detail=f"{len(employees)} employees, {sum(len(e.lines) for e in employees)} total lines",
+    )
+
+
 def evaluate(ctx: InputContext, db: Any = None) -> Decision:
     decision = Decision(doc_type_code=ctx.doc_type_code or "timesheet")
     text = ctx.text_german or ctx.text_original or ""
@@ -219,34 +300,57 @@ def evaluate(ctx: InputContext, db: Any = None) -> Decision:
             detail=";".join(subtype_result.matched_markers[:6]),
         )
 
-    preview = features.get("spreadsheet_preview")
-    lines: list[dict[str, Any]] = []
-    line_source = ""
-    if isinstance(preview, dict):
-        lines = _extract_lines_from_spreadsheet_preview(preview)
-        if lines:
-            line_source = "excel_lines_extracted"
-    if not lines and has_text:
-        from app.services.matchers.timesheet_lines_extract import extract_lines_from_text
+    # --- Tisoware multi-employee extraction (takes priority over generic lines) ---
+    document_subtype = decision.accepted_fields.get("document_subtype") or str(
+        (features or {}).get("document_subtype") or ""
+    )
+    tisoware_handled = False
+    if document_subtype == "tisoware" and has_text:
+        _extract_tisoware_employees(decision, text, db=db)
+        tisoware_handled = True
+        # Emit a line-count node so the caller sees lines were extracted
+        emp_list = decision.accepted_fields.get("employees") or []
+        total_lines = sum(len(e.get("lines") or []) for e in emp_list)
+        if total_lines:
+            decision.add_node(
+                name="timesheet_lines_extracted",
+                value=True,
+                reason_code="tisoware_lines_extracted",
+                confidence=0.75,
+                detail=str(total_lines),
+            )
+        elif has_text:
+            decision.required_missing.append("timesheet_lines")
 
-        lines = extract_lines_from_text(text)
+    if not tisoware_handled:
+        preview = features.get("spreadsheet_preview")
+        lines: list[dict[str, Any]] = []
+        line_source = ""
+        if isinstance(preview, dict):
+            lines = _extract_lines_from_spreadsheet_preview(preview)
+            if lines:
+                line_source = "excel_lines_extracted"
+        if not lines and has_text:
+            from app.services.matchers.timesheet_lines_extract import extract_lines_from_text
+
+            lines = extract_lines_from_text(text)
+            if lines:
+                line_source = "ocr_text_lines_extracted"
         if lines:
-            line_source = "ocr_text_lines_extracted"
-    if lines:
-        decision.accepted_fields["lines"] = lines
-        decision.add_node(
-            name="timesheet_lines_extracted",
-            value=True,
-            reason_code=line_source,
-            confidence=0.65 if line_source == "excel_lines_extracted" else 0.5,
-            detail=str(len(lines)),
-        )
+            decision.accepted_fields["lines"] = lines
+            decision.add_node(
+                name="timesheet_lines_extracted",
+                value=True,
+                reason_code=line_source,
+                confidence=0.65 if line_source == "excel_lines_extracted" else 0.5,
+                detail=str(len(lines)),
+            )
+        elif has_text:
+            # No structured rows from text -> page likely handwritten -> Vision retry.
+            decision.required_missing.append("timesheet_lines")
+
+    # --- worker (subcontractor) names from the document text (non-Tisoware) ---
     elif has_text:
-        # No structured rows from text -> page likely handwritten -> Vision retry.
-        decision.required_missing.append("timesheet_lines")
-
-    # --- worker (subcontractor) names from the document text ---
-    if has_text:
         from app.services.matchers.timesheet_lines_extract import collect_worker_names
 
         worker_names = collect_worker_names(text)

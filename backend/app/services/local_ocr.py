@@ -20,9 +20,15 @@ def run_local_tesseract_ocr(
     filename: str,
     *,
     max_pages: int = 6,
+    max_chars: int = 20000,
     dpi: int = 180,
 ) -> LocalOcrResult:
-    """OCR rasterized document pages with Tesseract."""
+    """OCR rasterized document pages with Tesseract.
+
+    ``max_pages`` caps how many pages are rasterized and OCR'd.
+    ``max_chars`` caps the returned text length (default 20 000; raise for
+    multi-employee documents like Tisoware monthly overviews).
+    """
     pages = document_bytes_to_vision_pages(payload, dpi=dpi, max_pages=max_pages)
     if not pages:
         return LocalOcrResult(error="no_pages", engine="tesseract")
@@ -45,7 +51,7 @@ def run_local_tesseract_ocr(
             img = auto_rotate_image(img)
             chunks.append(pytesseract.image_to_string(img, lang=lang) or "")
         text = "\n".join(part.strip() for part in chunks if part and part.strip()).strip()
-        return LocalOcrResult(text=text[:20000], page_count=len(pages), engine="tesseract")
+        return LocalOcrResult(text=text[:max_chars], page_count=len(pages), engine="tesseract")
     except ImportError:
         return LocalOcrResult(error="pytesseract_not_installed", page_count=len(pages), engine="tesseract")
     except Exception as exc:  # noqa: BLE001
