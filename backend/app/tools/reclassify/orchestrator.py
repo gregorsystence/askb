@@ -124,6 +124,28 @@ def run_reclassification(
     merged_fields = _expand_fields_to_schema(merged_fields, schema)
     merged_fields = _normalize_reclassify_fields(doc_code=doc_code, fields=merged_fields)
 
+    # For timesheet reclassification: enrich merged_fields with lines/employees/
+    # document_subtype which are not part of the scalar prefill but are required
+    # for the TimesheetLinesEditor / TimesheetEmployeesEditor in the frontend.
+    _TIMESHEET_RECLASSIFY_CODES = {
+        "subcontractor_timesheet", "customer_timesheet",
+        "internal_timesheet", "stundenzettel",
+    }
+    if doc_code in _TIMESHEET_RECLASSIFY_CODES and target.stage_attachment and target.stage_item:
+        from app.services.email_stage import (
+            _refresh_attachment_preview_cache,
+            build_attachment_document_preview,
+        )
+        try:
+            _refresh_attachment_preview_cache(db, item=target.stage_item, att=target.stage_attachment)
+            ts_preview = build_attachment_document_preview(target.stage_item, target.stage_attachment)
+            for key in ("lines", "employees", "document_subtype", "worker_matches", "worker_entity_id"):
+                val = ts_preview.get(key)
+                if val is not None:
+                    merged_fields[key] = val
+        except Exception:
+            pass  # graceful degradation — form shows correct layout, data may be empty
+
     steps = ReclassificationStepRead(
         text_original=read_result.text_original,
         text_german=read_result.text_german,

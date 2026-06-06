@@ -12,6 +12,18 @@ from sqlalchemy.orm import Session
 from app.models.document_value_buzzword import DocumentValueBuzzword
 from app.services.money_parse import parse_money_decimal
 
+# Amount fragment used in labeled patterns (no surrounding lookahead — must
+# handle German thousands-only integers like "2.660 €" = 2660 EUR).
+#
+# Three alternatives in descending specificity:
+#   1. Thousands + decimal:  2.660,00  or  26.600,00
+#   2. Thousands only:       2.660          ← fixes 2.660→2.66 bug
+#   3. Decimal only:         2660,00   or  26,60
+#
+# !! IMPORTANT: Alt-1 uses `+` (not `*`) for the thousands group so it does NOT
+# backtrack into Alt-3 and spuriously match "2.66" from "2.660".
+_AMT = r"\d{1,3}(?:[.\s']\d{3})+[.,]\d{2}|\d{1,3}(?:[.\s']\d{3})+|\d+[.,]\d{2}"
+
 _DECIMAL_AMOUNT_PATTERN = re.compile(
     r"(?<!\d)(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})(?!\d)"
 )
@@ -73,35 +85,35 @@ _SUMMARY_BLOCK_HEADER = re.compile(
 )
 _LABELED_NET_PATTERN = re.compile(
     r"(?:\*\*)?(?:geb[uü]hren|charges|fees|nettobetrag|net\s+amount)(?:\*\*)?\s*[:#\-]?\s*"
-    r"(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})",
+    rf"({_AMT})",
     re.I,
 )
 _LABELED_VAT_PATTERN = re.compile(
     r"(?:\*\*)?(?:mwst\.?|ust\.?|vat\.?|umsatzsteuer)(?:\*\*)?\s*[:#\-]?\s*"
-    r"(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})",
+    rf"({_AMT})",
     re.I,
 )
 _LABELED_GROSS_PATTERN = re.compile(
     r"(?:\*\*)?(?:summe|gesamtsumme|gesamt|brutto|total|amount\s+due|zu\s+zahlen)(?:\*\*)?\s*[:#\-]?\s*"
-    r"(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})",
+    rf"({_AMT})",
     re.I,
 )
 
 _DEFAULT_NET_REGEXES: list[re.Pattern[str]] = [
     re.compile(
-        r"\b(?:geb[uü]hren|charges|fees)\s*[:#\-]?\s*(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})",
+        rf"\b(?:geb[uü]hren|charges|fees)\s*[:#\-]?\s*({_AMT})",
         re.I,
     ),
 ]
 _DEFAULT_GROSS_REGEXES: list[re.Pattern[str]] = [
     re.compile(
-        r"\bsumme\s*[:#\-]?\s*(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})",
+        rf"\bsumme\s*[:#\-]?\s*({_AMT})",
         re.I,
     ),
 ]
 _DEFAULT_VAT_REGEXES: list[re.Pattern[str]] = [
     re.compile(
-        r"\b(?:mwst\.?|ust\.?|vat\.?)\s*[:#\-]?\s*(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})",
+        rf"\b(?:mwst\.?|ust\.?|vat\.?)\s*[:#\-]?\s*({_AMT})",
         re.I,
     ),
 ]
@@ -123,7 +135,7 @@ _ZERO_VAT_NET_INVOICE_PATTERN = re.compile(
     re.I,
 )
 
-_PLN_AMOUNT = r"(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})"
+_PLN_AMOUNT = rf"({_AMT})"
 
 _PLN_EUR_RATIO_MIN = Decimal("2.8")
 _PLN_EUR_RATIO_MAX = Decimal("6.5")
@@ -172,7 +184,7 @@ _EXPLICIT_EUR_AMOUNT_FOOTER_PATTERN = re.compile(
     re.I,
 )
 
-_AMOUNT_TOKEN = r"(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})"
+_AMOUNT_TOKEN = rf"({_AMT})"
 _EUR_LABELED_TOTAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         rf"(?:do\s+zap[lł]aty|do\s+zaplaty|razem|suma|f[aä]lliger\s+betrag)\s*:?\s*{_AMOUNT_TOKEN}\s*(?:€|eur)\b",

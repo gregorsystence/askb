@@ -344,6 +344,11 @@ def evaluate(ctx: InputContext, *, db: Session | None = None) -> Decision:
         if parties.get("sender_reference_id") and parties.get("sender_type"):
             decision.accepted_fields["sender_reference_id"] = parties["sender_reference_id"]
             decision.accepted_fields["sender_type"] = parties["sender_type"]
+        for block_key in ("auftraggeber", "auftragnehmer"):
+            block = parties.get(block_key) or {}
+            for sub_key, sub_val in block.items():
+                if str(sub_val or "").strip():
+                    decision.accepted_fields[f"{block_key}_{sub_key}"] = str(sub_val)
 
     # A contract is identified by a contract number OR a project/order number (Werkvertrag).
     if not contract_number and not project_number:

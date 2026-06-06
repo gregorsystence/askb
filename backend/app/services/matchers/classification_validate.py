@@ -518,6 +518,7 @@ def pick_validated_doc_type(
 
 
 _TIMESHEET_FAMILY = ("customer_timesheet", "subcontractor_timesheet")
+_INVOICE_FAMILY = ("supplier_invoice", "subcontractor_invoice")
 
 _ENTITY_KIND_SYNONYMS = {
     "customer": "kunde",
@@ -558,9 +559,10 @@ def apply_allowed_entity_kind_gate(
     """Gate a doc-type candidate against document_types.allowed_entity_kinds.
 
     Additive and conservative: when the matched entity kind is not authorized for the candidate
-    doc type, attempt a same-family remap (timesheet family) to the variant the entity IS
-    authorized for. If no safe remap exists, the original code is kept (never blocked) with a
-    diagnostic flag. Doc types without an allowed_entity_kinds restriction are passed through.
+    doc type, attempt a same-family remap (invoice family or timesheet family) to the variant
+    the entity IS authorized for. If no safe remap exists, the original code is kept (never
+    blocked) with a diagnostic flag. Doc types without an allowed_entity_kinds restriction are
+    passed through.
     """
     code_n = normalize_doc_type_code(code or "")
     ek = _normalize_entity_kind_for_gate(entity_kind)
@@ -569,6 +571,15 @@ def apply_allowed_entity_kind_gate(
     allowed = _allowed_entity_kinds_for_code(db, code_n)
     if not allowed or ek in allowed:
         return code, []
+    # Invoice family remap: supplier_invoice ↔ subcontractor_invoice
+    # e.g. supplier_invoice + subunternehmer → subcontractor_invoice (and vice versa)
+    if code_n in _INVOICE_FAMILY:
+        for alt in _INVOICE_FAMILY:
+            if alt == code_n:
+                continue
+            if ek in _allowed_entity_kinds_for_code(db, alt):
+                return alt, [f"allowed_entity_kind_remap:{code_n}->{alt}"]
+        return code, [f"allowed_entity_kind_mismatch:{code_n}:{ek}"]
     if code_n in _TIMESHEET_FAMILY:
         for alt in _TIMESHEET_FAMILY:
             if alt == code_n:

@@ -47,8 +47,38 @@ _DOC_CODE_TO_CERT_TYPE: dict[str, str] = {
     "trade_registration": "trade_registration",
 }
 
+_A1_FAST_SIGNALS: frozenset[str] = frozenset({
+    "formularz a1",
+    "formular a1",
+    "zaświadczenie a1",
+    # reversed order as found in ZUS-issued certificates: "A1 Zaświadczenie o ustawodawstwie"
+    "a1 zaświadczenie",
+    "zaświadczenie o ustawodawstwie",
+    # unique ZUS identifiers — never appear on invoices or other documents
+    "www.zus.pl/a1",
+    "zus/dp-a/",
+    "zakład ubezpieczeń społecznych",
+    "koordynacja systemów zabezpieczenia społecznego",
+})
+
 _CERT_TYPE_LABELS: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("a1_certificate", ("a1-bescheinigung", "a1 bescheinigung", "formularz a1", "a1-formular", "formular a1", "certificate a1", "zaświadczenie a1")),
+    ("a1_certificate", (
+        "a1-bescheinigung",
+        "a1 bescheinigung",
+        "formularz a1",
+        "a1-formular",
+        "formular a1",
+        "certificate a1",
+        "zaświadczenie a1",
+        # reversed order as in ZUS-issued documents
+        "a1 zaświadczenie",
+        "zaświadczenie o ustawodawstwie",
+        # unique ZUS / EU-coordination identifiers
+        "www.zus.pl/a1",
+        "zus/dp-a/",
+        "zakład ubezpieczeń społecznych",
+        "koordynacja systemów zabezpieczenia społecznego",
+    )),
     ("stapler_certificate", ("staplerschein", "flurförderfahrzeug", "gabelstapler", "fork lift", "wózek widłowy")),
     ("lift_certificate", ("hebebühne", "hebebuehne", "hebebuehnenpass", "hebebühnenpass", "hebebuehnenschein", "hebebühnenschein", "arbeitsbühne", "podest ruchomy", "aerial work platform", "scissor lift", "podnośnik")),
     ("welder_certificate", ("schweisserpass", "schweißerpass", "świadectwo spawacza", "welding certificate")),
@@ -190,10 +220,15 @@ def _extract_a1_section_dates(text: str) -> tuple[str | None, str | None, str | 
     return valid_from, valid_until, issue_date
 
 
+def _is_a1_fast_match(lower: str, locked_a1: bool = False) -> bool:
+    """Return True when the text contains any unambiguous A1 signal."""
+    return locked_a1 or any(sig in lower for sig in _A1_FAST_SIGNALS)
+
+
 def _detect_cert_type(text: str, *, doc_type_code: str | None = None) -> tuple[str | None, str | None]:
     lower = text.lower()
     locked_a1 = normalize_doc_type_code(doc_type_code or "") == "a1"
-    if locked_a1 or "formularz a1" in lower or "formular a1" in lower or "zaświadczenie a1" in lower:
+    if _is_a1_fast_match(lower, locked_a1):
         return "a1_certificate", "a1_form"
     if "ceidg" in lower or "centralnej ewidencji" in lower:
         code = _CERT_TYPE_TO_DOC_CODE.get("trade_registration", "trade_registration")
@@ -214,12 +249,7 @@ def _detect_cert_type(text: str, *, doc_type_code: str | None = None) -> tuple[s
         if validated:
             return "tax_certificate", "vat-r"
     for code, labels in _CERT_TYPE_LABELS:
-        if code == "insurance_certificate" and (
-            locked_a1
-            or "formularz a1" in lower
-            or "formular a1" in lower
-            or "zaświadczenie a1" in lower
-        ):
+        if code == "insurance_certificate" and _is_a1_fast_match(lower, locked_a1):
             continue
         for label in labels:
             if label not in lower:

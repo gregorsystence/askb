@@ -126,6 +126,7 @@ from app.services.email_stage import (
     _invoice_fillable_counts_from_features,
     _invoice_preview_cache_is_stale,
     _rebuild_invoice_preview_cache,
+    _refresh_attachment_preview_cache,
     cancel_running_runs,
     get_latest_running_run,
     list_running_runs,
@@ -622,6 +623,77 @@ def _build_stage_attachment_list_payload(
                 )
                 flags.append(f"preview_enrich_failed:{type(exc).__name__}")
                 invoice_preview = {"prefill": {}, "field_meta": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
+        # Staleness check: rebuild contract preview when cached preview is empty or
+        # contract_extraction is missing (e.g. document committed before extraction was run).
+        _contract_like = stage_code in {
+            "contract", "werkvertrag", "rahmenvertrag", "nda",
+            "ehs_terms", "equipmentliste", "workpackage",
+            "agb_subcontractor", "contract_amendment",
+        }
+        _contract_preview_stale = bool(
+            r.ocr_status == "done"
+            and _contract_like
+            and (
+                not cached_document
+                or not (cached_document.get("prefill") or {})
+                or not features.get("contract_extraction")
+            )
+        )
+        if _contract_preview_stale and document_preview:
+            # Only force rebuild if cache is missing contract_extraction data
+            cached_prefill = cached_document.get("prefill") or {}
+            has_useful_data = any(
+                str(cached_prefill.get(k) or "").strip()
+                for k in ("contract_subtype", "contract_number", "project_number",
+                          "contract_name", "document_text_german")
+            )
+            if has_useful_data:
+                _contract_preview_stale = False
+        if r.ocr_status == "done" and _contract_preview_stale:
+            try:
+                document_preview = build_attachment_document_preview(item, r)
+                features = dict(r.extracted_features or {})
+                features["document_preview_cached"] = document_preview
+                r.extracted_features = features
+                db.add(r)
+                db.flush()
+            except Exception as exc:
+                logger.exception(
+                    "attachment_contract_preview_rebuild_failed item_id=%s attachment_id=%s err=%s",
+                    item.id,
+                    r.id,
+                    exc,
+                )
+                flags.append(f"contract_preview_rebuild_failed:{type(exc).__name__}")
+        # Staleness check for timesheets: rebuild when lines and employees are
+        # both absent (e.g. document was previously classified as contract/other
+        # and the old preview dict is truthy but empty of extraction data).
+        _timesheet_like = stage_code in {"subcontractor_timesheet", "customer_timesheet"}
+        _timesheet_preview_stale = bool(
+            r.ocr_status == "done"
+            and _timesheet_like
+            and (
+                not cached_document
+                or not (cached_document.get("lines") or cached_document.get("employees"))
+            )
+        )
+        if r.ocr_status == "done" and _timesheet_preview_stale:
+            try:
+                _refresh_attachment_preview_cache(db, item=item, att=r)
+                features = dict(r.extracted_features or {})
+                document_preview = build_attachment_document_preview(item, r)
+                features["document_preview_cached"] = document_preview
+                r.extracted_features = features
+                db.add(r)
+                db.flush()
+            except Exception as exc:
+                logger.exception(
+                    "timesheet_preview_rebuild_failed item_id=%s att_id=%s err=%s",
+                    item.id,
+                    r.id,
+                    exc,
+                )
+                flags.append(f"timesheet_preview_rebuild_failed:{type(exc).__name__}")
         if r.ocr_status == "done" and not document_preview:
             try:
                 document_preview = build_attachment_document_preview(item, r)

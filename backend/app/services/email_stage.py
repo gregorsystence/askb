@@ -1494,13 +1494,37 @@ def build_attachment_order_preview(item: MailStageItem, attachment: MailStageAtt
     """Standalone Bestellung preview (invoice-derived, with position lines).
 
     Reads the DB-resolved ``order_extraction`` persisted during analysis (direction,
-    numbers, amounts, party blocks, lines) and overlays manual edits. No DB session
-    required, mirroring the timesheet preview contract.
+    numbers, amounts, party blocks, lines) and overlays manual edits. Falls back to a
+    live matcher call if the blob is missing (e.g. attachment scanned before this fix).
     """
-    del item
     features = dict(attachment.extracted_features or {})
     manual = dict(features.get("order_meta_manual") or {})
     extraction = features.get("order_extraction") if isinstance(features.get("order_extraction"), dict) else {}
+    if not extraction:
+        try:
+            from sqlalchemy.orm import object_session
+
+            _db = object_session(item)
+            _accepted = _attachment_matcher_accepted_fields(
+                item=item, att=attachment, doc_type_code="purchase_order", db=_db
+            )
+            extraction = {
+                key: _accepted.get(key)
+                for key in (
+                    "order_number", "project_number", "contract_number", "order_date",
+                    "service_period_start", "service_period_end",
+                    "value_net_euro", "value_vat_percent", "value_vat_euro", "value_gross_euro",
+                    "direction", "sender_type", "sender_reference_id", "mandant_id",
+                    "construction_site_id",
+                    "auftraggeber_company", "auftraggeber_street", "auftraggeber_hausnr",
+                    "auftraggeber_plz", "auftraggeber_city", "auftraggeber_country",
+                    "auftragnehmer_company", "auftragnehmer_street", "auftragnehmer_hausnr",
+                    "auftragnehmer_plz", "auftragnehmer_city", "auftragnehmer_country",
+                )
+            }
+            extraction["lines"] = _accepted.get("lines") if isinstance(_accepted.get("lines"), list) else []
+        except Exception:
+            extraction = {}
 
     def _pick(key: str) -> Any:
         if manual.get(key) is not None and str(manual.get(key)).strip() != "":
@@ -1579,12 +1603,47 @@ def build_attachment_contract_preview(item: MailStageItem, attachment: MailStage
 
     Reads the DB-resolved ``contract_extraction`` persisted during analysis (subtype,
     numbers, parties+DB fill, signature status, hierarchy suggestion) and overlays
-    manual edits. No DB session required, mirroring the order/timesheet preview.
+    manual edits. Falls back to a live matcher call if the blob is missing.
     """
-    del item
     features = dict(attachment.extracted_features or {})
     manual = dict(features.get("contract_meta_manual") or {})
     extraction = features.get("contract_extraction") if isinstance(features.get("contract_extraction"), dict) else {}
+    if not extraction:
+        try:
+            from sqlalchemy.orm import object_session
+
+            _db = object_session(item)
+            _code = _effective_doc_type_code(
+                str(
+                    attachment.extracted_classification
+                    or features.get("classification_hint")
+                    or item.classification_type
+                    or ""
+                ).strip()
+            )
+            if _code in CONTRACT_DOC_TYPE_CODES:
+                from app.services.doc_type_registry import resolve_matcher_code
+
+                _route_code = resolve_matcher_code(_code) or _code
+                _accepted = _attachment_matcher_accepted_fields(
+                    item=item, att=attachment, doc_type_code=_route_code, db=_db
+                )
+                extraction = {
+                    key: _accepted.get(key)
+                    for key in (
+                        "contract_subtype", "contract_number", "project_number",
+                        "contract_date", "contract_until", "contract_name",
+                        "signature_status", "signature_source", "party_bucket",
+                        "value_net_euro", "value_vat_percent", "value_vat_euro", "value_gross_euro",
+                        "sender_type", "sender_reference_id", "mandant_id",
+                        "auftraggeber_company", "auftraggeber_street", "auftraggeber_hausnr",
+                        "auftraggeber_plz", "auftraggeber_city", "auftraggeber_country",
+                        "auftragnehmer_company", "auftragnehmer_street", "auftragnehmer_hausnr",
+                        "auftragnehmer_plz", "auftragnehmer_city", "auftragnehmer_country",
+                    )
+                }
+        except Exception:
+            extraction = {}
 
     def _pick(key: str) -> Any:
         if manual.get(key) is not None and str(manual.get(key)).strip() != "":
@@ -1596,7 +1655,22 @@ def build_attachment_contract_preview(item: MailStageItem, attachment: MailStage
         key: (str(value).strip() or None) if value is not None else None
         for key, value in prefill.items()
     }
-    fillable_fields = [key for key in CONTRACT_PREFILL_FIELDS if str(normalized.get(key) or "").strip()]
+    # Map full document text into the prefill so the read-only Volltext fields are populated.
+    # The OCR/translation pipeline stores text under invoice_text_german / invoices_text_original
+    # regardless of document type. Mirror them into the contract-form keys.
+    _text_de = str(
+        features.get("invoice_text_german")
+        or features.get("translation_text_de")
+        or ""
+    ).strip()
+    _text_orig = str(features.get("invoices_text_original") or "").strip()
+    if _text_de:
+        normalized["document_text_german"] = _text_de
+    if _text_orig:
+        normalized["document_text_original"] = _text_orig
+
+    _all_prefill_keys = [*CONTRACT_PREFILL_FIELDS, "document_text_german", "document_text_original"]
+    fillable_fields = [key for key in _all_prefill_keys if str(normalized.get(key) or "").strip()]
 
     subtype = manual.get("contract_subtype") or extraction.get("contract_subtype")
     party_bucket = extraction.get("party_bucket")
@@ -1619,7 +1693,7 @@ def build_attachment_contract_preview(item: MailStageItem, attachment: MailStage
         "prefill": normalized,
         "fillable_fields": fillable_fields,
         "fillable_count": len(fillable_fields),
-        "fillable_total": len(CONTRACT_PREFILL_FIELDS),
+        "fillable_total": len(_all_prefill_keys),
         "language_detected": features.get("language_detected"),
         "doc_type_confidence": features.get("doc_type_confidence"),
         "required_missing": list(typed_extract.get("missing_required") or features.get("required_missing") or []),
@@ -1719,8 +1793,41 @@ def build_attachment_document_preview(item: MailStageItem, attachment: MailStage
             "employees": ts_extraction.get("employees") or [],
         }
 
+    # Live fallback for schein types (A1, Stapler, Welder, Insurance, …).
+    # If the document was previously misclassified (e.g. as invoice), the
+    # schein-specific fields (valid_from, valid_until, issuer_name, …) were
+    # never written into extracted_features.  Run evaluate_for_doctype live
+    # and merge the result back into features so the prefill dict below picks
+    # them up.  item is still available here (not yet deleted).
+    if doc_type in SU_SCHEINE_DOC_CODES:
+        _cached_vals = (
+            features.get("valid_from"),
+            features.get("valid_until"),
+            features.get("issue_date"),
+            features.get("document_number"),
+        )
+        if not any(str(v or "").strip() for v in _cached_vals):
+            try:
+                from sqlalchemy.orm.session import object_session
+
+                _schein_db = object_session(attachment)
+                _live = _attachment_matcher_accepted_fields(
+                    item=item,
+                    att=attachment,
+                    doc_type_code=doc_type,
+                    db=_schein_db,
+                )
+                for _k in ("valid_from", "valid_until", "issue_date", "document_number", "issuer_name"):
+                    if str(_live.get(_k) or "").strip():
+                        features[_k] = _live[_k]
+            except Exception:
+                pass
+
     del item
-    features = dict(attachment.extracted_features or {})
+    # Keep the features dict that may have been enriched by the live schein
+    # fallback above; only re-read from the ORM column when no enrichment happened.
+    if not any(str(features.get(k) or "").strip() for k in ("valid_from", "valid_until", "issue_date", "document_number")):
+        features = dict(attachment.extracted_features or {})
     manual = dict(features.get("document_meta_manual") or {})
     typed_extract = features.get("typed_extraction") if isinstance(features.get("typed_extraction"), dict) else {}
     typed_fields = typed_extract.get("fields") if isinstance(typed_extract, dict) else {}
@@ -8946,11 +9053,25 @@ def _refresh_attachment_preview_cache(
                         "sender_type",
                         "sender_reference_id",
                         "mandant_id",
+                        "auftraggeber_company",
+                        "auftraggeber_street",
+                        "auftraggeber_hausnr",
+                        "auftraggeber_plz",
+                        "auftraggeber_city",
+                        "auftraggeber_country",
+                        "auftragnehmer_company",
+                        "auftragnehmer_street",
+                        "auftragnehmer_hausnr",
+                        "auftragnehmer_plz",
+                        "auftragnehmer_city",
+                        "auftragnehmer_country",
                     )
                 }
                 features["contract_extraction"].update(
                     _resolve_contract_hierarchy_hint(db, accepted=accepted)
                 )
+            # Expose fresh extractions to att so the preview builder reads them.
+            att.extracted_features = features
             features["document_preview_cached"] = build_attachment_document_preview(item, att)
     except Exception:
         logger.exception(
@@ -9416,6 +9537,95 @@ def _analyze_attachment(
             features["document_preview_cached"] = document_cached
         else:
             features.pop("invoice_preview_cached", None)
+            # Persist DB-resolved extraction so the preview builder can read it.
+            if stage_code == "purchase_order":
+                from app.services.doc_type_registry import resolve_matcher_code
+
+                _route_code = resolve_matcher_code(stage_code) or stage_code
+                _accepted = _attachment_matcher_accepted_fields(
+                    item=item, att=att, doc_type_code=_route_code, db=db
+                )
+                _order_lines = (
+                    _accepted.get("lines") if isinstance(_accepted.get("lines"), list) else []
+                )
+                features["order_extraction"] = {
+                    key: _accepted.get(key)
+                    for key in (
+                        "order_number",
+                        "project_number",
+                        "contract_number",
+                        "order_date",
+                        "service_period_start",
+                        "service_period_end",
+                        "value_net_euro",
+                        "value_vat_percent",
+                        "value_vat_euro",
+                        "value_gross_euro",
+                        "direction",
+                        "sender_type",
+                        "sender_reference_id",
+                        "mandant_id",
+                        "construction_site_id",
+                        "auftraggeber_company",
+                        "auftraggeber_street",
+                        "auftraggeber_hausnr",
+                        "auftraggeber_plz",
+                        "auftraggeber_city",
+                        "auftraggeber_country",
+                        "auftragnehmer_company",
+                        "auftragnehmer_street",
+                        "auftragnehmer_hausnr",
+                        "auftragnehmer_plz",
+                        "auftragnehmer_city",
+                        "auftragnehmer_country",
+                    )
+                }
+                features["order_extraction"]["lines"] = _order_lines
+                att.extracted_features = features
+            elif stage_code in CONTRACT_DOC_TYPE_CODES:
+                from app.services.doc_type_registry import resolve_matcher_code
+
+                _route_code = resolve_matcher_code(stage_code) or stage_code
+                _accepted = _attachment_matcher_accepted_fields(
+                    item=item, att=att, doc_type_code=_route_code, db=db
+                )
+                features["contract_extraction"] = {
+                    key: _accepted.get(key)
+                    for key in (
+                        "contract_subtype",
+                        "contract_number",
+                        "project_number",
+                        "contract_date",
+                        "contract_until",
+                        "contract_name",
+                        "signature_status",
+                        "signature_source",
+                        "party_bucket",
+                        "value_net_euro",
+                        "value_vat_percent",
+                        "value_vat_euro",
+                        "value_gross_euro",
+                        "sender_type",
+                        "sender_reference_id",
+                        "mandant_id",
+                        "auftraggeber_company",
+                        "auftraggeber_street",
+                        "auftraggeber_hausnr",
+                        "auftraggeber_plz",
+                        "auftraggeber_city",
+                        "auftraggeber_country",
+                        "auftragnehmer_company",
+                        "auftragnehmer_street",
+                        "auftragnehmer_hausnr",
+                        "auftragnehmer_plz",
+                        "auftragnehmer_city",
+                        "auftragnehmer_country",
+                    )
+                }
+                features["contract_extraction"].update(
+                    _resolve_contract_hierarchy_hint(db, accepted=_accepted)
+                )
+                att.extracted_features = features
             document_preview = build_attachment_document_preview(item, att)
             features["document_preview_cached"] = {
                 "prefill": document_preview.get("prefill") or {},
@@ -9646,6 +9856,19 @@ def _auto_vision_timesheet_pages(db: Session, item: MailStageItem) -> int:
                 changed = _run_tisoware_full_ocr(db, att)
                 if changed:
                     used += 1
+                    # Immediately populate timesheet_extraction cache so the
+                    # Stage-1 preview does not have to wait for the next
+                    # display request (avoids stale/empty lines in the form).
+                    try:
+                        refreshed_for_cache = db.get(MailStageAttachment, att.id)
+                        if refreshed_for_cache is not None:
+                            _refresh_attachment_preview_cache(db, item=item, att=refreshed_for_cache)
+                    except Exception:
+                        logger.exception(
+                            "tisoware_post_ocr_cache_refresh_failed item_id=%s att_id=%s",
+                            item.id,
+                            att.id,
+                        )
             except Exception:
                 logger.exception(
                     "tisoware_full_ocr_failed item_id=%s attachment_id=%s", item.id, att.id
@@ -11983,11 +12206,25 @@ def _mark_contract_sharepoint_pending(
     )
 
 
+# Mapping from contract_subtype → Sharepoint subfolder name under {year}/{customer}/
+_CONTRACT_SP_SUBTYPE_FOLDER: dict[str, str] = {
+    "werkvertrag": "Werkvertrag",
+    "workpackage": "Bestellungen",
+    "equipmentliste": "Anhaenge",
+    "ehs_terms": "EHS",
+    "nda": "NDA",
+    "rahmenvertrag": "Rahmenvertrag",
+    "contract_amendment": "Nachtraege",
+    "agb_subcontractor": "AGB",
+}
+
+
 def _sharepoint_contract_customer_target(
     db: Session,
     *,
     year: int,
     customer_folder_name: str,
+    contract_subtype: str | None = None,
 ) -> tuple[str, str]:
     client = SharePointClient()
     root_url = (
@@ -12001,6 +12238,13 @@ def _sharepoint_contract_customer_target(
         raise SharePointError("sharepoint contract customer root could not be resolved")
     year_folder = client.ensure_child_folder(str(root.drive_id), str(root.id), str(int(year)))
     customer_folder = client.ensure_child_folder(str(root.drive_id), str(year_folder.id), customer_folder_name)
+    if contract_subtype:
+        subtype_folder_name = _CONTRACT_SP_SUBTYPE_FOLDER.get(
+            str(contract_subtype).strip().lower(),
+            str(contract_subtype).replace("_", " ").title(),
+        )
+        subtype_folder = client.ensure_child_folder(str(root.drive_id), str(customer_folder.id), subtype_folder_name)
+        return str(root.drive_id), str(subtype_folder.id)
     return str(root.drive_id), str(customer_folder.id)
 
 
@@ -12071,6 +12315,7 @@ def _try_sharepoint_copy_for_contract_row(
                 db,
                 year=year,
                 customer_folder_name=customer_folder_name_no_spaces(customer_name),
+                contract_subtype=getattr(contract, "contract_subtype", None),
             )
         client = SharePointClient()
         existing = client.find_child_by_name(drive_id, folder_id, file_name)

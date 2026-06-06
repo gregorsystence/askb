@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
@@ -11,7 +12,9 @@ from sqlalchemy.orm import Session
 from app.models.contractor import Contractor
 from app.models.customer import Customer
 from app.models.document import Document, DocumentType
+from app.models.document_contract import DocumentContract
 from app.models.document_invoice import DocumentInvoice
+from app.models.document_order import DocumentOrder
 from app.models.supplier import Supplier
 from app.services import document_file_resolver as file_resolver
 from app.services import document_invoices
@@ -201,6 +204,101 @@ def _serialize_invoice_row(db: Session, row: DocumentInvoice) -> dict[str, Any]:
     }
 
 
+_CONTRACT_SUBTYPE_LABELS: dict[str, str] = {
+    "werkvertrag": "Werkvertrag",
+    "rahmenvertrag": "Rahmenvertrag",
+    "nda": "NDA",
+    "contract_amendment": "Nachtrag",
+    "ehs_terms": "EHS-Bedingungen",
+    "equipmentliste": "Equipmentliste",
+    "agb_subcontractor": "AGB SU",
+    "workpackage": "Arbeitspaket",
+}
+
+
+def _contract_file_status(row: DocumentContract) -> str:
+    if row.file_path and Path(row.file_path).exists():
+        return "ok"
+    if row.file_path:
+        return "missing"
+    return "no_path"
+
+
+def _order_file_status(row: DocumentOrder) -> str:
+    if row.file_path and Path(row.file_path).exists():
+        return "ok"
+    if row.file_path:
+        return "missing"
+    return "no_path"
+
+
+def _serialize_contract_row(db: Session, row: DocumentContract) -> dict[str, Any]:
+    subtype = str(row.contract_subtype or "").strip()
+    display_title = (
+        row.contract_name
+        or row.contract_number
+        or row.project_number
+        or row.original_filename
+        or str(row.id)
+    )
+    sender_type = _normalize_owner_kind(row.sender_type)
+    return {
+        "id": str(row.id),
+        "storage_data_table": "documents_contracts",
+        "entity_kind": "contract",
+        "display_title": display_title,
+        "original_filename": row.original_filename,
+        "owner_kind": sender_type,
+        "owner_kind_label": _owner_kind_label(sender_type),
+        "owner_id": row.sender_reference_id,
+        "owner_label": _sender_label(db, sender_type, row.sender_reference_id),
+        "document_type_id": None,
+        "document_type_code": subtype or "contract",
+        "document_type_label": _CONTRACT_SUBTYPE_LABELS.get(subtype, subtype or "Vertrag"),
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "reference_no": row.contract_number or row.project_number,
+        "file_status": _contract_file_status(row),
+        "file_exists": row.file_path is not None and Path(row.file_path).exists(),
+        "detail_route": "/kunden/vertraege",
+        "file_route": f"/documents-contracts/{row.id}/file",
+        "contract_subtype": subtype,
+        "contract_number": row.contract_number,
+        "project_number": row.project_number,
+        "contract_date": row.contract_date.isoformat() if row.contract_date else None,
+    }
+
+
+def _serialize_order_row(db: Session, row: DocumentOrder) -> dict[str, Any]:
+    sender_type = _normalize_owner_kind(row.sender_type)
+    display_title = (
+        getattr(row, "order_number", None)
+        or row.original_filename
+        or str(row.id)
+    )
+    return {
+        "id": str(row.id),
+        "storage_data_table": "documents_orders",
+        "entity_kind": "order",
+        "display_title": display_title,
+        "original_filename": row.original_filename,
+        "owner_kind": sender_type,
+        "owner_kind_label": _owner_kind_label(sender_type),
+        "owner_id": row.sender_reference_id,
+        "owner_label": _sender_label(db, sender_type, row.sender_reference_id),
+        "document_type_id": None,
+        "document_type_code": "purchase_order",
+        "document_type_label": "Bestellung",
+        "created_at": row.created_at.isoformat() if row.created_at else None,
+        "reference_no": getattr(row, "order_number", None),
+        "file_status": _order_file_status(row),
+        "file_exists": row.file_path is not None and Path(row.file_path).exists(),
+        "detail_route": "/dokumente",
+        "file_route": f"/documents-orders/{row.id}/file",
+        "order_number": getattr(row, "order_number", None),
+        "order_date": row.order_date.isoformat() if getattr(row, "order_date", None) else None,
+    }
+
+
 def list_documents_overview(
     db: Session,
     *,
@@ -220,6 +318,15 @@ def list_documents_overview(
     wanted_entity = _normalize_q(entity_kind)
     wanted_file_status = _normalize_q(file_status)
     items: list[dict[str, Any]] = []
+    # The Document table uses owner_kind values like "contractor"/"customer" while
+    # DocumentContract/DocumentOrder use sender_type values like "subunternehmer"/"kunde".
+    # Map the filter value so both tables are queried correctly.
+    _OWNER_KIND_ALIAS: dict[str, str] = {
+        "contractor": "subunternehmer",
+        "customer": "kunde",
+        "supplier": "lieferant",
+    }
+    eff_owner = _OWNER_KIND_ALIAS.get(wanted_owner or "", wanted_owner or "")
 
     doc_stmt = (
         select(Document, DocumentType)
@@ -271,6 +378,50 @@ def list_documents_overview(
             q=query,
         ):
             items.append(serialized)
+
+    # Contracts
+    if not wanted_entity or wanted_entity == "contract":
+        con_stmt = select(DocumentContract).where(DocumentContract.deleted_at.is_(None)).order_by(DocumentContract.created_at.desc())
+        if owner_id and eff_owner in {"subunternehmer", "lieferant", "kunde", "mandant"}:
+            con_stmt = con_stmt.where(
+                DocumentContract.sender_type == eff_owner,
+                DocumentContract.sender_reference_id == str(owner_id),
+            )
+        elif eff_owner and eff_owner not in {"", "all"}:
+            con_stmt = con_stmt.where(DocumentContract.sender_type == eff_owner)
+        for con_row in db.execute(con_stmt.limit(max(limit * 3, 300))).scalars().all():
+            serialized = _serialize_contract_row(db, con_row)
+            if _matches_q(
+                serialized["display_title"],
+                serialized["owner_label"],
+                serialized["document_type_label"],
+                serialized["reference_no"],
+                serialized.get("contract_number"),
+                serialized.get("project_number"),
+                q=query,
+            ):
+                items.append(serialized)
+
+    # Orders
+    if not wanted_entity or wanted_entity == "order":
+        ord_stmt = select(DocumentOrder).where(DocumentOrder.deleted_at.is_(None)).order_by(DocumentOrder.created_at.desc())
+        if owner_id and eff_owner in {"subunternehmer", "lieferant", "kunde", "mandant"}:
+            ord_stmt = ord_stmt.where(
+                DocumentOrder.sender_type == eff_owner,
+                DocumentOrder.sender_reference_id == str(owner_id),
+            )
+        elif eff_owner and eff_owner not in {"", "all"}:
+            ord_stmt = ord_stmt.where(DocumentOrder.sender_type == eff_owner)
+        for ord_row in db.execute(ord_stmt.limit(max(limit * 3, 300))).scalars().all():
+            serialized = _serialize_order_row(db, ord_row)
+            if _matches_q(
+                serialized["display_title"],
+                serialized["owner_label"],
+                serialized["document_type_label"],
+                serialized["reference_no"],
+                q=query,
+            ):
+                items.append(serialized)
 
     def _include_row(row: dict[str, Any]) -> bool:
         if wanted_entity and _normalize_q(row.get("entity_kind")) != wanted_entity:

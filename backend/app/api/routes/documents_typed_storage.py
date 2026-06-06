@@ -1,14 +1,17 @@
 """Slim list routes for typed document storage tables."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, get_current_user_from_bearer_or_query
 from app.core.db import get_db
 from app.models.document_contract import DocumentContract
 from app.models.document_customer import DocumentCustomer
@@ -17,11 +20,27 @@ from app.models.document_timesheet import DocumentTimesheet
 from app.models.user import User
 
 
+def _notes_dict(row: Any) -> dict[str, Any]:
+    raw = str(getattr(row, "notes", None) or "").strip()
+    if not raw:
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except (json.JSONDecodeError, ValueError):
+        return {}
+
+
 def _serialize_row(row: Any) -> dict[str, Any]:
+    notes = _notes_dict(row)
+    fp = getattr(row, "file_path", None)
     data = {
         "id": str(row.id),
         "storage_data_table": row.storage_data_table,
-        "file_path": row.file_path,
+        "file_path": fp,
+        "file_exists": bool(fp and Path(str(fp)).exists()),
+        "sharepoint_status": notes.get("sharepoint_copy_status") or "pending",
+        "sharepoint_web_url": notes.get("sharepoint_web_url"),
         "original_filename": row.original_filename,
         "new_filename": getattr(row, "new_filename", None),
         "mime_type": getattr(row, "mime_type", None),
@@ -48,11 +67,16 @@ def _serialize_row(row: Any) -> dict[str, Any]:
         data["worker_name"] = row.worker_name
     if hasattr(row, "contract_number"):
         data["contract_number"] = row.contract_number
-        data["contract_part"] = row.contract_part
+        data["contract_subtype"] = getattr(row, "contract_subtype", None)
+        data["contract_part"] = getattr(row, "contract_part", None)
         data["contract_date"] = row.contract_date.isoformat() if row.contract_date else None
+        data["contract_name"] = getattr(row, "contract_name", None)
+        data["project_number"] = getattr(row, "project_number", None)
+        data["signature_status"] = getattr(row, "signature_status", None)
     if hasattr(row, "order_number"):
         data["order_number"] = row.order_number
-        data["order_date"] = row.order_date.isoformat() if row.order_date else None
+        data["order_date"] = row.order_date.isoformat() if getattr(row, "order_date", None) else None
+        data["project_number"] = getattr(row, "project_number", None)
     if hasattr(row, "document_type_id"):
         data["document_type_id"] = str(row.document_type_id)
     if hasattr(row, "customer_id"):
@@ -108,6 +132,24 @@ def list_contract_rows(
     return [_serialize_row(r) for r in rows]
 
 
+@contracts_router.get("/{contract_id}/file", summary="Serve contract document file")
+def get_contract_file(
+    contract_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user_from_bearer_or_query),
+) -> FileResponse:
+    row = db.get(DocumentContract, contract_id)
+    if not row or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Contract not found")
+    if not row.file_path or not Path(row.file_path).exists():
+        raise HTTPException(status_code=404, detail="Contract file missing on server")
+    return FileResponse(
+        row.file_path,
+        media_type=row.mime_type or "application/pdf",
+        filename=row.original_filename or row.new_filename or Path(row.file_path).name,
+    )
+
+
 @orders_router.get("", summary="List order document rows")
 def list_order_rows(
     sender_type: str | None = None,
@@ -124,6 +166,24 @@ def list_order_rows(
         stmt = stmt.where(DocumentOrder.sender_reference_id == sender_reference_id)
     rows = db.execute(stmt.order_by(DocumentOrder.created_at.desc()).offset(offset).limit(limit)).scalars().all()
     return [_serialize_row(r) for r in rows]
+
+
+@orders_router.get("/{order_id}/file", summary="Serve order document file")
+def get_order_file(
+    order_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user_from_bearer_or_query),
+) -> FileResponse:
+    row = db.get(DocumentOrder, order_id)
+    if not row or row.deleted_at is not None:
+        raise HTTPException(status_code=404, detail="Order not found")
+    if not row.file_path or not Path(row.file_path).exists():
+        raise HTTPException(status_code=404, detail="Order file missing on server")
+    return FileResponse(
+        row.file_path,
+        media_type=row.mime_type or "application/pdf",
+        filename=row.original_filename or row.new_filename or Path(row.file_path).name,
+    )
 
 
 @customers_router.get("", summary="List customer document proof rows")
