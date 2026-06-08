@@ -2,12 +2,16 @@ import type { DocumentFormModuleLike } from './types'
 import { accountFormModule } from './account_form'
 import { addressFormModule } from './address_form'
 import { contactFormModule } from './contact_form'
+import { contractFormModule } from './contract_form'
 import { entityFromMailFormModule } from './entity_from_mail_form'
 import { invoiceIncomingFormModule } from './invoice_form'
+import { orderFormModule } from './order_form'
 import { subscheinFormModule } from './schein_form'
 
 const REGISTRY: Record<string, DocumentFormModuleLike> = {
   invoice_incoming: invoiceIncomingFormModule,
+  order_incoming: orderFormModule,
+  contract: contractFormModule,
   subschein: subscheinFormModule,
   add_account_data: accountFormModule,
   add_address_data: addressFormModule,

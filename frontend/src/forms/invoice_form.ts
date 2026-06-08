@@ -166,7 +166,21 @@ export const invoiceIncomingFormModule: DocumentFormModuleLike = {
   docTypeCodes: ['supplier_invoice', 'subcontractor_invoice', 'invoice', 'rechnung', 'faktura'],
   fieldOrder: FIELD_ORDER,
   fieldDefs: Object.fromEntries(
-    FIELD_ORDER.map((key) => [key, { key, label: LABELS[key] || key }]),
+    FIELD_ORDER.map((key) => [
+      key,
+      {
+        key,
+        label: LABELS[key] || key,
+        ...(key === 'classification_status'
+          ? {
+              options: [
+                { value: 'not_finalized', label: 'not_finalized' },
+                { value: 'finalized', label: 'finalized' },
+              ],
+            }
+          : {}),
+      },
+    ]),
   ),
   moneyFields: new Set(['value_net_euro', 'value_vat_euro', 'value_gross_euro']),
   percentFields: new Set(['value_vat_percent']),

@@ -8,6 +8,7 @@ import { DocumentsInvoicesPage } from '../pages/DocumentsInvoicesPage'
 import { DocumentIntegrityPage } from '../pages/DocumentIntegrityPage'
 import { CustomerContactsPage } from '../pages/CustomerContactsPage'
 import { CustomersPage } from '../pages/CustomersPage'
+import { DocumentsContractsPage } from '../pages/DocumentsContractsPage'
 import { InboxPage } from '../pages/InboxPage'
 import { LoginPage } from '../pages/LoginPage'
 import { MandantsPage } from '../pages/MandantsPage'
@@ -53,6 +54,7 @@ export const router = createBrowserRouter([
       { path: 'mandanten', element: <MandantsPage /> },
       { path: 'kunden', element: <CustomersPage /> },
       { path: 'kunden/ansprechpartner', element: <CustomerContactsPage /> },
+      { path: 'kunden/vertraege', element: <DocumentsContractsPage /> },
       {
         path: 'baustellen',
         element: (

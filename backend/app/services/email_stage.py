@@ -176,6 +176,27 @@ logger = logging.getLogger(__name__)
 _MAIL_STAGE_SCHEMA_LOCK = threading.Lock()
 _MAIL_STAGE_ATTACHMENTS_SCHEMA_READY = False
 
+# ---------------------------------------------------------------------------
+# Language detection helper
+# ---------------------------------------------------------------------------
+
+_DE_SIGNAL_WORDS = frozenset({
+    "arbeitszeit", "monteur", "baustelle", "auftragsnummer",
+    "kalenderwoche", "stundenzettel", "rechnung", "lieferant",
+    "bestellung", "mitarbeiter", "datum",
+})
+
+
+def _text_is_already_german(text: str) -> bool:
+    """Return True when ``text`` already contains enough German structural markers.
+
+    Used before calling ``translate_to_german`` so that German OCR output
+    (e.g. Kinetics timesheets) is not sent to the translation API — which
+    would scramble whitespace-aligned column data.
+    """
+    low = text.lower()
+    return sum(1 for s in _DE_SIGNAL_WORDS if s in low) >= 3
+
 ENTITY_KINDS = {"subunternehmer", "subunternehmerkontakt", "kunde", "kundenkontakt", "mandant", "lieferant", "lieferantenkontakt", "finanzamt", "unknown"}
 CUSTOMER_ENTITY_KINDS = frozenset({"kunde", "kundenkontakt", "mandant"})
 _MANDANT_UNIVERSE_CACHE: dict[int, tuple[list[Any], list[Any]]] = {}
@@ -726,7 +747,7 @@ CLASSIFICATION_TO_DOC_TYPE = {
     "stundenzettel_subunternehmer": "subcontractor_timesheet",
     "stundenabrechnung_kunde": "customer_timesheet",
     # Legacy / short codes normalised to canonical timesheet types
-    "stundenzettel": "subcontractor_timesheet",
+    "stundenzettel": "stundenzettel",
     "timesheet": "subcontractor_timesheet",
     "stundennachweis": "subcontractor_timesheet",
     "stundenabrechnung": "subcontractor_timesheet",
@@ -736,6 +757,14 @@ CLASSIFICATION_TO_DOC_TYPE = {
     "su_scheine": "su_scheine",
     "mahnungseingang": "mahnung",
     "sonstiges": "other",
+    # Construction plans — canonical + common German/Polish variants
+    "construction_plan": "construction_plan",
+    "bauplan": "construction_plan",
+    "baustellenplan": "construction_plan",
+    "rzut": "construction_plan",
+    "plan_budowy": "construction_plan",
+    "technische_zeichnung": "construction_plan",
+    "zeichnung": "construction_plan",
 }
 
 STORAGE_CONCEPT_GREEN = set(SHAREPOINT_REQUIRED_DOC_CODES + ["a1", "tax_certificate"])
@@ -1385,8 +1414,9 @@ _TIMESHEET_MANUAL_FIELDS: list[str] = [
     "worker_entity_id",
     "document_subtype",
     "notes",
-    # lines is a list — handled separately in _patch_document_meta
+    # list fields — handled separately in _patch_document_meta
     "lines",
+    "employees",
 ]
 
 _OTHER_MANUAL_FIELDS: list[str] = [
@@ -1401,12 +1431,13 @@ _OTHER_MANUAL_FIELDS: list[str] = [
 
 MANUAL_META_FIELDS_BY_DOCTYPE: dict[str, list[str]] = {
     "subcontractor_timesheet": _TIMESHEET_MANUAL_FIELDS,
+    "stundenzettel": _TIMESHEET_MANUAL_FIELDS,
     "customer_timesheet": _TIMESHEET_MANUAL_FIELDS,
     "other": _OTHER_MANUAL_FIELDS,
 }
 
 # List-type keys in the manual meta stores (need special merge logic).
-_LIST_MANUAL_KEYS: frozenset[str] = frozenset({"lines", "keywords"})
+_LIST_MANUAL_KEYS: frozenset[str] = frozenset({"lines", "keywords", "employees"})
 
 
 def _allowed_manual_fields(doc_type_code: str) -> list[str]:
@@ -1820,11 +1851,11 @@ def build_attachment_document_preview(item: MailStageItem, attachment: MailStage
         return build_attachment_contract_preview(item, attachment)
 
     if doc_type in _TIMESHEET_HINT_CODES:
-        # Normalise legacy codes (stundenzettel, timesheet, …) to canonical code
+        # Normalise legacy codes (timesheet, …) to canonical code
         # so the matcher and prefill builder use the right extractor branch.
         _ts_canonical = CLASSIFICATION_TO_DOC_TYPE.get(doc_type, doc_type)
-        if _ts_canonical not in {"subcontractor_timesheet", "customer_timesheet"}:
-            _ts_canonical = "subcontractor_timesheet"
+        if _ts_canonical not in {"subcontractor_timesheet", "customer_timesheet", "stundenzettel"}:
+            _ts_canonical = "stundenzettel"
         accepted: dict[str, Any] = {}
         try:
             accepted = _attachment_matcher_accepted_fields(
@@ -4251,8 +4282,8 @@ def _run_ingest_scan_ocr(
             )
             scan = future.result(timeout=INGEST_VISION_OCR_TIMEOUT_SECONDS)
         flags.extend(list(scan.flags or []))
-        text = (scan.ocr_text or "").strip()[:20000] or None
-        translation = (scan.translation_de or "").strip()[:20000] or None
+        text = (scan.ocr_text or "").strip()[:100000] or None
+        translation = (scan.translation_de or "").strip()[:100000] or None
         if scan.used_fallback:
             flags.append("vision_fallback_used")
         if scan.error and not text:
@@ -4538,7 +4569,7 @@ def _ingest_stage_item_attachments(
                         mime_type=working_mime,
                         filename=working_name,
                     ):
-                        initial_text = quick_text[:20000]
+                        initial_text = quick_text[:100000]
                 except Exception:
                     initial_text = None
                 if not initial_text:
@@ -4559,7 +4590,10 @@ def _ingest_stage_item_attachments(
             elif is_raster_image_document(mime_type=candidate_mime, filename=attachment_name):
                 ingest_flags.append("image_convert_pending_or_failed")
             if initial_text and not initial_translation_de:
-                initial_translation_de = (translate_to_german(initial_text) or "")[:20000] or None
+                if _text_is_already_german(initial_text):
+                    initial_translation_de = initial_text
+                else:
+                    initial_translation_de = (translate_to_german(initial_text) or "")[:100000] or None
             initial_features = _extract_attachment_features(
                 attachment_name=attachment_name,
                 ocr_text=initial_text,
@@ -8953,7 +8987,7 @@ def _load_cached_text_payload(
             filename=att.attachment_name,
         ):
             return None
-        return txt[:20000], ((de or "")[:20000] or None)
+        return txt[:100000], ((de or "")[:100000] or None)
 
     # 0) Global hash cache (document_ocr_cache).
     hash_key = str(att.file_hash or "").strip()
@@ -9142,10 +9176,10 @@ def _refresh_attachment_preview_cache(
             elif code in _TIMESHEET_HINT_CODES:
                 # Persist DB-resolved subtype/lines/worker matches so the preview and
                 # Stage-1 list can surface them without a DB session.
-                # Normalise legacy codes (stundenzettel, timesheet, …) to canonical.
+                # Normalise legacy codes (timesheet, …) to canonical.
                 _ts_canon = CLASSIFICATION_TO_DOC_TYPE.get(code, code)
-                if _ts_canon not in {"subcontractor_timesheet", "customer_timesheet"}:
-                    _ts_canon = "subcontractor_timesheet"
+                if _ts_canon not in {"subcontractor_timesheet", "customer_timesheet", "stundenzettel"}:
+                    _ts_canon = "stundenzettel"
                 accepted = _attachment_matcher_accepted_fields(
                     item=item,
                     att=att,
@@ -9436,8 +9470,8 @@ def _analyze_attachment(
                 mime_type=att.mime_type,
                 filename=att.attachment_name,
             ):
-                extracted_text = str(preloaded_text).strip()[:20000]
-                translation_text_de = str(preloaded_translation_de or "").strip()[:20000] or None
+                extracted_text = str(preloaded_text).strip()[:100000]
+                translation_text_de = str(preloaded_translation_de or "").strip()[:100000] or None
                 if preload_source:
                     flags.append(f"cache_hit:{preload_source}")
             else:
@@ -9503,7 +9537,7 @@ def _analyze_attachment(
                 or contract_invoice_like
             )
             if name_low.endswith(".pdf") or "pdf" in mime_low:
-                pdf_text = (extract_text_from_pdf_bytes(payload) or "")[:20000]
+                pdf_text = (extract_text_from_pdf_bytes(payload) or "")[:100000]
                 if pdf_textlayer_looks_garbled(pdf_text):
                     flags.append("pdf_textlayer_garbage")
                 if text_is_usable(
@@ -9536,9 +9570,9 @@ def _analyze_attachment(
                     )
                     flags.extend(list(scan.flags or []))
                     if scan.ocr_text:
-                        extracted_text = (scan.ocr_text or "")[:20000]
+                        extracted_text = (scan.ocr_text or "")[:100000]
                     if scan.translation_de:
-                        translation_text_de = (scan.translation_de or "")[:20000] or None
+                        translation_text_de = (scan.translation_de or "")[:100000] or None
                     if scan.used_fallback:
                         flags.append("vision_fallback_used")
             elif name_low.endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")) or mime_low.startswith("image/"):
@@ -9564,9 +9598,9 @@ def _analyze_attachment(
                         )
                         flags.extend(list(scan.flags or []))
                         if scan.ocr_text:
-                            extracted_text = (scan.ocr_text or "")[:20000]
+                            extracted_text = (scan.ocr_text or "")[:100000]
                         if scan.translation_de:
-                            translation_text_de = (scan.translation_de or "")[:20000] or None
+                            translation_text_de = (scan.translation_de or "")[:100000] or None
                         if scan.used_fallback:
                             flags.append("vision_fallback_used")
                 else:
@@ -9585,7 +9619,7 @@ def _analyze_attachment(
                     if sheet_rows and not (extracted_text or "").strip():
                         extracted_text = "\n".join(
                             "\t".join(str(cell or "") for cell in row) for row in sheet_rows[:50]
-                        )[:20000]
+                        )[:100000]
                         flags.append("spreadsheet_text_from_cells")
                 except Exception as exc:  # noqa: BLE001
                     flags.append(f"spreadsheet_preview_failed:{type(exc).__name__}")
@@ -9595,7 +9629,10 @@ def _analyze_attachment(
                 flags.append("binary_preview_only")
 
         if extracted_text and extracted_text.strip() and not translation_text_de:
-            translation_text_de = translate_to_german(extracted_text)
+            if _text_is_already_german(extracted_text):
+                translation_text_de = extracted_text
+            else:
+                translation_text_de = translate_to_german(extracted_text)
         extracted_text = sanitize_text_for_db(extracted_text)
         translation_text_de = sanitize_text_for_db(translation_text_de)
         text_is_empty = not text_is_usable(
@@ -12630,7 +12667,7 @@ def _sync_timesheet_documents_from_stage_item(
         db,
         item=item,
         attachments=attachments,
-        expected_codes={"subcontractor_timesheet", "customer_timesheet"},
+        expected_codes={"subcontractor_timesheet", "customer_timesheet", "stundenzettel"},
         storage_table="documents_timesheets",
         upsert_fn=document_typed_storage.upsert_timesheet_by_storage_payload,
         category="stundenzettel",
@@ -12638,7 +12675,7 @@ def _sync_timesheet_documents_from_stage_item(
         field_builder=_timesheet_field_builder,
     )
     effective_code = _effective_doc_type_code(item.classification_type)
-    if effective_code not in {"subcontractor_timesheet", "customer_timesheet"}:
+    if effective_code not in {"subcontractor_timesheet", "customer_timesheet", "stundenzettel"}:
         return
     doc_type_code = CLASSIFICATION_TO_DOC_TYPE.get(item.classification_type) or effective_code
     for att in attachments:
@@ -13717,7 +13754,7 @@ def process_pending_attachment_enrichment(
                     if p.exists():
                         quick_text = (extract_text_from_pdf_bytes(p.read_bytes()) or "").strip()
                         if quick_text:
-                            fast_rows.append((att, item, quick_text[:20000], None, "pdf_textlayer_quick"))
+                            fast_rows.append((att, item, quick_text[:100000], None, "pdf_textlayer_quick"))
                             continue
                 except Exception:
                     pass
@@ -13744,7 +13781,7 @@ def process_pending_attachment_enrichment(
                         or after_features.get("translation_text_de")
                         or ""
                     ).strip() or None
-                    staged_text_cache[key] = (after_text[:20000], after_de[:20000] if after_de else None)
+                    staged_text_cache[key] = (after_text[:100000], after_de[:100000] if after_de else None)
                 processed += 1
                 processed_fast += 1
             except Exception:

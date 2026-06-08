@@ -204,6 +204,14 @@ DOCUMENT_TYPE_SEEDS: list[dict] = [
         "allowed_entity_kinds": ["subunternehmer"],
     },
     {
+        "code": DocumentTypeCode.construction_plan.value,
+        "label_de": "Baustellenplan / Plan",
+        "has_expiry": False,
+        "is_mandatory_default": False,
+        "storage_data_table": "documents_projects",
+        "allowed_entity_kinds": ["kunde", "kundenkontakt", "mandant", "subunternehmer"],
+    },
+    {
         "code": DocumentTypeCode.other_proof.value,
         "label_de": "Sonstiger Nachweis",
         "has_expiry": True,

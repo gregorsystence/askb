@@ -2,6 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { contractorsApi, documentsApi } from '../lib/api'
 import { suscheineApi } from '../lib/suscheine'
+import { ensurePdfBlob } from '../lib/blobUtils'
 import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
 import { DocumentViewSwitcher, looksPolishOriginal } from '../features/document-viewer/DocumentViewSwitcher'
 import {
@@ -366,9 +367,10 @@ export function SuScheinePage() {
     setViewerError('')
     suscheineApi
       .fileBlob(selectedDocId)
-      .then(({ blob }) => {
+      .then(({ blob, contentType }) => {
         if (cancelled) return
-        const nextUrl = URL.createObjectURL(blob)
+        const filename = selectedDoc?.new_filename || selectedDoc?.original_filename || ''
+        const nextUrl = URL.createObjectURL(ensurePdfBlob(blob, { filename, contentType }))
         setViewerBlobUrl((prev) => {
           if (prev) URL.revokeObjectURL(prev)
           return nextUrl

@@ -85,6 +85,7 @@ ALLOWED_DOC_TYPE_CODES = (
     "su_scheine",
     "bank_statement",
     "other_proof",
+    "construction_plan",
     "other",
 )
 
@@ -468,12 +469,14 @@ def _heuristic_extract(text: str, filename: str, contractor_hint: str | None) ->
 
 VISION_SYSTEM_PROMPT = (
     "Du bist ein praeziser Dokumentenparser fuer eingescannte Bescheinigungen "
-    "(haeufig polnisch, manchmal deutsch oder englisch). "
+    "und technische Plaene (haeufig polnisch, manchmal deutsch oder englisch). "
     "Du erhaeltst eine oder mehrere Bildseiten eines einzigen Dokuments. "
     "Antworte ausschliesslich als JSON-Objekt mit den Keys: "
-    "ocr_text_polish (string), translation_de (string), "
+    "ocr_text_polish (string: vollstaendiger Originaltext in der Originalsprache), "
+    "translation_de (string: vollstaendige Uebersetzung ins Deutsche), "
     "document_type_code (string, einer von "
-    "a1, first_aid_certificate, insurance, tax_certificate, forklift_license, lift_platform_license, welder_pass, other_proof, other), "
+    "a1, first_aid_certificate, insurance, tax_certificate, forklift_license, lift_platform_license, "
+    "welder_pass, other_proof, construction_plan, other), "
     "issue_date (string YYYY-MM-DD oder null), "
     "expiry_date (string YYYY-MM-DD oder null), "
     "schein_number (string oder null), "
@@ -483,7 +486,14 @@ VISION_SYSTEM_PROMPT = (
     "address_candidate (object mit keys street, house_no, postal_code, city, country — jeweils string oder null), "
     "phone_candidate (string oder null), "
     "email_candidate (string oder null), "
-    "nip_candidate (string oder null, polnische NIP/Steuernummer)."
+    "nip_candidate (string oder null, polnische NIP/Steuernummer), "
+    "plan_title_block (object oder null — nur fuer construction_plan: "
+    "keys project_name, drawing_number, sheet_number, revision, scale, date, author — jeweils string oder null). "
+    "Fuer Bauplaene und technische Zeichnungen: "
+    "Extrahiere den kompletten Schriftfeld-/Titelblock (projekt, massstab, blattnummer, zeichnungsnummer). "
+    "Suche nach Massstabsangaben wie '1:50', '1:100', '1:200', 'skala 1:', 'm 1:'. "
+    "Erkenne polnische Titelblockfelder: 'nazwa projektu', 'skala', 'nr rysunku', 'data', 'opracowal'. "
+    "Erkenne deutsche Titelblockfelder: 'projekt', 'massstab', 'zeichnungsnummer', 'blatt', 'datum', 'erstellt'."
 )
 
 
@@ -504,6 +514,8 @@ def _vision_request(
         "document_type_code waehle gewissenhaft aus der erlaubten Liste. "
         "Alle Datumsfelder normalisiert als YYYY-MM-DD. "
         "Wenn im Dokument eine Wohn-/Geschaeftsadresse im Sinne eines Melde-/Kontaktdatums erkennbar ist, fuell address_candidate aus. "
+        "Wenn das Dokument ein Bauplan oder eine technische Zeichnung ist (document_type_code=construction_plan), "
+        "fuell plan_title_block mit allen erkennbaren Schriftfeld-Daten aus (massstab, zeichnungsnummer, blattnummer, projektname). "
         "Antworte als JSON-Objekt ohne weitere Erklaerungen."
     )
 
@@ -612,8 +624,8 @@ def vision_ocr_and_extract(
             meta = _vision_json_to_metadata(data, contractor_hint)
             d_payload, d_flags = derived_contact_from_vision_json(data)
             return VisionResult(
-                ocr_text_polish=str(data.get("ocr_text_polish") or "")[:12000],
-                translation_de=str(data.get("translation_de") or "")[:12000],
+                ocr_text_polish=str(data.get("ocr_text_polish") or "")[:50000],
+                translation_de=str(data.get("translation_de") or "")[:50000],
                 metadata=meta,
                 raw_json=data,
                 page_count=len(pages),
@@ -630,7 +642,7 @@ def vision_ocr_and_extract(
     fallback_text = extract_text_from_pdf_bytes(pdf_bytes) if _is_pdf_payload(pdf_bytes) else ""
     meta = _heuristic_extract(fallback_text, filename, contractor_hint)
     return VisionResult(
-        ocr_text_polish=fallback_text[:12000],
+        ocr_text_polish=fallback_text[:50000],
         translation_de="",
         metadata=meta,
         raw_json=None,
@@ -698,37 +710,53 @@ def extract_metadata(
     )
 
 
-def translate_to_german(text: str) -> str | None:
-    """Legacy translation helper. Vision path now produces translation directly."""
+def translate_to_german(text: str, max_input: int = 50_000, chunk_size: int = 25_000) -> str | None:
+    """Translate text to German using GPT.
+
+    Large inputs are split into ~25k-char chunks and translated sequentially so that
+    no single request exceeds GPT context limits and Polish multi-page documents are
+    fully translated (previous 6k hard cap silently discarded the remainder).
+    """
     if not text or not text.strip() or not settings.openai_api_key:
         return None
-    snippet = text[:6000]
-    try:
-        resp = requests.post(
-            "https://api.openai.com/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.openai_api_key}",
-                "Content-Type": "application/json",
-            },
-            json={
-                "model": settings.openai_model,
-                "temperature": 0.1,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "Du bist ein praezise arbeitender Uebersetzer fuer Behoerdendokumente.",
-                    },
-                    {
-                        "role": "user",
-                        "content": f"Uebersetze ins Deutsche, kurz und strukturiert:\n{snippet}",
-                    },
-                ],
-            },
-            timeout=120,
-        )
-        if resp.status_code >= 400:
-            return None
-        payload = resp.json()
-        return payload["choices"][0]["message"]["content"].strip() or None
-    except Exception:
-        return None
+
+    blob = text[:max_input]
+    chunks = [blob[i : i + chunk_size] for i in range(0, len(blob), chunk_size)]
+    parts: list[str] = []
+
+    for chunk in chunks:
+        if not chunk.strip():
+            continue
+        try:
+            resp = requests.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {settings.openai_api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": settings.openai_model,
+                    "temperature": 0.1,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "Du bist ein praezise arbeitender Uebersetzer fuer Behoerdendokumente.",
+                        },
+                        {
+                            "role": "user",
+                            "content": f"Uebersetze vollstaendig ins Deutsche:\n{chunk}",
+                        },
+                    ],
+                },
+                timeout=120,
+            )
+            if resp.status_code >= 400:
+                continue
+            payload = resp.json()
+            part = (payload["choices"][0]["message"]["content"] or "").strip()
+            if part:
+                parts.append(part)
+        except Exception:
+            continue
+
+    return "\n".join(parts) or None

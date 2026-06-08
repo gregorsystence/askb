@@ -6,6 +6,7 @@ import {
   contractFormModule,
   genericDocumentFormModule,
   orderFormModule,
+  otherDocumentFormModule,
   timesheetFormModule,
 } from './otherDocForms'
 import type { DocumentFormModule } from './types'
@@ -18,6 +19,7 @@ const MODULES: DocumentFormModule[] = [
   orderFormModule,
   bankStatementFormModule,
   contractFormModule,
+  otherDocumentFormModule,
   genericDocumentFormModule,
 ]
 
@@ -45,5 +47,6 @@ export {
   orderFormModule,
   bankStatementFormModule,
   contractFormModule,
+  otherDocumentFormModule,
   genericDocumentFormModule,
 }

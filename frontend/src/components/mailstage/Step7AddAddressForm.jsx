@@ -18,13 +18,20 @@ const FIELD_DEFS = [
   { key: 'country', label: 'Land', required: false },
 ]
 
+const SOURCE_LABELS = {
+  invoice_sender: 'Rechnung',
+}
+
 const inputClass =
   'w-full rounded border border-border-glow/50 bg-bg-base/30 px-2 py-1 text-xs text-text-primary focus:border-accent-soft focus:outline-none'
 
 /**
  * Dedicated, standalone Step-7 enrichment form: fill a matched entity's missing address.
- * Modular (own file), lazy-rendered only when an add_address_data enrichment is present.
- * Submits via the modular forms API (entity_address_upsert handler); never blocks commit.
+ *
+ * When the backend prefill contains document-suggested address fields (e.g. from an invoice
+ * sender block), those fields are shown with a source badge and a checkbox that the user must
+ * actively check before the value is included in the submit payload. Fields without a
+ * document suggestion fall back to a free-text input.
  */
 export default function Step7AddAddressForm({ row, enrichment }) {
   const qc = useQueryClient()
@@ -32,15 +39,51 @@ export default function Step7AddAddressForm({ row, enrichment }) {
   const ownerKind = String(prefill.owner_kind || row?.entity_kind || '').trim()
   const ownerId = String(prefill.owner_id || row?.prematch_entity_id || '').trim()
   const canResolve = Boolean(ownerKind && ownerId)
+  const docSource = prefill._source || null
 
-  const [values, setValues] = useState({
-    street: String(prefill.street || ''),
-    house_number: String(prefill.house_number || ''),
-    postal_code: String(prefill.postal_code || ''),
-    city: String(prefill.city || ''),
-    country: String(prefill.country || 'Deutschland'),
-  })
+  // Which fields have a document-suggested value?
+  const docSuggestions = {}
+  for (const field of FIELD_DEFS) {
+    const v = String(prefill[field.key] || '').trim()
+    if (v && docSource) docSuggestions[field.key] = v
+  }
+  const hasDocSuggestions = Object.keys(docSuggestions).length > 0
+
+  // Checkboxes: which suggested fields did the user accept?
+  const [checked, setChecked] = useState(new Set())
+
+  // Free-text values for fields without a document suggestion
+  const initialValues = {}
+  for (const field of FIELD_DEFS) {
+    if (!docSuggestions[field.key]) {
+      initialValues[field.key] = field.key === 'country' ? 'Deutschland' : ''
+    }
+  }
+  const [values, setValues] = useState(initialValues)
+
   const [done, setDone] = useState(false)
+
+  function toggleChecked(key) {
+    setChecked((prev) => {
+      const next = new Set(prev)
+      if (next.has(key)) next.delete(key)
+      else next.add(key)
+      return next
+    })
+  }
+
+  function buildPayload() {
+    const payload = { owner_kind: ownerKind, owner_id: ownerId }
+    for (const field of FIELD_DEFS) {
+      if (docSuggestions[field.key]) {
+        if (checked.has(field.key)) payload[field.key] = docSuggestions[field.key]
+      } else {
+        const v = String(values[field.key] || '').trim()
+        if (v) payload[field.key] = v
+      }
+    }
+    return payload
+  }
 
   const submitMutation = useMutation({
     mutationFn: () =>
@@ -51,7 +94,7 @@ export default function Step7AddAddressForm({ row, enrichment }) {
           prematch_entity_id: ownerId,
           extra: {},
         },
-        payload: { owner_kind: ownerKind, owner_id: ownerId, ...values },
+        payload: buildPayload(),
       }),
     onSuccess: () => {
       setDone(true)
@@ -73,35 +116,88 @@ export default function Step7AddAddressForm({ row, enrichment }) {
     return <p className="text-success">Adresse gespeichert.</p>
   }
 
-  const streetMissing = !String(values.street || '').trim()
-  const cityMissing = !String(values.city || '').trim()
+  // Validation: street and city must be provided (either from checked suggestion or free text)
+  const effectiveStreet = docSuggestions.street
+    ? (checked.has('street') ? docSuggestions.street : '')
+    : String(values.street || '').trim()
+  const effectiveCity = docSuggestions.city
+    ? (checked.has('city') ? docSuggestions.city : '')
+    : String(values.city || '').trim()
+  const canSubmit = Boolean(effectiveStreet && effectiveCity)
 
   return (
     <div className="w-full">
       <p className="text-[11px] text-text-muted">
         Adresse für {OWNER_KIND_LABELS[ownerKind] || ownerKind} ergänzen
       </p>
+
+      {hasDocSuggestions && (
+        <p className="mt-1 text-[10px] text-accent-soft">
+          Aus Dokument ({SOURCE_LABELS[docSource] || docSource}): Felder zum Übernehmen auswählen
+        </p>
+      )}
+
       <div className="mt-2 grid gap-2 sm:grid-cols-2">
-        {FIELD_DEFS.map((field) => (
-          <label key={field.key} className="flex flex-col gap-0.5">
-            <span className="text-[10px] uppercase tracking-[0.14em] text-text-muted">
-              {field.label}{field.required ? ' *' : ''}
-            </span>
-            <input
-              className={inputClass}
-              value={values[field.key] || ''}
-              onChange={(e) => setValues((prev) => ({ ...prev, [field.key]: e.target.value }))}
-            />
-          </label>
-        ))}
+        {FIELD_DEFS.map((field) => {
+          const suggestion = docSuggestions[field.key]
+          if (suggestion) {
+            const isChecked = checked.has(field.key)
+            return (
+              <label
+                key={field.key}
+                className="flex cursor-pointer flex-col gap-0.5"
+                onClick={() => toggleChecked(field.key)}
+              >
+                <span className="flex items-center gap-1 text-[10px] uppercase tracking-[0.14em] text-text-muted">
+                  {field.label}{field.required ? ' *' : ''}
+                  <span className="rounded bg-accent-soft/20 px-1 py-0 text-[9px] text-accent-soft">
+                    {SOURCE_LABELS[docSource] || docSource}
+                  </span>
+                </span>
+                <div
+                  className={[
+                    'flex items-center gap-1.5 rounded border px-2 py-1',
+                    isChecked
+                      ? 'border-success/60 bg-success/10'
+                      : 'border-border-glow/30 bg-bg-base/20 opacity-60',
+                  ].join(' ')}
+                >
+                  <input
+                    type="checkbox"
+                    checked={isChecked}
+                    onChange={() => toggleChecked(field.key)}
+                    onClick={(e) => e.stopPropagation()}
+                    className="h-3 w-3 accent-success"
+                  />
+                  <span className="text-xs text-text-primary">{suggestion}</span>
+                </div>
+              </label>
+            )
+          }
+          return (
+            <label key={field.key} className="flex flex-col gap-0.5">
+              <span className="text-[10px] uppercase tracking-[0.14em] text-text-muted">
+                {field.label}{field.required ? ' *' : ''}
+              </span>
+              <input
+                className={inputClass}
+                value={values[field.key] || ''}
+                onChange={(e) =>
+                  setValues((prev) => ({ ...prev, [field.key]: e.target.value }))
+                }
+              />
+            </label>
+          )
+        })}
       </div>
+
       <div className="mt-2 flex items-center gap-2">
         <button
           type="button"
           className="rounded border border-success/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-success hover:bg-success/10 disabled:opacity-50"
           onClick={() => submitMutation.mutate()}
-          disabled={streetMissing || cityMissing || submitMutation.isPending}
-          title={streetMissing || cityMissing ? 'Straße und Ort sind erforderlich' : 'Adresse speichern'}
+          disabled={!canSubmit || submitMutation.isPending}
+          title={!canSubmit ? 'Straße und Ort sind erforderlich' : 'Adresse speichern'}
         >
           {submitMutation.isPending ? 'Speichert…' : 'Adresse speichern'}
         </button>

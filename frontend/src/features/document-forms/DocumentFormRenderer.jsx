@@ -1,4 +1,8 @@
 import { invoiceFieldStatusClass, partySourceLabel, formatMoneyField, formatPercentField } from './formUtils'
+import { TimesheetLinesEditor, TimesheetEmployeesEditor } from './TimesheetLinesEditor'
+import { OrderLinesEditor } from './OrderLinesEditor'
+import CategorySelect from '../../components/taxonomy/CategorySelect'
+import KeywordChipInput from '../../components/taxonomy/KeywordChipInput'
 
 export function DocumentFormRenderer({
   module,
@@ -9,6 +13,7 @@ export function DocumentFormRenderer({
   onBlurField,
   readOnly = false,
   visibleKeys = null,
+  badges = null,
 }) {
   const order = visibleKeys?.length
     ? module.fieldOrder.filter((key) => visibleKeys.includes(key))
@@ -27,18 +32,113 @@ export function DocumentFormRenderer({
   const moneyFields = module.moneyFields || new Set()
   const percentFields = module.percentFields || new Set()
   const booleanFields = module.booleanFields || new Set()
+  const readonlyFields = module.readonlyFields || new Set()
   const invoiceCurrency = String(currency || values.currency || 'EUR').toUpperCase()
 
   return (
-    <div className="grid gap-2 md:grid-cols-2">
+    <div className="flex flex-col gap-3">
+      {Array.isArray(badges) && badges.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {badges.map((b, idx) => (
+            <span
+              key={`${b.label}-${idx}`}
+              className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium ${b.tone === 'green' ? 'bg-emerald-100 text-emerald-700' : b.tone === 'amber' ? 'bg-amber-100 text-amber-700' : 'bg-slate-100 text-slate-600'}`}
+            >
+              {b.label}
+            </span>
+          ))}
+        </div>
+      ) : null}
+      <div className="grid gap-2 md:grid-cols-2">
       {keys.map((key) => {
         const value = values[key]
         const meta = fieldMeta[key] || {}
+        const fieldType = module.fieldDefs?.[key]?.type
+        const labelText = module.labelForField?.(key, { currency: invoiceCurrency })
+          || module.fieldDefs[key]?.label
+          || key
+        if (fieldType === 'readonly' || readonlyFields.has(key)) {
+          const textValue = String(value ?? '')
+          return (
+            <div key={key} className="flex flex-col gap-1 md:col-span-2">
+              <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{labelText}</span>
+              <textarea
+                className="askb-input min-h-[80px] font-mono text-xs"
+                readOnly
+                value={textValue}
+              />
+            </div>
+          )
+        }
+        if (fieldType === 'employees') {
+          const empList = Array.isArray(value) ? value : []
+          if (!empList.length) return null  // hide when no employees (non-tisoware docs)
+          return (
+            <div key={key} className="flex flex-col gap-1 md:col-span-2">
+              <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{labelText}</span>
+              <TimesheetEmployeesEditor
+                value={empList}
+                readOnly={readOnly}
+                onChange={(next) => onChange?.(key, next)}
+              />
+            </div>
+          )
+        }
+        if (fieldType === 'lines') {
+          const LinesEditor = module.linesVariant === 'order' ? OrderLinesEditor : TimesheetLinesEditor
+          return (
+            <div key={key} className="flex flex-col gap-1 md:col-span-2">
+              <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{labelText}</span>
+              <LinesEditor
+                value={Array.isArray(value) ? value : []}
+                readOnly={readOnly}
+                onChange={(next) => onChange?.(key, next)}
+              />
+            </div>
+          )
+        }
+        if (fieldType === 'category') {
+          return (
+            <div key={key} className="flex flex-col gap-1 md:col-span-2">
+              <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{labelText}</span>
+              <CategorySelect value={value || ''} disabled={readOnly} onChange={(next) => onChange?.(key, next)} />
+            </div>
+          )
+        }
+        if (fieldType === 'keywords') {
+          return (
+            <div key={key} className="flex flex-col gap-1 md:col-span-2">
+              <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{labelText}</span>
+              <KeywordChipInput
+                value={Array.isArray(value) ? value : []}
+                disabled={readOnly}
+                onChange={(next) => onChange?.(key, next)}
+              />
+            </div>
+          )
+        }
+        if (fieldType === 'textarea') {
+          return (
+            <div key={key} className="flex flex-col gap-1 md:col-span-2">
+              <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">{labelText}</span>
+              <textarea
+                className="askb-input min-h-[72px] text-xs"
+                disabled={readOnly}
+                value={String(value ?? '')}
+                onChange={(e) => onChange?.(key, e.target.value)}
+                onBlur={() => onBlurField?.(key)}
+              />
+            </div>
+          )
+        }
         const state = meta.validation_state || (String(value ?? '').trim() ? 'filled' : 'empty')
         const isMoney = moneyFields.has(key)
         const isPercent = percentFields.has(key)
         const isBoolean = booleanFields.has(key) || key === 'tax_exchange'
-        const selectOptions = Array.isArray(meta.options) ? meta.options : null
+        const fieldDefOptions = module.fieldDefs?.[key]?.options
+        const selectOptions = Array.isArray(meta.options)
+          ? meta.options
+          : (Array.isArray(fieldDefOptions) ? fieldDefOptions : null)
         const label = module.labelForField?.(key, { currency: invoiceCurrency })
           || module.fieldDefs[key]?.label
           || key
@@ -104,6 +204,7 @@ export function DocumentFormRenderer({
           </label>
         )
       })}
+      </div>
     </div>
   )
 }

@@ -25,6 +25,7 @@ _TIMESHEET_CODES = frozenset(
         "subcontractor_timesheet",
         "customer_timesheet",
         "timesheet",
+        "stundenzettel",
     }
 )
 

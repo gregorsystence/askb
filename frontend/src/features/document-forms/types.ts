@@ -1,10 +1,25 @@
-export type FieldType = 'text' | 'date' | 'money' | 'percent' | 'boolean' | 'json'
+export type FieldType =
+  | 'text'
+  | 'textarea'
+  | 'date'
+  | 'money'
+  | 'percent'
+  | 'boolean'
+  | 'json'
+  | 'select'
+  | 'lines'
+  | 'readonly'
+  | 'category'
+  | 'keywords'
+
+export type FieldOption = { value: string; label?: string }
 
 export type FieldDef = {
   key: string
   label?: string
   type?: FieldType
   hideWhenCurrency?: boolean
+  options?: FieldOption[]
 }
 
 export type FieldMeta = {
@@ -20,6 +35,8 @@ export type DocumentFormModule = {
   moneyFields?: Set<string>
   percentFields?: Set<string>
   booleanFields?: Set<string>
+  readonlyFields?: Set<string>
+  linesVariant?: 'order' | 'timesheet'
   labelForField?: (key: string, ctx?: { currency?: string }) => string
 }
 

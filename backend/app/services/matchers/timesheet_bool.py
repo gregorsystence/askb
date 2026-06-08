@@ -180,11 +180,16 @@ def _extract_tisoware_employees(decision: "Decision", text: str, db: Any = None)
             if wm:
                 emp.worker_matches = [wm]
 
-    # --- build employees[] payload ---
+    # --- build employees[] payload (Gap 1: inject worker_entity_id per employee) ---
     employees_payload: list[dict[str, Any]] = []
     for emp in employees:
         d = emp.to_dict()
-        # also attach lines in timesheet_bool line format for per-employee use
+        # Inject confident contractor_id directly into the employee dict so the
+        # EmployeeCard selector pre-selects it without requiring a re-resolve.
+        if emp.worker_matches:
+            wm = emp.worker_matches[0]
+            if wm.get("contractor_id") and not wm.get("needs_review"):
+                d["worker_entity_id"] = str(wm["contractor_id"])
         employees_payload.append(d)
 
     decision.accepted_fields["employees"] = employees_payload
@@ -197,6 +202,39 @@ def _extract_tisoware_employees(decision: "Decision", text: str, db: Any = None)
     # Top-level lines = first employee's lines (legacy back-compat path)
     if first.lines:
         decision.accepted_fields["lines"] = first.lines
+
+    # --- Gap 2: derive period_start/period_end and total_hours at top level ---
+    if not decision.accepted_fields.get("period_start"):
+        if first.period_year and first.period_month:
+            from calendar import monthrange
+            import datetime as _dt
+            y, m = first.period_year, first.period_month
+            decision.accepted_fields["period_start"] = str(_dt.date(y, m, 1))
+            decision.accepted_fields["period_end"] = str(_dt.date(y, m, monthrange(y, m)[1]))
+
+    # Sum Istzeit across all employees → top-level total_hours
+    _total_h = 0.0
+    for _emp in employees:
+        _iz = (_emp.totals.istzeit or "") if _emp.totals else ""
+        try:
+            _total_h += float(str(_iz).replace(",", ".").strip())
+        except (ValueError, TypeError):
+            pass
+    if _total_h > 0:
+        decision.accepted_fields.setdefault("total_hours", round(_total_h, 2))
+
+    # --- Gap 3: aggregate unique candidates into top-level worker_matches ---
+    _all_candidates: list[dict] = []
+    _seen_ids: set[str] = set()
+    for _emp in employees:
+        for _wm in _emp.worker_matches:
+            for _c in _wm.get("candidates", []):
+                _cid = str(_c.get("contractor_id") or "")
+                if _cid and _cid not in _seen_ids:
+                    _seen_ids.add(_cid)
+                    _all_candidates.append(_c)
+    if _all_candidates:
+        decision.accepted_fields["worker_matches"] = [{"candidates": _all_candidates}]
 
     # If any employee needs review or no confident match found, flag it
     has_confident = any(
@@ -352,6 +390,11 @@ def evaluate(ctx: InputContext, db: Any = None) -> Decision:
                 confidence=0.8,
                 detail=f"lines={len(kinetics.lines)}, total_hours={kinetics.total_hours}",
             )
+            # Only request Vision retry when the extraction returned absolutely
+            # nothing useful — if total_hours was found the document was
+            # understood even if no per-day lines were parsed.
+            if not kinetics.lines and not kinetics.total_hours:
+                decision.required_missing.append("timesheet_lines")
         else:
             decision.required_missing.append("timesheet_lines")
 
@@ -422,6 +465,30 @@ def evaluate(ctx: InputContext, db: Any = None) -> Decision:
         decision.required_missing.append("timesheet_type")
     if not period_hit:
         decision.required_missing.append("timesheet_period")
+
+    # --- Doc-type promotion: Tisoware → subcontractor_timesheet; others → stundenzettel ---
+    # The arbitrator defaults all subunternehmer timesheets to stundenzettel.
+    # Tisoware is an accounting/reconciliation document and must use subcontractor_timesheet.
+    final_subtype = decision.accepted_fields.get("document_subtype") or ""
+    if final_subtype == "tisoware":
+        decision.doc_type_code = "subcontractor_timesheet"
+        decision.add_node(
+            name="timesheet_doc_type_promoted",
+            value=True,
+            reason_code="tisoware_promoted_to_subcontractor_timesheet",
+            confidence=1.0,
+            detail="tisoware",
+        )
+    elif decision.doc_type_code not in ("stundenzettel", "customer_timesheet"):
+        # Non-Tisoware, non-customer → ensure stundenzettel
+        decision.doc_type_code = "stundenzettel"
+        decision.add_node(
+            name="timesheet_doc_type_set",
+            value=True,
+            reason_code="non_tisoware_stundenzettel",
+            confidence=0.9,
+            detail=final_subtype or "generic",
+        )
 
     return decision
 

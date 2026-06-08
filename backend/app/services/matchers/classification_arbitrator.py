@@ -370,10 +370,12 @@ def _timesheet_doc_type(entity_kind: str | None) -> str:
     ek = str(entity_kind or "").strip().lower()
     if ek.startswith("kunde") or ek.startswith("mandant") or ek in {"customer"}:
         return "customer_timesheet"
+    # Subunternehmer timesheets default to stundenzettel (on-site records).
+    # Tisoware accounting documents are promoted to subcontractor_timesheet
+    # later by timesheet_bool.py after subtype detection.
     if ek.startswith("subunternehmer") or ek in {"contractor"}:
-        return "subcontractor_timesheet"
-    # Default subtype; the allowed_entity_kinds gate remaps it to the entity-authorized variant.
-    return "subcontractor_timesheet"
+        return "stundenzettel"
+    return "stundenzettel"
 
 
 def arbitrate_doc_type_signals(

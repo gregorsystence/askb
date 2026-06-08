@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { loadMailboxAttachmentBlob } from './mailboxAttachmentApi'
+import { ensurePdfBlob } from '../../lib/blobUtils'
 
 function readableError(err) {
   return err?.response?.data?.detail || err?.message || 'unbekannt'
@@ -17,9 +18,11 @@ export function MailboxAttachmentViewer({ attachment, emailId, onClose }) {
     setError('')
 
     loadMailboxAttachmentBlob({ attachment, emailId })
-      .then((blob) => {
+      .then(({ blob, contentType }) => {
         if (cancelled) return
-        const nextUrl = URL.createObjectURL(blob)
+        const nextUrl = URL.createObjectURL(
+          ensurePdfBlob(blob, { filename: attachment.attachment_name, contentType }),
+        )
         setBlobUrl((prev) => {
           if (prev) URL.revokeObjectURL(prev)
           return nextUrl

@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { bankingAccountsApi, mandantContactsApi, mandantsApi } from '../lib/api'
 import { BankingAccountModal } from '../components/banking/BankingAccountModal'
+import { EntityBanksTable } from '../components/banking/EntityBanksTable'
 import { EntityEmailsEditor } from '../components/entity/EntityEmailsEditor'
 import { EmailLink } from '../components/EmailLink'
 
@@ -445,7 +446,7 @@ export function MandantsPage() {
 
                     <div>
                       <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Bankverbindungen</p>
-                      <BanksTable banks={editingBanks} />
+                      <EntityBanksTable banks={editingBanks} />
                       {editingId !== 'new' ? (
                         <button
                           type="button"
@@ -478,37 +479,6 @@ export function MandantsPage() {
           }}
         />
       )}
-    </div>
-  )
-}
-
-function BanksTable({ banks }) {
-  if (!banks.length) {
-    return <p className="mt-2 text-xs text-text-muted">Keine Bankverbindungen hinterlegt.</p>
-  }
-
-  return (
-    <div className="mt-2 overflow-x-auto">
-      <table className="w-full min-w-[420px] border-collapse text-xs">
-        <thead>
-          <tr className="border-b border-border-glow/40 text-left text-[10px] uppercase tracking-[0.14em] text-text-muted">
-            <th className="px-1 py-2 font-normal">Bank</th>
-            <th className="px-1 py-2 font-normal">IBAN</th>
-            <th className="px-1 py-2 font-normal">BLZ</th>
-            <th className="px-1 py-2 font-normal">Aktiv</th>
-          </tr>
-        </thead>
-        <tbody>
-          {banks.map((bank) => (
-            <tr key={bank.id} className="border-b border-border-glow/20 text-text-primary">
-              <td className="px-1 py-2 align-top">{bank.bankname || '—'}</td>
-              <td className="px-1 py-2 align-top break-all">{bank.iban || '—'}</td>
-              <td className="px-1 py-2 align-top">{bank.blz || '—'}</td>
-              <td className="px-1 py-2 align-top">{bank.is_active !== false ? 'ja' : 'nein'}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
     </div>
   )
 }

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { ensurePdfBlob } from '../../lib/blobUtils'
 
 function looksPolishOriginal(text) {
   const low = String(text || '').toLowerCase()
@@ -31,9 +32,10 @@ export function DocumentViewSwitcher({
     setLoading(true)
     setError('')
     fileBlobLoader(doc.id)
-      .then(({ blob }) => {
+      .then(({ blob, contentType }) => {
         if (cancelled) return
-        const url = URL.createObjectURL(blob)
+        const filename = doc.filename || doc.attachment_name || doc.new_filename || doc.original_filename || ''
+        const url = URL.createObjectURL(ensurePdfBlob(blob, { filename, contentType }))
         setBlobUrl((prev) => {
           if (prev) URL.revokeObjectURL(prev)
           return url

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { emailStageApi } from '../../lib/api'
+import { ensurePdfBlob } from '../../lib/blobUtils'
 
 function attachmentKind(att) {
   const mime = String(att?.mime_type || '').toLowerCase()
@@ -34,16 +35,11 @@ export function DocumentViewTabs({ attachment, renderPreview }) {
     ;(async () => {
       try {
         const params = usePdfPreview ? { variant: 'preview' } : {}
-        const { blob } = await emailStageApi.attachmentFileBlob(attachment.id, params)
+        const { blob, contentType } = await emailStageApi.attachmentFileBlob(attachment.id, params)
         if (!active) return
-        // Defensive MIME repair: a PDF served as application/octet-stream renders blank in the
-        // iframe. Re-wrap the blob with the correct type so the browser shows the preview.
-        let usableBlob = blob
-        const blobType = String(blob?.type || '').toLowerCase()
-        if (usePdfPreview && (!blobType || blobType === 'application/octet-stream')) {
-          usableBlob = new Blob([blob], { type: 'application/pdf' })
-        }
-        objectUrl = URL.createObjectURL(usableBlob)
+        objectUrl = URL.createObjectURL(
+          ensurePdfBlob(blob, { filename: attachment.attachment_name, contentType }),
+        )
         setPreviewObjectUrl(objectUrl)
       } catch (err) {
         if (active) {

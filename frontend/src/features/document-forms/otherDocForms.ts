@@ -1,27 +1,10 @@
 import type { DocumentFormModule } from './types'
 
-export const timesheetFormModule: DocumentFormModule = {
-  docTypeCodes: ['subcontractor_timesheet', 'customer_timesheet'],
-  fieldOrder: ['period_start', 'period_end', 'total_hours', 'worker_name', 'notes'],
-  fieldDefs: {
-    period_start: { key: 'period_start', label: 'Zeitraum von', type: 'date' },
-    period_end: { key: 'period_end', label: 'Zeitraum bis', type: 'date' },
-    total_hours: { key: 'total_hours', label: 'Stunden gesamt', type: 'text' },
-    worker_name: { key: 'worker_name', label: 'Mitarbeiter / Name', type: 'text' },
-    notes: { key: 'notes', label: 'Notizen', type: 'text' },
-  },
-}
-
-export const orderFormModule: DocumentFormModule = {
-  docTypeCodes: ['purchase_order', 'order_attachment'],
-  fieldOrder: ['order_number', 'order_date', 'issuer_name', 'notes'],
-  fieldDefs: {
-    order_number: { key: 'order_number', label: 'Bestellnummer', type: 'text' },
-    order_date: { key: 'order_date', label: 'Bestelldatum', type: 'date' },
-    issuer_name: { key: 'issuer_name', label: 'Auftraggeber', type: 'text' },
-    notes: { key: 'notes', label: 'Notizen', type: 'text' },
-  },
-}
+// timesheetFormModule, orderFormModule and contractFormModule live in their own
+// modules (subtype-aware / invoice-derived + dynamic rows / SU-Scheine umbrella).
+export { timesheetFormModule } from './timesheetForm'
+export { orderFormModule } from './orderForm'
+export { contractFormModule } from './contractForm'
 
 export const bankStatementFormModule: DocumentFormModule = {
   docTypeCodes: ['bank_statement'],
@@ -35,25 +18,29 @@ export const bankStatementFormModule: DocumentFormModule = {
   moneyFields: new Set(['balance']),
 }
 
-export const contractFormModule: DocumentFormModule = {
-  docTypeCodes: ['contract', 'contract_attachment'],
-  fieldOrder: ['contract_number', 'issuer_name', 'issue_date', 'valid_until', 'notes'],
-  fieldDefs: {
-    contract_number: { key: 'contract_number', label: 'Vertragsnummer', type: 'text' },
-    issuer_name: { key: 'issuer_name', label: 'Vertragspartner', type: 'text' },
-    issue_date: { key: 'issue_date', label: 'Vertragsdatum', type: 'date' },
-    valid_until: { key: 'valid_until', label: 'Gültig bis', type: 'date' },
-    notes: { key: 'notes', label: 'Notizen', type: 'text' },
-  },
-}
-
 export const genericDocumentFormModule: DocumentFormModule = {
-  docTypeCodes: ['other', 'other_proof', 'generic'],
+  docTypeCodes: ['other_proof', 'generic'],
   fieldOrder: ['document_number', 'issuer_name', 'issue_date', 'notes'],
   fieldDefs: {
     document_number: { key: 'document_number', label: 'Dokument-Nr.', type: 'text' },
     issuer_name: { key: 'issuer_name', label: 'Aussteller', type: 'text' },
     issue_date: { key: 'issue_date', label: 'Datum', type: 'date' },
     notes: { key: 'notes', label: 'Notizen', type: 'text' },
+  },
+}
+
+// Andere Dokumente (documents_other): title/summary + standalone taxonomy
+// (category tree + keyword chips). Decoupled, reusable for other doc types
+// later — driven entirely by the new field types in DocumentFormRenderer.
+export const otherDocumentFormModule: DocumentFormModule = {
+  docTypeCodes: ['other'],
+  fieldOrder: ['title', 'category_id', 'keywords', 'summary', 'document_modified_date', 'notes'],
+  fieldDefs: {
+    title: { key: 'title', label: 'Dokumententitel', type: 'text' },
+    category_id: { key: 'category_id', label: 'Kategorie', type: 'category' },
+    keywords: { key: 'keywords', label: 'Schlagwörter', type: 'keywords' },
+    summary: { key: 'summary', label: 'Zusammenfassung', type: 'textarea' },
+    document_modified_date: { key: 'document_modified_date', label: 'Änderungsdatum', type: 'date' },
+    notes: { key: 'notes', label: 'Notizen', type: 'textarea' },
   },
 }

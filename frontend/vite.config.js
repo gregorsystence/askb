@@ -8,13 +8,13 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5195,
     strictPort: true,
-    allowedHosts: [
-      'verwaltung.askb.eu',
-    ],
+    // Remote-SSH/Cursor port-forward: allow localhost Host headers.
+    allowedHosts: true,
     proxy: {
       '/api': {
         target: 'http://127.0.0.1:8010',
         changeOrigin: true,
+        timeout: 120000,
       },
     },
   },

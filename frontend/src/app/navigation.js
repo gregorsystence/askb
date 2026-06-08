@@ -8,6 +8,7 @@ export const NAV_ITEMS = [
     children: [
       { to: '/kunden', label: 'Firmen' },
       { to: '/kunden/ansprechpartner', label: 'Ansprechpartner' },
+      { to: '/kunden/vertraege', label: 'Verträge' },
     ],
   },
   { to: '/baustellen', label: 'Baustellen', icon: 'sites' },

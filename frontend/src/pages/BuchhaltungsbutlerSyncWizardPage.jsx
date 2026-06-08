@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { buchhaltungsbutlerSyncApi, invoicesApi, mandantsApi } from '../lib/api'
 import { formatEuroDE } from '../lib/currencyFormat'
+import { ensurePdfBlob } from '../lib/blobUtils'
 
 const SENDER_TYPE_LABELS = {
   subunternehmer: 'Subunternehmer',
@@ -49,9 +50,9 @@ function InvoiceRowViewer({ invoiceId }) {
     setError('')
     invoicesApi
       .invoiceFileBlob(invoiceId)
-      .then(({ blob }) => {
+      .then(({ blob, contentType }) => {
         if (cancelled) return
-        const nextUrl = URL.createObjectURL(blob)
+        const nextUrl = URL.createObjectURL(ensurePdfBlob(blob, { contentType }))
         setBlobUrl((prev) => {
           if (prev) URL.revokeObjectURL(prev)
           return nextUrl

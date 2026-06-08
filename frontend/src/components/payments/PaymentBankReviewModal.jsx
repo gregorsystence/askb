@@ -1,10 +1,6 @@
-import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
-import { accountFormModule } from '../../forms/account_form'
-import { useBankAccountEnrichment } from '../banking/useBankAccountEnrichment'
-import { bankingAccountsApi } from '../../lib/api'
 import { normalizeIban } from '../../lib/ibanUtils'
-import { MatchTrafficLight } from '../mailstage/MatchTrafficLight'
+import { BankAccountEnrichmentForm, readableError } from '../banking/BankAccountEnrichmentForm'
 
 const OWNER_KIND_MAP = {
   subunternehmer: 'subunternehmer',
@@ -23,37 +19,12 @@ const ENTITY_KIND_OPTIONS = [
   { value: 'other_contact', label: 'Sonstiger Kontakt' },
 ]
 
-const SOURCE_LABELS = {
-  iban_parse: 'IBAN',
-  banking_accounts_db: 'DB',
-  entity_banking_account: 'Entität-DB',
-  invoice_text: 'Rechnung',
-  openiban: 'OpenIBAN',
-  blz_hint: 'BLZ-Katalog',
-  bic_hint: 'BIC',
-  bb: 'BB',
-  csv: 'CSV',
-  suggested: 'Matcher',
-  hint: 'Vorschlag',
-}
-
-function labelForField(key) {
-  return accountFormModule.labelForField(key) || key
-}
-
 function firstNonEmpty(...values) {
   for (const value of values) {
     const text = String(value || '').trim()
     if (text) return text
   }
   return ''
-}
-
-function readableError(err) {
-  const detail = err?.response?.data?.detail
-  if (typeof detail === 'string' && detail.trim()) return detail
-  if (Array.isArray(detail)) return detail.map((row) => row?.msg || String(row)).join(' · ')
-  return err?.message || 'Speichern fehlgeschlagen'
 }
 
 function buildBankDraftFromRow(row) {
@@ -74,19 +45,14 @@ function buildBankDraftFromRow(row) {
   }
 }
 
-function applyPrefillToForm(prev, prefill, locked = {}) {
-  const next = { ...prev }
-  for (const key of ['bankname', 'blz', 'iban', 'bic']) {
-    if (locked[key]) continue
-    const candidate = key === 'iban'
-      ? normalizeIban(prefill?.[key] || prefill?.iban)
-      : prefill?.[key]
-    if (candidate && !next[key]) next[key] = candidate
+function buildSeedFieldSources(row, draft) {
+  return {
+    iban: draft.iban ? (row?.csv_reference?.counterparty_iban ? 'csv' : row?.counterparty_iban ? 'bb' : 'suggested') : '',
+    bic: draft.bic ? (row?.csv_reference?.counterparty_bic ? 'csv' : row?.counterparty_bic ? 'bb' : 'suggested') : '',
+    account_holder_name: draft.account_holder_name ? (row?.csv_reference?.account_holder_name ? 'csv' : 'bb') : '',
+    bankname: draft.bankname ? 'suggested' : '',
+    blz: draft.blz ? 'suggested' : '',
   }
-  if (!locked.account_holder_name && !next.account_holder_name && prefill?.account_holder_name_hint) {
-    next.account_holder_name = prefill.account_holder_name_hint
-  }
-  return next
 }
 
 export function resolveIbanMatchStatus(row) {
@@ -101,7 +67,7 @@ export function resolveIbanMatchStatus(row) {
 }
 
 /**
- * Modal: Bank prüfen / anlegen — IBAN/BIC-Recherche, Auto-Ausfüllen aus BB/CSV/DB/OpenIBAN.
+ * Modal: Bank prüfen / anlegen — payment context with entity picker + link flow.
  */
 export function PaymentBankReviewModal({
   row,
@@ -117,100 +83,34 @@ export function PaymentBankReviewModal({
   const [entityId, setEntityId] = useState(row?.entity_id || '')
   const [entityLabelState, setEntityLabelState] = useState(row?.entity_label || '')
   const [invoiceId, setInvoiceId] = useState(row?.invoice_id || '')
-  const [fieldSources, setFieldSources] = useState({})
   const [saveError, setSaveError] = useState('')
+  const [formState, setFormState] = useState({})
 
   const bankDraft = useMemo(
     () => buildBankDraftFromRow(row),
     [row?.counterparty_iban, row?.counterparty_bic, row?.counterparty_name, row?.account_holder_name, row?.csv_reference, row?.suggested_bank_account],
   )
 
+  const seedFieldSources = useMemo(
+    () => buildSeedFieldSources(row, bankDraft),
+    [row, bankDraft],
+  )
+
   const ownerKind = OWNER_KIND_MAP[entityKind] || entityKind
   const ownerId = entityId
-
-  const {
-    form,
-    setForm,
-    updateField,
-    bicNotice,
-    setBicNotice,
-    ibanForCheck,
-    prefillQuery,
-    bicLookupMutation,
-    listQuery: banksQuery,
-    createMutation,
-    saveEnrichedAccount,
-    canSave: bankCanSave,
-    prefillComplete,
-    formFields: FORM_FIELDS,
-  } = useBankAccountEnrichment({
-    ownerKind,
-    ownerId,
-    initialValues: bankDraft,
-    enabled: Boolean(row),
-  })
-
-  const ibanCheck = prefillQuery.data
 
   useEffect(() => {
     if (row?.id) requestEntityLists?.()
   }, [row?.id, requestEntityLists])
 
   useEffect(() => {
-    const draft = buildBankDraftFromRow(row)
     setEntityKind(row?.entity_kind || '')
     setEntityId(row?.entity_id || '')
     setEntityLabelState(row?.entity_label || '')
     setInvoiceId(row?.invoice_id || '')
-    setFieldSources({
-      iban: draft.iban ? (row?.csv_reference?.counterparty_iban ? 'csv' : row?.counterparty_iban ? 'bb' : 'suggested') : '',
-      bic: draft.bic ? (row?.csv_reference?.counterparty_bic ? 'csv' : row?.counterparty_bic ? 'bb' : 'suggested') : '',
-      account_holder_name: draft.account_holder_name ? (row?.csv_reference?.account_holder_name ? 'csv' : 'bb') : '',
-      bankname: draft.bankname ? 'suggested' : '',
-      blz: draft.blz ? 'suggested' : '',
-    })
-    setBicNotice('')
-  }, [row?.id, row?.entity_kind, row?.entity_id, row?.entity_label, row?.counterparty_iban, row?.counterparty_bic, row?.counterparty_name, row?.csv_reference, row?.suggested_bank_account, setBicNotice])
-
-  const entityHintsQuery = useQuery({
-    queryKey: ['entity-bank-hints', entityKind, entityId, invoiceId, ibanForCheck],
-    queryFn: () => bankingAccountsApi.entityBankHints({
-      entity_kind: entityKind,
-      entity_id: entityId,
-      invoice_id: invoiceId || undefined,
-      iban: ibanForCheck || undefined,
-    }),
-    enabled: Boolean(entityKind && entityId),
-    staleTime: 30_000,
-  })
-
-  useEffect(() => {
-    if (!entityHintsQuery.data) return
-    setForm((prev) => applyPrefillToForm(prev, entityHintsQuery.data))
-    setFieldSources((prev) => {
-      const next = { ...prev }
-      for (const entry of entityHintsQuery.data.field_sources || []) {
-        const [key, source] = String(entry).split(':')
-        if (key && source && !next[key]) next[key] = source
-      }
-      return next
-    })
-  }, [entityHintsQuery.data, setForm])
-
-  useEffect(() => {
-    if (!prefillQuery.data) return
-    setFieldSources((prev) => {
-      const next = { ...prev }
-      for (const entry of prefillQuery.data.field_sources || []) {
-        const [key, source] = String(entry).split(':')
-        if (key && source && !next[key]) next[key] = source
-      }
-      if (prefillQuery.data.bankname && !next.bankname) next.bankname = 'openiban'
-      if (prefillQuery.data.bic && !next.bic) next.bic = 'openiban'
-      if (prefillQuery.data.blz && !next.blz) next.blz = 'openiban'
-      return next
-    })
-  }, [prefillQuery.data])
+    setSaveError('')
+    setFormState({})
+  }, [row?.id, row?.entity_kind, row?.entity_id, row?.entity_label])
 
   const entityChoices = useMemo(
     () => getEntityChoices?.(entityKind, entityId, entityLabelState || row?.entity_label) || [],
@@ -222,15 +122,14 @@ export function PaymentBankReviewModal({
     return hit?.label || entityLabelState || row?.entity_label || ''
   }, [entityChoices, entityId, entityLabelState, row?.entity_label])
 
+  const form = formState.form || bankDraft
+  const matchingEntityAccount = formState.matchingEntityAccount || null
+  const ibanCheck = formState.ibanCheck || null
+  const ibanForCheck = formState.ibanForCheck || normalizeIban(bankDraft.iban)
+
   const existingGlobalAccountId = ibanCheck?.existing_account_id || row?.suggested_bank_account?.existing_account_id
 
-  const matchingEntityAccount = useMemo(() => {
-    const iban = normalizeIban(form.iban)
-    if (!iban || !(banksQuery.data || []).length) return null
-    return (banksQuery.data || []).find((bank) => normalizeIban(bank.iban) === iban) || null
-  }, [banksQuery.data, form.iban])
-
-  const canSave = Boolean(ownerKind && ownerId && bankCanSave)
+  const canSave = Boolean(ownerKind && ownerId && String(form.iban || '').trim() && String(form.account_holder_name || '').trim())
   const ibanStatus = row?.bank_account_id || matchingEntityAccount
     ? 'match'
     : ibanCheck?.matched_in_db || existingGlobalAccountId
@@ -272,20 +171,21 @@ export function PaymentBankReviewModal({
     }
   }
 
-  const handleSave = async () => {
+  const handleSave = async ({ saveEnrichedAccount: saveAccount, matchingEntityAccount: matching }) => {
     setSaveError('')
     try {
-      if (matchingEntityAccount?.id) {
-        await linkBankAccount(matchingEntityAccount.id)
+      if (matching?.id) {
+        await linkBankAccount(matching.id)
         return
       }
       await persistEntitySelection()
-      const account = await saveEnrichedAccount()
+      const account = await saveAccount()
       if (account?.id) {
         await linkBankAccount(account.id)
       }
     } catch (err) {
       setSaveError(readableError(err))
+      throw err
     }
   }
 
@@ -420,120 +320,24 @@ export function PaymentBankReviewModal({
           </div>
         </div>
 
-        <div className="mt-4 rounded border border-border-glow/40 bg-bg-base/20 p-3">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[10px] uppercase tracking-wider text-text-muted">IBAN-Recherche</p>
-            <MatchTrafficLight status={ibanStatus} />
-          </div>
-          <p className="mt-2 font-mono text-sm text-text-primary">{form.iban || row.counterparty_iban || '—'}</p>
-          {prefillQuery.isFetching && <p className="mt-1 text-xs text-text-muted">Bankdaten werden recherchiert…</p>}
-          {entityHintsQuery.isFetching && entityKind && entityId && (
-            <p className="mt-1 text-xs text-text-muted">Rechnungen der Entität werden durchsucht…</p>
-          )}
-          {(entityHintsQuery.data?.account_number || ibanCheck?.account_number) && (
-            <p className="mt-1 text-xs text-text-muted">
-              Kontonummer: {entityHintsQuery.data?.account_number || ibanCheck.account_number}
-              {entityHintsQuery.data?.account_number && fieldSources.account_number !== 'iban_parse' ? ' (Rechnung)' : ''}
-            </p>
-          )}
-          {entityHintsQuery.data?.invoice_sources?.length > 0 && (
-            <p className="mt-1 text-xs text-emerald-200">
-              Bankdaten aus Rechnung(en): {entityHintsQuery.data.invoice_sources.slice(0, 3).join(', ')}
-            </p>
-          )}
-          {ibanCheck?.bank_city && (
-            <p className="mt-1 text-xs text-text-muted">Bankstandort: {ibanCheck.bank_city}</p>
-          )}
-          {ibanCheck?.warnings?.length > 0 && (
-            <p className="mt-1 text-xs text-amber-200">{ibanCheck.warnings.join(' · ')}</p>
-          )}
-          {prefillComplete && (
-            <p className="mt-1 text-xs text-emerald-200">Auto-Ausfüllung komplett — prüfen und speichern.</p>
-          )}
-        </div>
-
-        <div className="mt-4 grid gap-2 md:grid-cols-2">
-          {FORM_FIELDS.map((key) => (
-            <label key={key} className="flex flex-col gap-1 text-xs">
-              <span className="flex items-center gap-2 text-[10px] uppercase tracking-wider text-text-muted">
-                {labelForField(key)}
-                {fieldSources[key] && (
-                  <span className="rounded bg-bg-base/60 px-1 py-0.5 text-[9px] normal-case text-emerald-200">
-                    {SOURCE_LABELS[fieldSources[key]] || fieldSources[key]}
-                  </span>
-                )}
-              </span>
-              <div className="flex gap-2">
-                <input
-                  className="min-w-0 flex-1 rounded border border-border-glow/70 bg-bg-base px-2 py-1.5 text-sm font-mono"
-                  value={form[key] || ''}
-                  onChange={(e) => {
-                    updateField(key, e.target.value)
-                    if (key === 'bic') setBicNotice('')
-                  }}
-                />
-                {key === 'bic' && (
-                  <button
-                    type="button"
-                    className="shrink-0 rounded border border-accent-soft/60 px-2 py-1 text-[10px] uppercase"
-                    disabled={busy || bicLookupMutation.isPending || String(form.bic || '').trim().length < 8}
-                    onClick={() => bicLookupMutation.mutate(String(form.bic || '').trim().toUpperCase())}
-                  >
-                    BIC
-                  </button>
-                )}
-              </div>
-            </label>
-          ))}
-          {bicNotice && <p className="text-xs text-text-muted md:col-span-2">{bicNotice}</p>}
-          <label className="flex items-center gap-2 text-xs md:col-span-2">
-            <input
-              type="checkbox"
-              checked={form.is_active}
-              onChange={(e) => setForm((prev) => ({ ...prev, is_active: e.target.checked }))}
-            />
-            Konto aktiv
-          </label>
-        </div>
-
-        {(banksQuery.data || []).length > 0 && (
-          <div className="mt-4">
-            <p className="text-[10px] uppercase tracking-wider text-text-muted">Bestehende Konten der Entität</p>
-            <ul className="mt-2 space-y-1">
-              {(banksQuery.data || []).map((bank) => (
-                <li key={bank.id} className="flex items-center justify-between gap-2 rounded border border-border-glow/30 px-2 py-1.5 text-xs">
-                  <span className="font-mono">{bank.iban || '—'}</span>
-                  <span className="truncate text-text-muted">{bank.bankname || bank.account_holder_name || '—'}</span>
-                  <button
-                    type="button"
-                    className="shrink-0 rounded border border-accent-soft/50 px-2 py-0.5 text-[10px] uppercase"
-                    disabled={busy}
-                    onClick={() => linkExisting(bank.id)}
-                  >
-                    Verknüpfen
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        <div className="mt-5 flex flex-wrap justify-end gap-2">
-          {saveError && (
-            <p className="mr-auto w-full text-xs text-danger">{saveError}</p>
-          )}
-          <button type="button" className="rounded border border-border-glow/50 px-3 py-1.5 text-xs" onClick={onClose}>
-            Abbrechen
-          </button>
-          <button
-            type="button"
-            className="rounded border border-accent-soft/60 px-3 py-1.5 text-xs uppercase tracking-wider disabled:opacity-40"
-            disabled={!canSave || busy || createMutation.isPending}
-            onClick={handleSave}
-          >
-            {prefillComplete ? 'Speichern & verknüpfen (1 Klick)' : 'Speichern & verknüpfen'}
-          </button>
-        </div>
+        <BankAccountEnrichmentForm
+          ownerKind={ownerKind}
+          ownerId={ownerId}
+          initialValues={bankDraft}
+          invoiceId={invoiceId}
+          seedFieldSources={seedFieldSources}
+          ibanStatus={ibanStatus}
+          ibanDisplayFallback={row.counterparty_iban}
+          existingGlobalAccountId={existingGlobalAccountId}
+          busy={busy}
+          saveError={saveError}
+          saveLabel="Speichern & verknüpfen"
+          canSave={canSave}
+          onSave={handleSave}
+          onClose={onClose}
+          onLinkExisting={linkExisting}
+          onFormStateChange={setFormState}
+        />
       </div>
     </div>
   )

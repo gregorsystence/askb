@@ -4,7 +4,10 @@ import { Card } from '../components/ui/Card'
 import { EmailLink } from '../components/EmailLink'
 import { PencilIcon } from '../features/suppliers/PencilIcon'
 import { contractorContactsApi, contractorsApi, documentsApi } from '../lib/api'
+import { ensurePdfBlob } from '../lib/blobUtils'
 import { BankingAccountModal } from '../components/banking/BankingAccountModal'
+import { EntityBanksTable } from '../components/banking/EntityBanksTable'
+import { useBanksByOwner } from '../components/banking/useBanksByOwner'
 import { ReclassifyDialog } from '../tools/reclassify/ReclassifyDialog'
 import { imageeditorApi } from '../tools/imageeditor/imageeditorApi'
 
@@ -92,6 +95,16 @@ const CONTRACTOR_EDIT_FIELDS = [
 ]
 
 const INVOICE_DOCUMENT_TYPES = new Set(['subcontractor_invoice', 'supplier_invoice'])
+
+const TIMESHEET_DOCUMENT_TYPES = new Set([
+  'subcontractor_timesheet',
+  'customer_timesheet',
+  'internal_timesheet',
+  'stundenzettel',
+  'stundennachweis',
+  'stundenabrechnung',
+  'subunternehmer_stundenabrechnung',
+])
 
 function preferredDocumentName(doc) {
   return doc?.new_filename || doc?.original_filename || '—'
@@ -597,7 +610,7 @@ function InlineDocumentViewer({ documentId }) {
       try {
         const result = await documentsApi.fileBlob(documentId)
         if (cancelled) return
-        const nextUrl = URL.createObjectURL(result.blob)
+        const nextUrl = URL.createObjectURL(ensurePdfBlob(result.blob, { contentType: result.contentType }))
         setBlobUrl((prev) => {
           if (prev) URL.revokeObjectURL(prev)
           return nextUrl
@@ -645,6 +658,7 @@ export function SubunternehmerPage() {
     queryKey: ['documents-types-sub-list'],
     queryFn: documentsApi.documentTypes,
   })
+  const banksQuery = useBanksByOwner('subunternehmer')
   const [openRows, setOpenRows] = useState({})
   const [createModalOpen, setCreateModalOpen] = useState(false)
   const [gapModalContractor, setGapModalContractor] = useState(null)
@@ -880,6 +894,8 @@ export function SubunternehmerPage() {
                         activeSaving={toggleActiveMutation.isPending}
                         onSaveField={saveField}
                         docTypeMap={docTypeMap}
+                        contractorBanks={banksQuery.byOwnerId.get(String(item.id)) || []}
+                        banksLoading={banksQuery.isLoading}
                         onOpenBankModal={() => setBankModalContractorId(item.id)}
                       />
                     )
@@ -900,6 +916,10 @@ export function SubunternehmerPage() {
               ownerKind="subunternehmer"
               ownerId={bankModalContractorId}
               onClose={() => setBankModalContractorId(null)}
+              onSaved={() => {
+                qc.invalidateQueries({ queryKey: ['banking-accounts', 'subunternehmer'] })
+                setNotice('Bankverbindung gespeichert.')
+              }}
             />
           )}
 
@@ -1038,6 +1058,8 @@ function FragmentRows({
   activeSaving,
   onSaveField,
   docTypeMap,
+  contractorBanks = [],
+  banksLoading = false,
   onOpenBankModal,
 }) {
   const docsQuery = useQuery({
@@ -1056,7 +1078,10 @@ function FragmentRows({
   const [reclassifyDoc, setReclassifyDoc] = useState(null)
 
   const scheineDocs = useMemo(
-    () => contractorDocs.filter((doc) => !INVOICE_DOCUMENT_TYPES.has(docTypeMap.get(String(doc.document_type_id))?.code)),
+    () => contractorDocs.filter((doc) => {
+      const code = docTypeMap.get(String(doc.document_type_id))?.code
+      return !INVOICE_DOCUMENT_TYPES.has(code) && !TIMESHEET_DOCUMENT_TYPES.has(code)
+    }),
     [contractorDocs, docTypeMap],
   )
 
@@ -1320,6 +1345,14 @@ function FragmentRows({
                 </p>
                 <div className="grid gap-1 md:grid-cols-3">
                   {CONTRACTOR_EDIT_FIELDS.map((field) => renderEditableField(field))}
+                </div>
+                <div className="mt-3">
+                  <p className="text-[10px] uppercase tracking-[0.18em] text-text-muted">Bankverbindungen</p>
+                  {banksLoading && isOpen ? (
+                    <p className="mt-1 text-xs text-text-muted">Bankverbindungen werden geladen…</p>
+                  ) : (
+                    <EntityBanksTable banks={contractorBanks} />
+                  )}
                 </div>
                 {onOpenBankModal ? (
                   <button

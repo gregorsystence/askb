@@ -18,7 +18,8 @@ from app.services.matchers.invoice_bool import mandant_recipient_db_fields
 
 # Known VAT/NIP digits per mandant (not always in mandants table).
 MANDANT_VAT_DIGITS: dict[str, set[str]] = {
-    "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62": {"353882328"},  # ASKB Anlagenservice
+    "1bf3cb31-13d2-47c2-aec5-0ffe9adc4a62": {"353882328"},  # ASKB Anlagenservice (Germany)
+    "1a960a83-2d7d-4450-b057-43726dacbcb1": {"6161579379"},  # ASKB Sp. z o.o. (Poland, NIP)
 }
 
 _COMPANY_STOP = frozenset(

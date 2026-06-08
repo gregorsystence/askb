@@ -58,8 +58,9 @@ export function deriveAttachmentMatchingFieldStatus(
     return summaryStatus
   }
 
-  const entityKind = String(preview?.entity_kind || row?.entity_kind || '').trim()
-  const prematchEntityId = String(preview?.prematch_entity_id || row?.prematch_entity_id || '').trim()
+  // Per-attachment override takes precedence over mail-item entity.
+  const entityKind = String(preview?.override_entity_kind || preview?.entity_kind || row?.entity_kind || '').trim()
+  const prematchEntityId = String(preview?.override_prematch_entity_id || preview?.prematch_entity_id || row?.prematch_entity_id || '').trim()
   const reasons = row?.matching_reasons || {}
   // Display-only: contact comes from the backend (real contact or empty), entity-agnostic.
   const contactId = String(

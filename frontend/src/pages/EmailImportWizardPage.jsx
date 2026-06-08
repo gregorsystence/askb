@@ -1,8 +1,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { authApi, contractorContactsApi, contractorsApi, customerContactsApi, customersApi, documentsApi, emailStageApi, mandantContactsApi, mandantsApi, supplierContactsApi, suppliersApi } from '../lib/api'
+import { authApi, contactsApi, contractorContactsApi, contractorsApi, customerContactsApi, customersApi, documentsApi, emailStageApi, finanzenApi, mandantContactsApi, mandantsApi, supplierContactsApi, suppliersApi } from '../lib/api'
 import {
   buildMailClassificationSelectOptions,
+  filterAttachmentClassificationDocumentTypes,
   mailClassificationLabel,
   resolveMailClassificationCodeForRow,
 } from '../features/mailbox/mailboxAttachmentApi'
@@ -30,6 +31,8 @@ import { DocumentFormRenderer } from '../features/document-forms/DocumentFormRen
 import { invoiceIncomingFormModule, FIELD_ORDER as INVOICE_FIELD_ORDER, FINALIZE_REQUIRED_FIELDS, buildInvoiceBezugFieldMeta } from '../forms/invoice_form'
 import { invoiceAttachmentFormModule } from '../features/document-forms/invoiceAttachmentForm'
 import { resolveDocumentFormModule } from '../features/document-forms/registry'
+import { TIMESHEET_SUBTYPE_LABELS } from '../features/document-forms/timesheetForm'
+import { CONTRACT_SUBTYPE_LABELS } from '../features/document-forms/contractForm'
 import {
   createEntityModalTitle,
   orderedCreateEntityFields,
@@ -41,8 +44,11 @@ const ENTITY_OPTIONS = [
   { value: 'kunde', label: 'Kunde' },
   { value: 'kundenkontakt', label: 'Kundenkontakt' },
   { value: 'mandant', label: 'Mandant' },
+  { value: 'finanzamt', label: 'Finanzamt' },
+  { value: 'finanzamtkontakt', label: 'Finanzamtkontakt' },
   { value: 'lieferant', label: 'Lieferant' },
   { value: 'lieferantenkontakt', label: 'Lieferantenkontakt' },
+  { value: 'other_contact', label: 'Sonstiger Kontakt' },
 ]
 const MATCHING_HIERARCHY_STEPS = [
   { key: 'entity', label: 'Entität' },
@@ -95,7 +101,12 @@ const FULL_INVOICE_DOC_CODES = new Set([
   'eingangsrechnung_lieferant',
 ])
 
-const TIMESHEET_DOC_CODES = new Set(['subcontractor_timesheet', 'customer_timesheet'])
+const TIMESHEET_DOC_CODES = new Set([
+  'subcontractor_timesheet',
+  'customer_timesheet',
+  'internal_timesheet',
+  'stundenzettel',
+])
 
 const SCHEIN_DOC_CODES = new Set([
   'a1',
@@ -110,12 +121,24 @@ const SCHEIN_DOC_CODES = new Set([
   'su_scheine',
 ])
 
+const CONTRACT_DOC_CODES = new Set([
+  'contract',
+  'werkvertrag',
+  'rahmenvertrag',
+  'nda',
+  'contract_amendment',
+  'equipmentliste',
+  'ehs_terms',
+  'agb_subcontractor',
+  'workpackage',
+])
+
 const NON_INVOICE_DOC_CODES = new Set([
   ...TIMESHEET_DOC_CODES,
   ...SCHEIN_DOC_CODES,
+  ...CONTRACT_DOC_CODES,
   'purchase_order',
   'order_attachment',
-  'contract',
   'contract_attachment',
   'bank_statement',
   'construction_plan',
@@ -194,6 +217,26 @@ function buildDocumentFormValues(module, attachment) {
     values.worker_name = prefill.worker_name ?? typed.worker_name ?? ''
   }
   return values
+}
+
+function buildDocumentFieldMeta(attachment) {
+  const base = { ...(attachment?.document_field_meta || {}) }
+  const prefill = attachment?.document_prefill || {}
+  const matches = Array.isArray(prefill.worker_matches) ? prefill.worker_matches : []
+  const options = []
+  const seen = new Set()
+  for (const m of matches) {
+    for (const cand of (Array.isArray(m?.candidates) ? m.candidates : [])) {
+      const id = String(cand?.contractor_id || '')
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      options.push({ value: id, label: `${cand?.label || id} (${cand?.score ?? ''})` })
+    }
+  }
+  if (options.length) {
+    base.worker_entity_id = { ...(base.worker_entity_id || {}), options }
+  }
+  return base
 }
 
 function documentFormLabelForType(docTypeCode) {
@@ -485,6 +528,28 @@ function mergeMatchingReasons(...layers) {
   return merged
 }
 
+/**
+ * Contact-aware preview merge: use the primary preview as base, but fill in a
+ * missing prematch_contact_id from fallback layers (e.g. DB reconnect snapshot).
+ * This fixes the case where liveItem.mail_matching_preview wins via || but
+ * carries prematch_contact_id: null even though the DB reconnect has a resolved contact.
+ */
+function mergeMailMatchingPreview(primary, ...fallbacks) {
+  const base = primary || fallbacks.find(Boolean) || null
+  if (!base || base.prematch_contact_id) return base
+  for (const fb of fallbacks) {
+    if (fb?.prematch_contact_id) {
+      return {
+        ...base,
+        prematch_contact_id: fb.prematch_contact_id,
+        prematch_contact_label: fb.prematch_contact_label ?? null,
+        prematch_contact_inherited_from_entity: fb.prematch_contact_inherited_from_entity ?? false,
+      }
+    }
+  }
+  return base
+}
+
 function mergeStageDbAndLive(dbRow, liveRow) {
   if (!dbRow) return liveRow
   if (!liveRow) return dbRow
@@ -512,7 +577,7 @@ function mergeStageDbAndLive(dbRow, liveRow) {
     stage_ready_reason_codes: liveRow.stage_ready_reason_codes?.length
       ? liveRow.stage_ready_reason_codes
       : (dbRow.stage_ready_reason_codes || []),
-    mail_matching_preview: liveRow.mail_matching_preview ?? dbRow.mail_matching_preview,
+    mail_matching_preview: mergeMailMatchingPreview(liveRow.mail_matching_preview, dbRow.mail_matching_preview),
     document_matching_summary: mergeDocumentMatchingSummary(
       liveRow.document_matching_summary,
       dbRow.document_matching_summary,
@@ -574,7 +639,11 @@ function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null, matchin
       liveItem.matching_reasons,
       matchingSnapshot?.matching_reasons,
     ),
-    mail_matching_preview: matchingSnapshot?.mail_matching_preview || liveItem.mail_matching_preview || hydrated.mail_matching_preview || null,
+    mail_matching_preview: mergeMailMatchingPreview(
+      matchingSnapshot?.mail_matching_preview,
+      liveItem.mail_matching_preview,
+      hydrated.mail_matching_preview,
+    ),
     document_matching_summary: mergeDocumentMatchingSummary(
       liveItem.document_matching_summary,
       hydrated.document_matching_summary,
@@ -839,7 +908,10 @@ function enrichmentKey(rowId, index) {
 }
 
 function pendingEnrichmentsForRow(row) {
-  return (row?.matching_reasons?.prepared_enrichments || []).filter((e) => e.status === 'pending_review')
+  return (row?.matching_reasons?.prepared_enrichments || []).filter((e) => {
+    const status = String(e?.status || '').trim().toLowerCase()
+    return !status || status === 'pending_review' || status === 'pending'
+  })
 }
 
 function enrichmentsBlockCommit() {
@@ -915,10 +987,14 @@ export function EmailImportWizardPage() {
   const [selectedIds, setSelectedIds] = useState(() => new Set())
   const [selectedAttachment, setSelectedAttachment] = useState(null)
   const [activeAnalyzeAttachmentId, setActiveAnalyzeAttachmentId] = useState(null)
+  const [splitPreselect, setSplitPreselect] = useState({})
   const [createEntityForm, setCreateEntityForm] = useState(null)
   const [invoiceForm, setInvoiceForm] = useState(null)
   const [invoiceAttachmentForm, setInvoiceAttachmentForm] = useState(null)
   const [documentForm, setDocumentForm] = useState(null)
+  // Per-attachment draft cache so edits survive attachment switching (page-split
+  // yields many attachments). Keyed by attachment id.
+  const [documentDraftsByAttachmentId, setDocumentDraftsByAttachmentId] = useState({})
   const [reclassifyDialog, setReclassifyDialog] = useState(null)
   const [hydratedById, setHydratedById] = useState({})
   // Local user edits per stage item — these always win over Live-Log polls so
@@ -998,6 +1074,21 @@ export function EmailImportWizardPage() {
   const mandantContactsQuery = useQuery({
     queryKey: ['mandant-contacts-for-email-prematch'],
     queryFn: () => mandantContactsApi.list({}),
+    enabled: prematchListsEnabled,
+  })
+  const finanzamtOfficesQuery = useQuery({
+    queryKey: ['finanzamt-offices-for-email-prematch'],
+    queryFn: () => finanzenApi.finanzamt.listOffices({}),
+    enabled: prematchListsEnabled,
+  })
+  const finanzamtContactsQuery = useQuery({
+    queryKey: ['finanzamt-contacts-for-email-prematch'],
+    queryFn: () => finanzenApi.finanzamt.listContacts({}),
+    enabled: prematchListsEnabled,
+  })
+  const otherContactsQuery = useQuery({
+    queryKey: ['other-contacts-for-email-prematch'],
+    queryFn: () => contactsApi.listOther({}),
     enabled: prematchListsEnabled,
   })
   const documentTypesQuery = useQuery({
@@ -1161,6 +1252,16 @@ export function EmailImportWizardPage() {
     queryFn: emailStageApi.timesheetDomainConcept,
   })
 
+  // Graph-Fallback: zeigt Anhänge direkt aus Graph wenn Stage-Item nicht gefunden
+  const [graphPreviewMessageId, setGraphPreviewMessageId] = useState(null)
+  const graphPreviewQuery = useQuery({
+    queryKey: ['email-stage-graph-preview', graphPreviewMessageId],
+    queryFn: () => emailStageApi.graphPreviewAttachments(graphPreviewMessageId),
+    enabled: Boolean(graphPreviewMessageId),
+    staleTime: 60_000,
+    retry: 1,
+  })
+
   // Stage-1 table: run-live only (never bootstrap staging DB on mount).
   const attachmentsQuery = useQuery({
     queryKey: ['email-stage-attachments', expandedId],
@@ -1293,6 +1394,9 @@ export function EmailImportWizardPage() {
       qc.invalidateQueries({ queryKey: ['suppliers-for-email-prematch'] })
       qc.invalidateQueries({ queryKey: ['customer-contacts-for-email-prematch'] })
       qc.invalidateQueries({ queryKey: ['supplier-contacts-for-email-prematch'] })
+      qc.invalidateQueries({ queryKey: ['finanzamt-offices-for-email-prematch'] })
+      qc.invalidateQueries({ queryKey: ['finanzamt-contacts-for-email-prematch'] })
+      qc.invalidateQueries({ queryKey: ['other-contacts-for-email-prematch'] })
       const item = response?.item
       const idKey = String(variables?.id || item?.id || '')
       if (idKey && item) {
@@ -1328,7 +1432,8 @@ export function EmailImportWizardPage() {
   })
 
   const analyzeAttachmentMutation = useMutation({
-    mutationFn: ({ attachmentId, force = false }) => emailStageApi.analyzeAttachment(attachmentId, { force }),
+    mutationFn: ({ attachmentId, force = false, forceVision = false }) =>
+      emailStageApi.analyzeAttachment(attachmentId, { force, force_vision: forceVision }),
     onMutate: ({ attachmentId }) => {
       setActiveAnalyzeAttachmentId(String(attachmentId))
     },
@@ -1354,6 +1459,20 @@ export function EmailImportWizardPage() {
     },
     onSettled: () => {
       setActiveAnalyzeAttachmentId(null)
+    },
+  })
+
+  const splitAttachmentPagesMutation = useMutation({
+    mutationFn: ({ attachmentId, documentTypeCode }) =>
+      emailStageApi.splitAttachmentPages(attachmentId, { document_type_code: documentTypeCode || null }),
+    onSuccess: (data, { itemId }) => {
+      setNotice(`PDF aufgeteilt: ${data.pages_created} Seite(n) erstellt`)
+      qc.invalidateQueries({ queryKey: ['email-stage-attachments', itemId] })
+      invalidateRunLiveQueries()
+    },
+    onError: (err) => {
+      const detail = err?.response?.data?.detail || err?.message || 'unbekannt'
+      setNotice(`PDF-Split Fehler: ${detail === 'pdf_is_single_page' ? 'PDF hat nur eine Seite' : detail}`)
     },
   })
 
@@ -1424,12 +1543,38 @@ export function EmailImportWizardPage() {
       setNotice(`Rechnungsanhang Fehler: ${formatApiDetail(err?.response?.data?.detail || err?.message || 'unbekannt')}`)
     },
   })
+  const upsertAttachmentOrderMutation = useMutation({
+    mutationFn: ({ attachmentId, payload }) => emailStageApi.upsertAttachmentOrder(attachmentId, payload),
+    onSuccess: () => {
+      setNotice('Bestelldaten übernommen.')
+      qc.invalidateQueries({ queryKey: ['email-stage-research', expandedId] })
+      qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
+    },
+    onError: (err) => {
+      setNotice(`Bestellformular Fehler: ${formatApiDetail(err?.response?.data?.detail || err?.message || 'unbekannt')}`)
+    },
+  })
+  const upsertAttachmentContractMutation = useMutation({
+    mutationFn: ({ attachmentId, payload }) => emailStageApi.upsertAttachmentContract(attachmentId, payload),
+    onSuccess: () => {
+      setNotice('Vertragsdaten übernommen.')
+      qc.invalidateQueries({ queryKey: ['email-stage-research', expandedId] })
+      qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
+    },
+    onError: (err) => {
+      setNotice(`Vertragsformular Fehler: ${formatApiDetail(err?.response?.data?.detail || err?.message || 'unbekannt')}`)
+    },
+  })
   const patchAttachmentMutation = useMutation({
     mutationFn: ({ attachmentId, payload }) => emailStageApi.patchAttachment(attachmentId, payload),
     onSuccess: () => {
       setInvoiceForm(null)
       setInvoiceAttachmentForm(null)
-      setDocumentForm(null)
+      // documentForm: do NOT clear unconditionally — the sync useEffect will
+      // rebuild it only when the formKey genuinely changes (attachment or doc-type
+      // family swap).  Clearing here caused the form to close on every entity_kind
+      // or matching-data patch, making it impossible to change matching while the
+      // form was open.
       qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
       qc.invalidateQueries({ queryKey: ['email-stage-classification-bundle', expandedId] })
       invalidateRunLiveQueries()
@@ -1806,6 +1951,7 @@ export function EmailImportWizardPage() {
 
   const hasClientSideNarrowing = stageViewMode === 'ready' || Boolean(matchingStatus) || Boolean(attachmentFilter)
   const documentTypes = documentTypesQuery.data || []
+  const documentTypesLoadError = documentTypesQuery.isError || (documentTypesQuery.isSuccess && documentTypes.length === 0)
   const classificationOptions = useMemo(() => {
     const byValue = new Map()
     for (const docType of documentTypes) {
@@ -1907,14 +2053,26 @@ export function EmailImportWizardPage() {
   }
 
   function attachmentClassificationSelectOptionsForRow(row, attachment) {
-    const byValue = new Map(classificationOptions.map((opt) => [String(opt.value), opt]))
+    // Use the storage-scoped + entity-filtered builder (same as Mailbox/Reclassify)
+    // to ensure all valid attachment doc types are reachable for re-selection.
+    const filtered = filterAttachmentClassificationDocumentTypes(documentTypes, row?.entity_kind)
+    const byValue = new Map()
+    for (const docType of filtered) {
+      const value = String(docType.code || '').trim()
+      if (!value || byValue.has(value)) continue
+      byValue.set(value, {
+        value,
+        label: docType.label_de || value,
+        allowed_entity_kinds: docType.allowed_entity_kinds || null,
+      })
+    }
     const attValue = attachmentClassificationSelectValue(attachment, row)
     ensureClassificationOption(byValue, attValue, row)
-    let options = filterClassificationOptionsByEntityKind([...byValue.values()], row?.entity_kind)
+    let options = [...byValue.values()]
     if (row.entity_kind === 'subunternehmer' || SU_SCHEINE_DOC_CODES.has(attValue)) {
       options = options.filter((opt) => opt.value !== 'su_scheine')
     }
-    return options
+    return options.sort((a, b) => a.label.localeCompare(b.label, 'de'))
   }
 
   function entityChoicesForRow(row) {
@@ -1933,6 +2091,7 @@ export function EmailImportWizardPage() {
       lieferantenkontakt: 'lieferant',
       subunternehmerkontakt: 'subunternehmer',
       mandantkontakt: 'mandant',
+      finanzamtkontakt: 'finanzamt',
     }
     return map[entityKind] || entityKind
   }
@@ -1986,6 +2145,25 @@ export function EmailImportWizardPage() {
           id: mc.id,
           label: formatContactLabel(mc, mandants.find((m) => String(m.id) === String(mc.mandant_id))?.company_name || ''),
         }))
+    } else if (parentKind === 'finanzamt') {
+      const offices = finanzamtOfficesQuery.data || []
+      const officeById = new Map(offices.map((o) => [String(o.id), o]))
+      choices = (finanzamtContactsQuery.data || [])
+        .filter((fc) => !prematchId || String(fc.finanzamt_id) === prematchId)
+        .map((fc) => {
+          const office = officeById.get(String(fc.finanzamt_id))
+          const parent = String(office?.name || office?.company || '').trim()
+          const person = `${fc.last_name || ''} ${fc.first_name || ''}`.trim()
+          return {
+            id: fc.id,
+            label: person ? `${person}${parent ? ` (${parent})` : ''}` : (parent || String(fc.id)),
+          }
+        })
+    } else if (parentKind === 'other_contact') {
+      choices = (otherContactsQuery.data || []).map((oc) => ({
+        id: oc.id,
+        label: String(oc.contact_label || oc.firma || oc.email || oc.id),
+      }))
     }
     if (selectedId && !choices.some((choice) => String(choice.id) === selectedId)) {
       const fallback = row?.mail_matching_preview?.prematch_contact_label
@@ -1999,6 +2177,7 @@ export function EmailImportWizardPage() {
   const contractors = contractorsQuery.data || []
   const customers = customersQuery.data || []
   const mandants = mandantsQuery.data || []
+  const finanzamtOffices = finanzamtOfficesQuery.data || []
   const suppliers = suppliersQuery.data || []
   const customerContacts = customerContactsQuery.data || []
   const supplierContacts = supplierContactsQuery.data || []
@@ -2021,14 +2200,40 @@ export function EmailImportWizardPage() {
         label: formatContactLabel(cc, formatCustomerLabel(customerById.get(String(cc.customer_id)))),
       })),
       mandant: mandants.map((m) => ({ id: m.id, label: m.company_name })),
+      finanzamt: finanzamtOffices.map((o) => ({ id: o.id, label: o.name || o.company || o.id })),
+      finanzamtkontakt: (finanzamtContactsQuery.data || []).map((fc) => {
+        const office = finanzamtOffices.find((o) => String(o.id) === String(fc.finanzamt_id))
+        const person = `${fc.last_name || ''} ${fc.first_name || ''}`.trim()
+        const parent = String(office?.name || office?.company || '').trim()
+        return {
+          id: fc.id,
+          label: person ? `${person}${parent ? ` (${parent})` : ''}` : (parent || String(fc.id)),
+        }
+      }),
       lieferant: suppliers.map((s) => ({ id: s.id, label: formatSupplierLabel(s) })),
       lieferantenkontakt: supplierContacts.map((sc) => ({
         id: sc.id,
         label: formatContactLabel(sc, formatSupplierLabel(supplierById.get(String(sc.supplier_id)))),
       })),
+      other_contact: (otherContactsQuery.data || []).map((oc) => ({
+        id: oc.id,
+        label: String(oc.contact_label || oc.firma || oc.email || oc.id),
+      })),
       unknown: [],
     }
-  }, [contractors, customers, mandants, suppliers, customerContacts, supplierContacts, customerById, supplierById])
+  }, [
+    contractors,
+    customers,
+    mandants,
+    finanzamtOffices,
+    suppliers,
+    customerContacts,
+    supplierContacts,
+    customerById,
+    supplierById,
+    finanzamtContactsQuery.data,
+    otherContactsQuery.data,
+  ])
   const contractorById = useMemo(() => {
     const map = new Map()
     for (const c of contractors) map.set(String(c.id), c)
@@ -2197,6 +2402,16 @@ export function EmailImportWizardPage() {
     setInvoiceAttachmentForm(null)
     setDocumentForm((prev) => {
       if (prev?.formKey === formKey) return prev
+      // Same attachment + same doc-type family (e.g. stundenzettel ↔ subcontractor_timesheet):
+      // preserve form content so that changing entity_kind / prematch_entity_id
+      // does not wipe user-entered data.
+      if (
+        prev?.attachmentId === att.id &&
+        TIMESHEET_DOC_CODES.has(prev?.docTypeCode) &&
+        TIMESHEET_DOC_CODES.has(attType)
+      ) {
+        return { ...prev, formKey, docTypeCode: attType }
+      }
       const module = resolveDocumentFormModule(attType)
       return {
         rowId: expandedRow.id,
@@ -2530,11 +2745,26 @@ export function EmailImportWizardPage() {
   function startDocumentForm(row, attachment) {
     const docTypeCode = attachmentClassificationSelectValue(attachment, row)
     const module = resolveDocumentFormModule(docTypeCode)
+    // Restore an in-progress draft for this attachment if one exists (prevents
+    // data loss when switching between split pages / attachments).
+    const draft = documentDraftsByAttachmentId[attachment.id]
     setDocumentForm({
       rowId: row.id,
       attachmentId: attachment.id,
       docTypeCode,
-      values: buildDocumentFormValues(module, attachment),
+      values: draft?.values ? { ...draft.values } : buildDocumentFormValues(module, attachment),
+    })
+  }
+
+  function updateDocumentFormValue(key, value) {
+    setDocumentForm((prev) => {
+      if (!prev) return prev
+      const next = { ...prev, values: { ...prev.values, [key]: value } }
+      setDocumentDraftsByAttachmentId((drafts) => ({
+        ...drafts,
+        [prev.attachmentId]: { rowId: prev.rowId, docTypeCode: prev.docTypeCode, values: next.values },
+      }))
+      return next
     })
   }
 
@@ -2542,13 +2772,34 @@ export function EmailImportWizardPage() {
     if (!documentForm) return
     const row = items.find((it) => it.id === documentForm.rowId)
     if (!row) return
-    applyActionMutation.mutate({
-      id: row.id,
-      action_type: 'upsert_document_metadata',
-      payload: {
-        attachment_id: documentForm.attachmentId,
-        ...documentForm.values,
-      },
+    if (String(documentForm.docTypeCode || '') === 'purchase_order') {
+      // Bestellung uses its own metadata store (order_meta_manual) so the order
+      // preview/commit pick up the edits.
+      upsertAttachmentOrderMutation.mutate({
+        attachmentId: documentForm.attachmentId,
+        payload: { ...documentForm.values },
+      })
+    } else if (CONTRACT_DOC_CODES.has(String(documentForm.docTypeCode || ''))) {
+      // Contracts use their own metadata store (contract_meta_manual).
+      upsertAttachmentContractMutation.mutate({
+        attachmentId: documentForm.attachmentId,
+        payload: { ...documentForm.values, document_type_code: documentForm.docTypeCode },
+      })
+    } else {
+      applyActionMutation.mutate({
+        id: row.id,
+        action_type: 'upsert_document_metadata',
+        payload: {
+          attachment_id: documentForm.attachmentId,
+          ...documentForm.values,
+        },
+      })
+    }
+    // Clear the persisted draft once it is saved.
+    setDocumentDraftsByAttachmentId((drafts) => {
+      const next = { ...drafts }
+      delete next[documentForm.attachmentId]
+      return next
     })
     setNotice('Dokument-Metadaten gespeichert.')
   }
@@ -2965,6 +3216,19 @@ export function EmailImportWizardPage() {
         <p className="mt-2 text-xs text-text-muted">
           Mails erscheinen erst, wenn Batch-Klassifizierung und Matching für die Mail abgeschlossen sind. Spalte „Offen für Commit“ zeigt exakt, was für 100&nbsp;% Matching und Commit noch fehlt.
         </p>
+        {documentTypesLoadError && (
+          <div className="mt-3 flex items-center gap-3 rounded border border-warning/60 bg-warning/10 px-3 py-2 text-xs text-warning">
+            <span className="font-semibold">Dokumententypen konnten nicht geladen werden.</span>
+            <span className="text-text-muted">Klassifizierungs- und Dokumenttyp-Auswahl ist eingeschränkt.</span>
+            <button
+              type="button"
+              className="ml-auto rounded border border-warning/50 px-2 py-0.5 text-[11px] uppercase tracking-[0.12em] hover:bg-warning/20"
+              onClick={() => documentTypesQuery.refetch()}
+            >
+              Neu laden
+            </button>
+          </div>
+        )}
         <div className="mt-3 w-full overflow-x-auto">
           <table className="w-full table-fixed border-collapse text-xs">
             <colgroup>
@@ -3297,18 +3561,48 @@ export function EmailImportWizardPage() {
                                   <p className="text-text-muted">Anhänge werden geladen…</p>
                                 )}
                                 {attachmentsQuery.isError && (
-                                  <div className="flex flex-wrap items-center gap-2">
-                                    <p className="text-warning">
-                                      Anhänge konnten nicht geladen werden: {formatAttachmentsLoadError(attachmentsQuery.error)}
-                                    </p>
-                                    <button
-                                      type="button"
-                                      className="rounded border border-warning/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-warning"
-                                      onClick={() => attachmentsQuery.refetch()}
-                                      disabled={attachmentsQuery.isFetching}
-                                    >
-                                      {attachmentsQuery.isFetching ? 'Lädt…' : 'Erneut laden'}
-                                    </button>
+                                  <div className="space-y-2">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <p className="text-warning">
+                                        Anhänge konnten nicht geladen werden: {formatAttachmentsLoadError(attachmentsQuery.error)}
+                                      </p>
+                                      <button
+                                        type="button"
+                                        className="rounded border border-warning/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-warning"
+                                        onClick={() => attachmentsQuery.refetch()}
+                                        disabled={attachmentsQuery.isFetching}
+                                      >
+                                        {attachmentsQuery.isFetching ? 'Lädt…' : 'Erneut laden'}
+                                      </button>
+                                      {isStageItemMissingCommitError(attachmentsQuery.error?.response?.data?.detail) && row?.message_id && (
+                                        <button
+                                          type="button"
+                                          className="rounded border border-accent/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-accent hover:bg-accent/10"
+                                          onClick={() => setGraphPreviewMessageId(row.message_id)}
+                                          disabled={graphPreviewQuery.isFetching}
+                                        >
+                                          {graphPreviewQuery.isFetching ? 'Lädt…' : 'Aus Graph laden'}
+                                        </button>
+                                      )}
+                                    </div>
+                                    {graphPreviewMessageId === row?.message_id && (graphPreviewQuery.data || graphPreviewQuery.isError) && (
+                                      <div className="rounded border border-accent/30 bg-bg-base/20 p-2 text-xs">
+                                        <p className="text-[10px] uppercase tracking-[0.16em] text-accent mb-1">Graph-Vorschau (nur Anzeige)</p>
+                                        {graphPreviewQuery.isError && (
+                                          <p className="text-warning">Graph-Fehler: {String(graphPreviewQuery.error?.message || '')}</p>
+                                        )}
+                                        {(graphPreviewQuery.data || []).map((att) => (
+                                          <div key={att.id} className="flex items-center gap-2 py-0.5">
+                                            <span className="text-text-muted">{att.mime_type}</span>
+                                            <span className="text-text-primary">{att.name}</span>
+                                            <span className="text-text-muted">{att.size_bytes ? `${Math.round(att.size_bytes / 1024)} KB` : ''}</span>
+                                          </div>
+                                        ))}
+                                        {!graphPreviewQuery.data?.length && !graphPreviewQuery.isError && (
+                                          <p className="text-text-muted">Keine Anhänge in Graph gefunden.</p>
+                                        )}
+                                      </div>
+                                    )}
                                   </div>
                                 )}
                                 {(attachmentsQuery.data || []).map((a) => {
@@ -3464,6 +3758,35 @@ export function EmailImportWizardPage() {
                                           ? 'OCR läuft …'
                                           : 'OCR/Analyse'}
                                       </button>
+                                      {(String(a.attachment_name || '').toLowerCase().endsWith('.pdf') || String(a.mime_type || '').includes('pdf')) && (
+                                        <span className="flex items-center gap-1">
+                                          <select
+                                            className="rounded border border-border-glow/40 bg-bg-base px-1 py-0.5 text-[10px] text-text-muted"
+                                            value={splitPreselect[a.id] || ''}
+                                            onChange={(e) => setSplitPreselect((p) => ({ ...p, [a.id]: e.target.value }))}
+                                            title="Dokumenttyp vorwählen (optional)"
+                                          >
+                                            <option value="">Typ (optional)</option>
+                                            {docClassOptions.map((opt) => (
+                                              <option key={opt.value} value={opt.value}>{opt.label}</option>
+                                            ))}
+                                          </select>
+                                          <button
+                                            type="button"
+                                            className="rounded border border-info/60 px-2 py-1 text-[10px] uppercase tracking-[0.16em] text-info disabled:opacity-40"
+                                            disabled={splitAttachmentPagesMutation.isPending}
+                                            onClick={() =>
+                                              splitAttachmentPagesMutation.mutate({
+                                                attachmentId: a.id,
+                                                itemId: row.id,
+                                                documentTypeCode: splitPreselect[a.id] || null,
+                                              })
+                                            }
+                                          >
+                                            In Seiten aufteilen
+                                          </button>
+                                        </span>
+                                      )}
                                       <button
                                         type="button"
                                         className="text-[10px] uppercase tracking-[0.16em] text-accent-soft underline"
@@ -3813,6 +4136,44 @@ export function EmailImportWizardPage() {
                                               {' — '}
                                               {currentAttachment?.document_fillable_count || 0}/{currentAttachment?.document_fillable_total || 0} befüllbar
                                             </p>
+                                            {(currentAttachment?.document_subtype
+                                              || currentAttachment?.timesheet_extraction_quality
+                                              || currentAttachment?.timesheet_needs_vision
+                                              || currentAttachment?.timesheet_page_count) && (
+                                              <div className="mb-2 flex flex-wrap items-center gap-2">
+                                                {currentAttachment?.document_subtype && (
+                                                  <span className="rounded border border-border-glow/60 px-2 py-0.5 text-[10px] uppercase tracking-[0.16em] text-text-muted">
+                                                    {TIMESHEET_SUBTYPE_LABELS[currentAttachment.document_subtype] || currentAttachment.document_subtype}
+                                                  </span>
+                                                )}
+                                                {currentAttachment?.timesheet_page_count > 1 && (
+                                                  <span className="rounded border border-border-glow/60 px-2 py-0.5 text-[10px] uppercase tracking-[0.16em] text-text-muted">
+                                                    Seite {(currentAttachment.timesheet_page_index ?? 0) + 1}/{currentAttachment.timesheet_page_count}
+                                                  </span>
+                                                )}
+                                                {currentAttachment?.timesheet_extraction_quality && (
+                                                  <span className={`rounded px-2 py-0.5 text-[10px] uppercase tracking-[0.16em] ${
+                                                    currentAttachment.timesheet_extraction_quality === 'high'
+                                                      ? 'bg-success/20 text-success'
+                                                      : currentAttachment.timesheet_extraction_quality === 'partial'
+                                                        ? 'bg-warning/20 text-warning'
+                                                        : 'bg-danger/20 text-danger'
+                                                  }`}>
+                                                    {currentAttachment.timesheet_extraction_quality}
+                                                  </span>
+                                                )}
+                                                {currentAttachment?.timesheet_needs_vision && (
+                                                  <button
+                                                    type="button"
+                                                    className="rounded border border-warning/60 px-2 py-0.5 text-[10px] uppercase tracking-[0.16em] text-warning"
+                                                    onClick={() => analyzeAttachmentMutation.mutate({ attachmentId: a.id, forceVision: true })}
+                                                    disabled={analyzeAttachmentMutation.isPending && activeAnalyzeAttachmentId === String(a.id)}
+                                                  >
+                                                    Vision-OCR starten
+                                                  </button>
+                                                )}
+                                              </div>
+                                            )}
                                             <div className="grid gap-2 md:grid-cols-2">
                                               <label className="flex flex-col gap-1">
                                                 <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Dokumenttyp</span>
@@ -3835,11 +4196,11 @@ export function EmailImportWizardPage() {
                                                 <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Entity-Typ</span>
                                                 <select
                                                   className={TABLE_SELECT_CLASS}
-                                                  value={row.entity_kind}
+                                                  value={attachmentPreview?.override_entity_kind || attachmentPreview?.entity_kind || row.entity_kind}
                                                   onChange={(e) =>
-                                                    patchMutation.mutate({
-                                                      id: row.id,
-                                                      payload: { entity_kind: e.target.value, prematch_entity_id: null, prematch_label: null },
+                                                    patchAttachmentMutation.mutate({
+                                                      attachmentId: a.id,
+                                                      payload: { override_entity_kind: e.target.value, override_prematch_entity_id: null, override_prematch_label: null },
                                                     })
                                                   }
                                                 >
@@ -3852,14 +4213,14 @@ export function EmailImportWizardPage() {
                                                 <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Gematchte Entität</span>
                                                 <select
                                                   className={TABLE_SELECT_CLASS}
-                                                  value={row.prematch_entity_id || ''}
+                                                  value={attachmentPreview?.override_prematch_entity_id || attachmentPreview?.prematch_entity_id || row.prematch_entity_id || ''}
                                                   onChange={(e) => {
                                                     const option = entityChoices.find((x) => String(x.id) === String(e.target.value))
-                                                    patchMutation.mutate({
-                                                      id: row.id,
+                                                    patchAttachmentMutation.mutate({
+                                                      attachmentId: a.id,
                                                       payload: {
-                                                        prematch_entity_id: e.target.value || null,
-                                                        prematch_label: option?.label || null,
+                                                        override_prematch_entity_id: e.target.value || null,
+                                                        override_prematch_label: option?.label || null,
                                                       },
                                                     })
                                                   }}
@@ -3925,6 +4286,44 @@ export function EmailImportWizardPage() {
                                               <p className="mt-1 text-[11px] text-text-muted">
                                                 Befüllbar: {currentAttachment?.document_fillable_count || 0}/{currentAttachment?.document_fillable_total || 0}
                                               </p>
+                                              {currentAttachment?.order_direction || currentAttachment?.order_bucket ? (
+                                                <div className="mt-1 flex flex-wrap gap-1">
+                                                  {currentAttachment?.order_direction ? (
+                                                    <span className="rounded border border-border-glow/50 px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-text-primary">
+                                                      {currentAttachment.order_direction === 'sent' ? 'Ausgang (→ Subunternehmer)' : 'Eingang (Kunde →)'}
+                                                    </span>
+                                                  ) : null}
+                                                  {currentAttachment?.order_bucket ? (
+                                                    <span className="rounded border border-success/50 px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-success">
+                                                      Ablage: {currentAttachment.order_bucket}
+                                                    </span>
+                                                  ) : null}
+                                                </div>
+                                              ) : null}
+                                              {currentAttachment?.contract_subtype || currentAttachment?.contract_signature_status || currentAttachment?.contract_bucket ? (
+                                                <div className="mt-1 flex flex-wrap gap-1">
+                                                  {currentAttachment?.contract_subtype ? (
+                                                    <span className="rounded border border-border-glow/50 px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-text-primary">
+                                                      {CONTRACT_SUBTYPE_LABELS[currentAttachment.contract_subtype] || currentAttachment.contract_subtype}
+                                                    </span>
+                                                  ) : null}
+                                                  {currentAttachment?.contract_signature_status ? (
+                                                    <span className={`rounded border px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] ${currentAttachment.contract_signature_status === 'signed' ? 'border-success/50 text-success' : 'border-warning/50 text-warning'}`}>
+                                                      {currentAttachment.contract_signature_status === 'signed' ? 'Signiert' : currentAttachment.contract_signature_status === 'unsigned' ? 'Nicht signiert' : 'Signatur unbekannt'}
+                                                    </span>
+                                                  ) : null}
+                                                  {currentAttachment?.contract_bucket ? (
+                                                    <span className="rounded border border-success/50 px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-success">
+                                                      Ablage: {currentAttachment.contract_bucket}
+                                                    </span>
+                                                  ) : null}
+                                                  {currentAttachment?.parent_contract_hint ? (
+                                                    <span className="rounded border border-border-glow/50 px-2 py-0.5 text-[10px] uppercase tracking-[0.14em] text-text-muted">
+                                                      Nachtrag zu: {currentAttachment.parent_contract_hint}
+                                                    </span>
+                                                  ) : null}
+                                                </div>
+                                              ) : null}
                                               {row.existing_document_id_for_type ? (
                                                 <p className="mt-1 text-warning">
                                                   Bereits vorhanden: {row.existing_document_id_for_type}
@@ -3941,21 +4340,16 @@ export function EmailImportWizardPage() {
                                                       || attachmentClassificationSelectValue((attachmentsQuery.data || []).find((x) => x.id === a.id) || a, row),
                                                     )}
                                                     values={documentForm.values}
-                                                    fieldMeta={currentAttachment?.document_field_meta || {}}
+                                                    fieldMeta={buildDocumentFieldMeta(currentAttachment)}
                                                     visibleKeys={Object.keys(documentForm.values)}
-                                                    onChange={(key, value) =>
-                                                      setDocumentForm((prev) => ({
-                                                        ...prev,
-                                                        values: { ...prev.values, [key]: value },
-                                                      }))
-                                                    }
+                                                    onChange={updateDocumentFormValue}
                                                   />
                                                   <div className="mt-3 flex flex-wrap gap-2">
                                                     <button
                                                       type="button"
                                                       className="askb-button-primary px-4 py-2 text-xs uppercase tracking-[0.16em]"
                                                       onClick={submitDocumentForm}
-                                                      disabled={applyActionMutation.isPending}
+                                                      disabled={applyActionMutation.isPending || upsertAttachmentOrderMutation.isPending || upsertAttachmentContractMutation.isPending}
                                                     >
                                                       Dokumentdaten speichern
                                                     </button>

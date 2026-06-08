@@ -41,8 +41,9 @@ export function StageAttachmentMatchingColumn({
   onPatchAttachment,
 }) {
   const fieldStatus = deriveAttachmentMatchingFieldStatus(preview, row, docClassificationOptions, attachment)
-  const entityKind = String(row?.entity_kind || 'unknown')
-  const prematchEntityId = String(row?.prematch_entity_id || '')
+  // Per-attachment override takes precedence; falls back to mail-item entity.
+  const entityKind = String(preview?.override_entity_kind || preview?.entity_kind || row?.entity_kind || 'unknown')
+  const prematchEntityId = String(preview?.override_prematch_entity_id || preview?.prematch_entity_id || row?.prematch_entity_id || '')
   // Display-only: contact comes from the backend (real contact or empty), entity-agnostic.
   const contactId = String(
     preview?.prematch_contact_id
@@ -59,10 +60,10 @@ export function StageAttachmentMatchingColumn({
           <select
             className={tableSelectClass}
             value={entityKind}
-            onChange={(e) => onPatchMail(row.id, {
-              entity_kind: e.target.value,
-              prematch_entity_id: null,
-              prematch_label: null,
+            onChange={(e) => onPatchAttachment(attachment.id, {
+              override_entity_kind: e.target.value,
+              override_prematch_entity_id: null,
+              override_prematch_label: null,
             })}
           >
             {entityOptions.map((opt) => (
@@ -77,9 +78,9 @@ export function StageAttachmentMatchingColumn({
             value={prematchEntityId}
             onChange={(e) => {
               const option = prematchEntityOptions.find((x) => String(x.id) === String(e.target.value))
-              onPatchMail(row.id, {
-                prematch_entity_id: e.target.value || null,
-                prematch_label: option?.label || null,
+              onPatchAttachment(attachment.id, {
+                override_prematch_entity_id: e.target.value || null,
+                override_prematch_label: option?.label || null,
               })
             }}
           >

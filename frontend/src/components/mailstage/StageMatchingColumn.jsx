@@ -108,7 +108,10 @@ export function deriveMailMatchingFieldStatus(
   const entityResolved = entityOk && prematchOk && (matchingStatus === 'matched' || firmExactEmail)
 
   let contactStatus = 'pending'
-  if (contactOk || contactInherited || (firmExactEmail && !reasons.contact_create_suggested)) {
+  if (contactOk || contactInherited) {
+    // Green only when a real contact_id is set or the contact was inherited from the entity.
+    // firmExactEmail alone (firm matched but no ContactRow found) stays amber so the user
+    // can see that a contact assignment is still missing.
     contactStatus = 'match'
   } else if (reasons.contact_create_suggested && !contactOk) {
     contactStatus = 'no_match'

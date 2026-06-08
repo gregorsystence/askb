@@ -27,6 +27,8 @@ const ENTITY_KIND_OPTIONS = [
   { value: 'document', label: 'Dokument' },
   { value: 'bank_statement', label: 'Kontoauszug' },
   { value: 'invoice', label: 'Rechnung' },
+  { value: 'contract', label: 'Vertrag' },
+  { value: 'order', label: 'Bestellung' },
 ]
 
 const FILE_STATUS_OPTIONS = [
@@ -40,6 +42,8 @@ const ENTITY_KIND_LABELS = {
   document: 'Dokument',
   bank_statement: 'Kontoauszug',
   invoice: 'Rechnung',
+  contract: 'Vertrag',
+  order: 'Bestellung',
 }
 
 const SORT_FIELDS = {

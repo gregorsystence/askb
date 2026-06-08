@@ -1,11 +1,20 @@
 import { emailStageApi } from '../../lib/api'
 
-const TIMESHEET_CODES = new Set(['customer_timesheet', 'subcontractor_timesheet'])
+const TIMESHEET_CODES = new Set([
+  'customer_timesheet',
+  'subcontractor_timesheet',
+  'internal_timesheet',
+  'stundenzettel',
+])
 const ATTACHMENT_CLASSIFICATION_STORAGES = new Set([
   'documents',
   'documents_customer',
   'documents_timesheets',
   'documents_invoices',
+  'documents_orders',
+  'documents_contracts',
+  'documents_suscheine',
+  'documents_other',
 ])
 
 export function classificationAllowedForEntity(documentTypes, code, entityKind) {
@@ -151,6 +160,6 @@ export async function loadMailboxAttachmentBlob({ attachment, emailId }) {
   if (!attachment?.id || !emailId) {
     throw new Error('attachment_or_email_missing')
   }
-  const { blob } = await emailStageApi.mailboxAttachmentFileBlob(emailId, attachment.id)
-  return blob
+  const { blob, contentType } = await emailStageApi.mailboxAttachmentFileBlob(emailId, attachment.id)
+  return { blob, contentType }
 }

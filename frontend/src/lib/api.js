@@ -165,6 +165,22 @@ export const documentsOverviewApi = {
   list: (params = {}) => api.get('/documents/overview', { params }).then((r) => r.data),
 }
 
+export const contractsApi = {
+  list: (params = {}) => api.get('/documents-contracts', { params }).then((r) => r.data),
+  getFile: (id) =>
+    api
+      .get(`/documents-contracts/${id}/file`, { responseType: 'blob' })
+      .then((r) => ({ blob: r.data, contentType: r.headers?.['content-type'] || '' })),
+}
+
+export const ordersApi = {
+  list: (params = {}) => api.get('/documents-orders', { params }).then((r) => r.data),
+  getFile: (id) =>
+    api
+      .get(`/documents-orders/${id}/file`, { responseType: 'blob' })
+      .then((r) => ({ blob: r.data, contentType: r.headers?.['content-type'] || '' })),
+}
+
 export const invoicesApi = {
   list: (params = {}) => api.get('/documents-invoices', { params }).then((r) => r.data),
   getById: (invoiceId) => api.get(`/documents-invoices/${invoiceId}`).then((r) => r.data),
@@ -218,19 +234,26 @@ export const documentIntegrityApi = {
     api.post(`/document-integrity/invoices/${invoiceId}/supersede`).then((r) => r.data),
 }
 
+/** SharePoint directory scan can take 15–60s (63 contractor folders). */
+const SHAREPOINT_IMPORT_TIMEOUT_MS = 120000
+
 export const importApi = {
-  preflight: () => api.post('/documents/import-jobs/preflight', {}).then((r) => r.data),
-  createJob: () => api.post('/documents/import-jobs', {}).then((r) => r.data),
+  preflight: () =>
+    api.post('/documents/import-jobs/preflight', {}, { timeout: SHAREPOINT_IMPORT_TIMEOUT_MS }).then((r) => r.data),
+  createJob: () =>
+    api.post('/documents/import-jobs', {}, { timeout: SHAREPOINT_IMPORT_TIMEOUT_MS }).then((r) => r.data),
   getJob: (jobId) => api.get(`/documents/import-jobs/${jobId}`).then((r) => r.data),
   advanceJob: (jobId) =>
-    api.post(`/documents/import-jobs/${jobId}/advance`).then((r) => r.data),
+    api.post(`/documents/import-jobs/${jobId}/advance`, {}, { timeout: SHAREPOINT_IMPORT_TIMEOUT_MS }).then((r) => r.data),
   deleteCandidate: (batchId, candidateId) =>
     api.delete(`/documents/import-candidates/${candidateId}`, { params: { batch_id: batchId } }),
   runContractor: (jobId, queueIndex, options = {}) =>
     api
-      .post(`/documents/import-jobs/${jobId}/run-contractor/${queueIndex}`, {
-        skip_committed_sharepoint_files: Boolean(options.skipCommittedSharepointFiles),
-      })
+      .post(
+        `/documents/import-jobs/${jobId}/run-contractor/${queueIndex}`,
+        { skip_committed_sharepoint_files: Boolean(options.skipCommittedSharepointFiles) },
+        { timeout: SHAREPOINT_IMPORT_TIMEOUT_MS },
+      )
       .then((r) => r.data),
   pauseJob: (jobId) =>
     api.post(`/documents/import-jobs/${jobId}/pause`).then((r) => r.data),
@@ -344,6 +367,21 @@ export const matchingRulesApi = {
   learn: (payload) => api.post('/matching-rules/learn-from-correction', payload).then((r) => r.data),
 }
 
+export const documentTaxonomyApi = {
+  categoryTree: (params = {}) =>
+    api.get('/document-taxonomy/categories', { params }).then((r) => r.data),
+  createCategory: (payload) =>
+    api.post('/document-taxonomy/categories', payload).then((r) => r.data),
+  updateCategory: (id, payload) =>
+    api.patch(`/document-taxonomy/categories/${id}`, payload).then((r) => r.data),
+  deleteCategory: (id) =>
+    api.delete(`/document-taxonomy/categories/${id}`).then((r) => r.data),
+  keywords: (params = {}) =>
+    api.get('/document-taxonomy/keywords', { params }).then((r) => r.data),
+  createKeyword: (payload) =>
+    api.post('/document-taxonomy/keywords', payload).then((r) => r.data),
+}
+
 export const suppliersApi = {
   list: (params = {}) => api.get('/suppliers', { params }).then((r) => r.data),
   create: (payload) => api.post('/suppliers', payload).then((r) => r.data),
@@ -421,6 +459,8 @@ export const emailStageApi = {
     api.patch(`/mail-stage/attachments/${attachmentId}`, payload).then((r) => r.data),
   listAttachments: (id, params = {}) =>
     api.get(`/mail-stage/items/${id}/attachments`, { params: { lite: true, ...params }, timeout: 60000 }).then((r) => r.data),
+  graphPreviewAttachments: (messageId) =>
+    api.get('/mail-stage/graph-preview/message-attachments', { params: { message_id: messageId }, timeout: 30000 }).then((r) => r.data),
   getClassificationBundle: (id) =>
     api.get(`/mail-stage/items/${id}/classification-bundle`, { timeout: 60000 }).then((r) => r.data),
   crossResearch: (id) => api.get(`/mail-stage/items/${id}/research`).then((r) => r.data),
@@ -439,6 +479,8 @@ export const emailStageApi = {
   repairMissingAttachments: (payload = {}) => api.post('/mail-stage/attachments/repair-missing', payload).then((r) => r.data),
   analyzeAttachment: (attachmentId, payload = {}) =>
     api.post(`/mail-stage/attachments/${attachmentId}/analyze`, payload).then((r) => r.data),
+  splitAttachmentPages: (attachmentId, payload = {}) =>
+    api.post(`/mail-stage/attachments/${attachmentId}/split-pages`, payload).then((r) => r.data),
   prefillAttachment: (attachmentId, payload = {}) =>
     api.post(`/mail-stage/attachments/${attachmentId}/prefill`, payload).then((r) => r.data),
   prefillCommitted: (targetId, payload = {}) =>
@@ -478,6 +520,10 @@ export const emailStageApi = {
     api.put(`/mail-stage/attachments/${attachmentId}/invoice`, payload).then((r) => r.data),
   upsertAttachmentInvoiceAttachment: (attachmentId, payload) =>
     api.put(`/mail-stage/attachments/${attachmentId}/invoice-attachment`, payload).then((r) => r.data),
+  upsertAttachmentOrder: (attachmentId, payload) =>
+    api.put(`/mail-stage/attachments/${attachmentId}/order`, payload).then((r) => r.data),
+  upsertAttachmentContract: (attachmentId, payload) =>
+    api.put(`/mail-stage/attachments/${attachmentId}/contract`, payload).then((r) => r.data),
   spreadsheetPreview: (attachmentId) =>
     api.get(`/mail-stage/attachments/${attachmentId}/spreadsheet-preview`).then((r) => r.data),
   timesheetDomainConcept: () => api.get('/mail-stage/timesheet-domain-concept').then((r) => r.data),
