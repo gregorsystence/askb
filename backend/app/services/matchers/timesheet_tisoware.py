@@ -49,7 +49,7 @@ from typing import Any
 #   "GRZESKOWPersonalnr.: : 67769299{Mai}{2026}"   (no space, month/year in {})
 # Optional 1-2 digit OCR noise before actual number (e.g. "1 67769045").
 _PERSONALNR_RE = re.compile(
-    r"([A-ZÄÖÜ]{2,})\s*Personalnr\.?[:\s.]+(?:\d{1,2}\s+)?(\d{5,})\s*\{?(\w+)\}?\s*\{?(\d{4})\}?",
+    r"([A-ZÄÖÜ]{2,})\s*Personalnr(?:ummer)?\.?[:\s.]+(?:\d{1,2}\s+)?(\d{5,})\s*\{?(\w+)\}?\s*\{?(\d{4})\}?",
     re.IGNORECASE,
 )
 

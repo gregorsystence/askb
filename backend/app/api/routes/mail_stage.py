@@ -672,7 +672,7 @@ def _build_stage_attachment_list_payload(
         # Staleness check for timesheets: rebuild when lines and employees are
         # both absent (e.g. document was previously classified as contract/other
         # and the old preview dict is truthy but empty of extraction data).
-        _timesheet_like = stage_code in {"subcontractor_timesheet", "customer_timesheet"}
+        _timesheet_like = stage_code in {"subcontractor_timesheet", "customer_timesheet", "stundenzettel"}
         _timesheet_preview_stale = bool(
             r.ocr_status == "done"
             and _timesheet_like
@@ -728,6 +728,22 @@ def _build_stage_attachment_list_payload(
                 exc,
             )
             invoice_preview = {"prefill": {}, "field_meta": {}, "fillable_fields": [], "fillable_count": 0, "fillable_total": 0}
+    # Lite rebuild for purchase_order / stundenzettel — mirrors the invoice fallback above.
+    # These doc types have no inline cache-staleness check, so rebuild on first lite hit.
+    _order_like = stage_code in {"purchase_order", "order_attachment"}
+    _zettel_like = stage_code == "stundenzettel"
+    if r.ocr_status == "done" and (_order_like or _zettel_like) and not (document_preview or {}).get("prefill"):
+        try:
+            document_preview = build_attachment_document_preview(item, r)
+        except Exception as exc:
+            logger.exception(
+                "document_preview_lite_rebuild_failed stage_code=%s item_id=%s att_id=%s err=%s",
+                stage_code,
+                item.id,
+                r.id,
+                exc,
+            )
+            document_preview = {"prefill": {}}
     payload["analysis_flags"] = flags
     payload["invoice_prefill"] = invoice_preview.get("prefill")
     payload["invoice_field_meta"] = invoice_preview.get("field_meta") or {}

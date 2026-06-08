@@ -425,6 +425,50 @@ def evaluate(ctx: InputContext, db: Any = None) -> Decision:
             # No structured rows from text -> page likely handwritten -> Vision retry.
             decision.required_missing.append("timesheet_lines")
 
+        # Document-driven worker resolution for generic stundenzettel (ASKB, IFT, Kinetics
+        # handwritten).  Mirrors the elif-branch below that only fires for subtype_handled=True.
+        if has_text:
+            from app.services.matchers.timesheet_lines_extract import collect_worker_names
+
+            _worker_names = collect_worker_names(text)
+            if _worker_names:
+                decision.accepted_fields.setdefault("worker_names", _worker_names)
+                decision.accepted_fields.setdefault("worker_name", _worker_names[0])
+                if db is not None:
+                    from app.services.timesheet_worker_resolver import resolve_workers
+
+                    _matches = resolve_workers(db, _worker_names)
+                    decision.accepted_fields.setdefault(
+                        "worker_matches",
+                        [
+                            {
+                                "query_name": m.query_name,
+                                "contractor_id": m.contractor_id,
+                                "contractor_label": m.contractor_label,
+                                "confidence": m.confidence,
+                                "needs_review": m.needs_review,
+                                "reason": m.reason,
+                                "candidates": [
+                                    {"contractor_id": c.contractor_id, "label": c.label, "score": c.score}
+                                    for c in m.candidates
+                                ],
+                            }
+                            for m in _matches
+                        ],
+                    )
+                    _confident = next(
+                        (m for m in _matches if not m.needs_review and m.contractor_id), None
+                    )
+                    if _confident is not None:
+                        decision.accepted_fields.setdefault("worker_entity_id", _confident.contractor_id)
+                        decision.accepted_fields.setdefault("worker_name", _confident.query_name)
+                    elif any(m.needs_review for m in _matches):
+                        if "worker_entity" not in decision.required_missing:
+                            decision.required_missing.append("worker_entity")
+            else:
+                if "worker_entity" not in decision.required_missing:
+                    decision.required_missing.append("worker_entity")
+
     # --- worker (subcontractor) names from the document text (non-Tisoware) ---
     elif has_text:
         from app.services.matchers.timesheet_lines_extract import collect_worker_names

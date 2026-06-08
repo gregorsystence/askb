@@ -66,6 +66,35 @@ _TIMESHEET_LABELS = (
     # Tisoware-specific structural marker (appears in every Tisoware summary footer;
     # will not appear in real invoices or bank statements).
     "bruttosollzeit",
+    # Tisoware portrait page-header markers — present on every page, never in real bank statements.
+    # These beat the bank_statement gate even when bruttosollzeit is truncated past the 8k cut.
+    "monatsübersicht",
+    "monatsubersicht",   # OCR de-accented variant
+    "istzeit",
+    "personengruppe",
+    "personengrp",
+    "998-subunternehmer",
+)
+
+# Tisoware structure markers used as a bank-statement negative guard.  When any of
+# these appear in the text we are looking at a Tisoware payroll/timesheet document,
+# not a bank statement, even if IBAN + Saldo/Soll co-occur (vocabulary collision).
+_TISOWARE_STRUCTURE = (
+    "monatsübersicht",
+    "monatsubersicht",
+    "personengrp",
+    "998-subunternehmer",
+)
+
+# Contract amendment / Nachtrag keywords used as a bank-statement negative guard.
+# A Werkvertrag supplement may contain IBAN (contractor letterhead) + Soll/Haben columns
+# in the schedule, but it is never a real bank statement.
+_CONTRACT_AMENDMENT_VETO = (
+    "ergänzung",
+    "ergaenzung",
+    "nachtrag",
+    "vertragsergänzung",
+    "vertragsnaxtrag",
 )
 _TRANSACTION_KEYWORDS = ("soll", "haben", "saldo", "umsatz", "buchung")
 _BANK_KEYWORDS = ("sparkasse", "volksbank", "deutsche bank", "commerzbank", "santander", "ing-diba", "postbank")
@@ -162,13 +191,15 @@ def _strong_contract_header(text: str) -> str | None:
     """High-precision contract gate. Returns a contract subtype code or ``None``.
 
     Title-driven: a genuine contract names its type in the document head, so the
-    subtype is read from the first ~200 chars. This beats the generic Bestellung gate
+    subtype is read from the first ~500 chars. This beats the generic Bestellung gate
     (Werkvertrag/Ergänzung carry a Bestell-Nr. in the 9-9-3 Exyte format) and the
     invoice/amount-cluster signal WITHOUT swallowing real Rechnungen, Bestellungen,
     Lieferscheine or Timesheets (their identity sits in their own head too).
     """
     low = text.lower()
-    title = low[:200]
+    # Widened from 200 to 500 — email subject + sender can exceed 200 chars, pushing
+    # the amendment title ("Ergänzung zum WERKVERTRAG vom ...") out of the window.
+    title = low[:500]
     # An invoice / Lieferschein / Stundenzettel / AB header means this is NOT a contract.
     if _has_any(title, _CONTRACT_EXCLUSION_HEADERS):
         return None
@@ -192,6 +223,13 @@ def _strong_contract_header(text: str) -> str | None:
     # and the title-based contract types above already won, so this cannot steal them.
     if _has_any(low, ("workpackage",)):
         return "workpackage"
+    # Filename / full-text fallback for amendment documents whose title lands outside the
+    # title window — e.g. "2026_WV_Bischoff_Kai_Infineon_Erg_nzung_Terminplan.pdf".
+    # "ergänzung"/"nachtrag" anywhere in the text combined with "werkvertrag"/"_wv_" in
+    # the filename is contract-exclusive (no invoice or bank statement would match both).
+    if (_has_any(low, ("ergänzung", "ergaenzung", "nachtrag")) and
+            (_has_any(low, ("werkvertrag",)) or "_wv_" in low or "/wv_" in low or " wv " in low)):
+        return "contract_amendment"
     return None
 
 
@@ -473,6 +511,22 @@ def arbitrate_doc_type_signals(
     transaction_table = _transaction_table_detected(text)
     bank_name = _has_any(text, _BANK_KEYWORDS)
     account_winner = iban and (statement_label or transaction_table or bank_name)
+
+    # Tisoware portrait docs contain IBAN in the sender letterhead and column headers
+    # Soll/Ist/Saldo — these trigger account_winner as a false positive.  Veto bank
+    # when strong Tisoware page-header structure is present.
+    if account_winner and any(m in text for m in _TISOWARE_STRUCTURE):
+        account_winner = False
+        reasons.append("tisoware_structure_vetoes_bank_statement")
+
+    # Contract amendment / Nachtrag documents carry Projekt-Nr / Bestell-Nr identifiers
+    # and contain IBAN only in the contractor's letterhead.  Veto bank when amendment
+    # keywords co-occur with a project/order number marker.
+    if account_winner and any(m in text for m in _CONTRACT_AMENDMENT_VETO) and (
+        "projekt-nr" in text or "bestell-nr" in text or "projektnummer" in text or "bestell-nr." in text
+    ):
+        account_winner = False
+        reasons.append("contract_amendment_signals_veto_bank_statement")
 
     if account_winner:
         reasons.append("account_signal_iban_and_statement_or_transactions")

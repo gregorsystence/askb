@@ -30,7 +30,7 @@ from app.models.customer import Customer
 from app.models.customer_contact import CustomerContact
 from app.models.document import Document, DocumentType
 from app.models.document_category import DocumentCategory
-from app.models.document_customer import DocumentCustomer
+from app.models.document_project import DocumentProject
 from app.models.document_other import DocumentOther
 from app.models.document_invoice import DocumentInvoice
 from app.models.document_invoice_wrong import DocumentInvoiceWrong
@@ -13605,19 +13605,19 @@ def _sync_customer_documents_from_stage_item(
         notes = str(meta.get("notes") or "").strip() or None
 
         existing_doc = db.execute(
-            select(DocumentCustomer)
+            select(DocumentProject)
             .where(
-                DocumentCustomer.content_hash == att.file_hash,
-                DocumentCustomer.deleted_at.is_(None),
+                DocumentProject.content_hash == att.file_hash,
+                DocumentProject.deleted_at.is_(None),
             )
-            .order_by(DocumentCustomer.created_at.desc())
+            .order_by(DocumentProject.created_at.desc())
             .limit(1)
         ).scalar_one_or_none()
         if existing_doc is None:
             file_path = Path(att.storage_path)
             if not file_path.exists():
                 continue
-            existing_doc = DocumentCustomer(
+            existing_doc = DocumentProject(
                 document_type_id=doc_type_id,
                 customer_id=customer_id,
                 customer_contact_id=customer_contact_id,

@@ -23,6 +23,33 @@ _TEXT_STUB_MARKERS = (
     "kompletne dane z dokumentu",
 )
 
+# Structural markers that indicate actual document content (not a signature overlay).
+# Used by _is_signature_only_text() below.
+_SIGNATURE_STRUCTURAL_CONTENT = (
+    "anmeldung", "abmeldung", "stundenzettel", "monatsübersicht",
+    "kommt", "geht", "rechnung", "faktura", "bestellung",
+    "datum:", "summe", "netto", "brutto",
+)
+
+
+def _is_signature_only_text(text: str) -> bool:
+    """Return True when the extracted text consists almost entirely of PDF digital-signature
+    overlay blocks and contains no real document content.
+
+    Acrobat/Adobe signature panels produce repeated blocks like:
+        "Digital signiert von Maik Pokryfke / DN: cn=... / Datum: 2026.04.02 ..."
+    These are long enough to pass the length gate but carry zero domain information.
+    Returning True causes text_is_usable() to return False → Vision OCR is triggered.
+    """
+    low = text.lower()
+    sig_count = low.count("digital signiert")
+    if sig_count < 3:
+        return False
+    # If the text also contains real content markers it is not signature-only.
+    if any(m in low for m in _SIGNATURE_STRUCTURAL_CONTENT):
+        return False
+    return True
+
 _PDF_NAME_TOKEN = re.compile(r"/(?:\d+|[A-Za-z][\w]*)")
 _REAL_WORD = re.compile(
     r"\b[A-Za-zÄÖÜäöüßąćęłńóśźżĄĆĘŁŃÓŚŹŻ]{4,}\b",
@@ -129,6 +156,8 @@ def text_is_usable(
         return False
     low = candidate.lower()
     if any(marker in low for marker in _TEXT_STUB_MARKERS):
+        return False
+    if _is_signature_only_text(candidate):
         return False
     if pdf_textlayer_looks_garbled(candidate):
         return False

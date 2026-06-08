@@ -75,8 +75,18 @@ ENTRIES: list[tuple[str, str, bool, int]] = [
     ("contract_subtype_contract_amendment", "ergänzung zum werkvertrag", False, PRIORITY_SUBTYPE),
     ("contract_subtype_contract_amendment", "ergaenzung zum werkvertrag", False, PRIORITY_SUBTYPE),
     ("contract_subtype_contract_amendment", "ergänzung zum vertrag", False, PRIORITY_SUBTYPE),
+    ("contract_subtype_contract_amendment", "ergänzung zum rahmenvertrag", False, PRIORITY_SUBTYPE),
+    ("contract_subtype_contract_amendment", "nachtrag zum werkvertrag", False, PRIORITY_SUBTYPE),
+    ("contract_subtype_contract_amendment", "nachtrag zum vertrag", False, PRIORITY_SUBTYPE),
     ("contract_subtype_contract_amendment", "nachtrag", False, PRIORITY_SUBTYPE),
     ("contract_subtype_contract_amendment", "ergänzung terminplan", False, PRIORITY_SUBTYPE),
+    ("contract_subtype_contract_amendment", "projektergänzung", False, PRIORITY_SUBTYPE),
+    ("contract_subtype_contract_amendment", "vertragsergänzung", False, PRIORITY_SUBTYPE),
+    # hard anchor: standalone "ergänzung" + "nachtrag" — these words appear on every page of a
+    # contract supplement and never in invoices/bank statements (weight > PRIORITY_HARD so they
+    # beat generic contract_hard markers when co-occurring with Werkvertrag context).
+    ("contract_hard", "ergänzung zum werkvertrag", False, 350),
+    ("contract_hard", "nachtrag zum werkvertrag", False, 350),
     # --- subtype: equipmentliste ---
     ("contract_subtype_equipmentliste", "equipmentliste", False, PRIORITY_SUBTYPE),
     ("contract_subtype_equipmentliste", "equipment liste", False, PRIORITY_SUBTYPE),

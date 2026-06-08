@@ -4543,6 +4543,10 @@ def build_mail_matching_preview(db: Session, *, item: Any) -> dict[str, Any]:
         match_gaps.append("mail_classification_invalid")
     elif not classification:
         match_gaps.append("mail_classification_missing")
+    # Emit a specific gap code when no contact is linked but no create-suggestion was
+    # generated either (e.g. entity exists but has zero contact records).
+    if not contact_ok and not effective_contact_suggested:
+        match_gaps.append("contact_missing")
 
     if str(getattr(item, "matching_status", "") or "") == "not_relevant" or reasons.get("matching_not_relevant"):
         from app.services.mail_stage_matching import _doc_type_label_de
