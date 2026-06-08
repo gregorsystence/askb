@@ -29,7 +29,7 @@ from app.models.document_value_buzzword import DocumentValueBuzzword
 _SUBTYPE_PREFIX = "timesheet_subtype_"
 _EXCLUSION_KEY = "timesheet_exclusion"
 
-SUBTYPES = ("tisoware", "standard_a", "standard_b")
+SUBTYPES = ("tisoware", "standard_a", "standard_b", "kinetics")
 
 # Confidence floors
 _HARD_CONFIDENCE = 0.9

@@ -406,6 +406,12 @@ def arbitrate_doc_type_signals(
                 )
                 if invoice_label or _invoice_amount_cluster(text):
                     reasons.append("invoice_filename_signal")
+                    _ek = str(entity_kind or "").strip().lower()
+                    if _ek == "subunternehmer":
+                        return "subcontractor_invoice", reasons
+                    if _ek in {"lieferant", "lieferantenkontakt"}:
+                        return "supplier_invoice", reasons
+                    # entity_kind unknown — fall back to text signals
                     if "subunternehmer" in text or ".pl" in (sender or "").lower():
                         return "subcontractor_invoice", reasons
                     return "supplier_invoice", reasons

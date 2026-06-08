@@ -324,6 +324,10 @@ def _minimal_stage_attachment_payload(
     payload["translation_text_de"] = features.get("translation_text_de")
     payload["invoices_text_original"] = features.get("invoices_text_original")
     payload["invoice_text_german"] = features.get("invoice_text_german") or features.get("translation_text_de")
+    # Per-attachment entity overrides (stored in extracted_features)
+    payload["override_entity_kind"] = features.get("override_entity_kind") or None
+    payload["override_prematch_entity_id"] = features.get("override_prematch_entity_id") or None
+    payload["override_prematch_label"] = features.get("override_prematch_label") or None
     payload["pipeline_state"] = features.get("pipeline_state") or {}
     payload["analysis_flags"] = flags
     payload["analysis_status"] = _derive_analysis_status(
@@ -1077,6 +1081,9 @@ def list_items(
     db: Session = Depends(get_db),
     _: User = Depends(get_current_user),
 ) -> EmailStageListResponse:
+    from app.services.mail_stage_matching_contract import compose_matching_reasons_for_api
+    from app.services.matchers.email_bool import build_mail_matching_preview
+
     rows = list_stage_items(
         db,
         q=q,
@@ -1087,7 +1094,37 @@ def list_items(
         limit=max(1, min(limit, 50)),
         offset=offset,
     )
-    return EmailStageListResponse(total=len(rows), items=[EmailStageItemRead.model_validate(r) for r in rows])
+    from app.services.matchers.email_bool import reapply_missing_prematch_contact_if_exact_email
+
+    items_out = []
+    for r in rows:
+        validated = EmailStageItemRead.model_validate(r)
+        # Enrich matching_reasons with flattened entscheidung keys so the
+        # frontend reconnect fallback can read prematch_contact_id / prematch_contact_label
+        # at the top level (same structure as the live-log and item-detail endpoints).
+        try:
+            mail_preview = build_mail_matching_preview(db, item=r)
+            # Repair-on-read: if the entity is known but contact is absent, run
+            # reapply (which now includes single-contact fallback) and rebuild preview.
+            if not (mail_preview or {}).get("prematch_contact_id") and r.prematch_entity_id:
+                try:
+                    changed = reapply_missing_prematch_contact_if_exact_email(db, r)
+                    if changed:
+                        db.flush()
+                        mail_preview = build_mail_matching_preview(db, item=r)
+                except Exception:
+                    pass
+            flat_reasons = compose_matching_reasons_for_api(
+                db, item=r, mail_preview=mail_preview
+            )
+            validated = validated.model_copy(update={
+                "matching_reasons": flat_reasons,
+                "mail_matching_preview": mail_preview,
+            })
+        except Exception:
+            pass
+        items_out.append(validated)
+    return EmailStageListResponse(total=len(rows), items=items_out)
 
 
 @router.get("/archive", response_model=MailArchiveListResponse, summary="List archived/committed emails")
@@ -1122,6 +1159,50 @@ def mailbox_folders(
     target_mailbox = (mailbox or _default_mailbox()).strip()
     rows = list_mailbox_folders(db, mailbox=target_mailbox)
     return MailboxFolderListResponse(total=len(rows), items=[MailboxFolderRead.model_validate(r) for r in rows])
+
+
+@router.get("/graph-preview/message-attachments", summary="Graph fallback: list attachments for a message_id (not in stage)")
+def graph_preview_message_attachments(
+    message_id: str,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> list[dict]:
+    """Fetch attachment metadata directly from MS Graph for a message that is not (or no longer)
+    in the stage DB.  Used as fallback when the stage item is not found.  Read-only — no DB writes."""
+    from app.models.mail_stage import MailStageRun
+    from app.services.graph_mail import GraphMailClient
+
+    run = db.execute(
+        select(MailStageRun).order_by(MailStageRun.created_at.desc()).limit(1)
+    ).scalar_one_or_none()
+    mailbox = str(run.mailbox).strip() if run and run.mailbox else None
+    if not mailbox:
+        raise HTTPException(status_code=503, detail="mailbox_not_configured")
+    try:
+        client = GraphMailClient()
+        msg = client.get_message(mailbox, message_id)
+        attachments = client.list_attachments(mailbox, message_id)
+    except Exception as exc:
+        logger.warning("graph_preview_message_attachments_failed message_id=%s err=%s", message_id, exc)
+        raise HTTPException(status_code=404, detail=f"graph_message_not_found:{exc}") from exc
+
+    from app.services.email_stage import _is_attachment_noise
+
+    result = []
+    for att in attachments:
+        if att.is_inline:
+            continue
+        if _is_attachment_noise(att.name or "", att.content_type or "", att.size or 0):
+            continue
+        result.append({
+            "id": att.id,
+            "name": att.name,
+            "mime_type": att.content_type,
+            "size_bytes": att.size,
+            "is_inline": att.is_inline,
+            "source": "graph_preview",
+        })
+    return result
 
 
 @router.get("/mailbox/messages", response_model=MailboxMessageListResponse, summary="List mailbox messages")

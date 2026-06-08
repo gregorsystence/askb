@@ -252,18 +252,53 @@ def _refresh_attachment_classification_from_signals(
     *,
     mail_direction: str | None = None,
 ) -> None:
-    """Re-apply signal arbitration for stored misclassifications (e.g. RG PDF -> tax_certificate)."""
+    """Re-apply signal arbitration for stored misclassifications (e.g. RG PDF -> tax_certificate).
+
+    Priority 0 (highest): entity-kind remap for invoice family.
+    When a confirmed entity_kind conflicts with the stored invoice sub-type,
+    apply the same remap that apply_allowed_entity_kind_gate would do.
+    This is the single authoritative post-match correction path.
+    Skipped when a manual_attachment_classification user-override is present.
+    """
     from app.services.matchers.classification_arbitrator import arbitrate_doc_type_signals
 
     stored = _attachment_classification_code(att, item)
     if not stored:
         return
     features = dict(att.extracted_features or {})
+    # --- Priority 0: entity-kind remap for invoice family -----------------
+    # Runs after entity matching when entity_kind is confirmed (not unknown/None).
+    # Only applies when there is NO manual user override on the attachment.
+    _candidates = dict(features.get("classification_candidates") or {})
+    _has_manual = bool(str(_candidates.get("manual_override") or "").strip())
+    if not _has_manual:
+        _ek = str(item.entity_kind or "").strip().lower()
+        _stored_eff = _effective_doc_type_code(stored)
+        _remap: str | None = None
+        if _stored_eff == "supplier_invoice" and _ek == "subunternehmer":
+            _remap = "subcontractor_invoice"
+        elif _stored_eff == "subcontractor_invoice" and _ek in {"lieferant", "lieferantenkontakt"}:
+            _remap = "supplier_invoice"
+        if _remap:
+            att.extracted_classification = _remap
+            features["classification_hint"] = _remap
+            _flags = list(features.get("analysis_flags") or [])
+            _flags.append(f"entity_kind_remap:{_stored_eff}->{_remap}")
+            features["analysis_flags"] = _flags[-20:]
+            att.extracted_features = features
+            return
+    # --- End Priority 0 ---------------------------------------------------
     text = str(features.get("translation_text_de") or att.ocr_text or "")
     stored_eff = _effective_doc_type_code(stored)
+    from app.services.matchers.classification_validate import _has_strong_schein_doc_marker
+
     reasons_payload = dict(item.matching_reasons or {})
+    att_text_for_marker = str(features.get("translation_text_de") or features.get("invoices_text_original") or att.ocr_text or "")
     if str(reasons_payload.get("mail_classification") or "").strip() == "email_rechnungen":
         if stored_eff in SU_SCHEINE_DOC_CODES | {"tax_certificate", "other_proof", "su_scheine"}:
+            # A document with strong schein markers must not be overridden by the mail subject bucket.
+            if _has_strong_schein_doc_marker(att_text_for_marker, stored_eff):
+                return
             forced = (
                 "subcontractor_invoice"
                 if str(item.entity_kind or "").strip() == "subunternehmer"
@@ -285,6 +320,7 @@ def _refresh_attachment_classification_from_signals(
         document_text=text,
         heuristic_code=stored,
         mail_direction=mail_direction,
+        entity_kind=item.entity_kind,
     )
     if not signal_code:
         return
@@ -292,6 +328,9 @@ def _refresh_attachment_classification_from_signals(
     if signal_eff == stored_eff:
         return
     if stored_eff in {"tax_certificate", "a1"} and signal_eff in {"subcontractor_invoice", "supplier_invoice"}:
+        # Only override when there is no strong schein marker in the document text.
+        if _has_strong_schein_doc_marker(att_text_for_marker, stored_eff):
+            return
         att.extracted_classification = signal_code
         features["classification_hint"] = signal_code
         features["classification_arbitration_override"] = reasons
@@ -299,6 +338,9 @@ def _refresh_attachment_classification_from_signals(
         return
     if str(reasons_payload.get("mail_classification") or "").strip() == "email_rechnungen":
         if stored_eff in SU_SCHEINE_DOC_CODES | {"tax_certificate", "other_proof", "su_scheine"}:
+            # Same guard: strong schein document wins over mail-bucket invoice lock.
+            if _has_strong_schein_doc_marker(att_text_for_marker, stored_eff):
+                return
             forced = (
                 "subcontractor_invoice"
                 if str(item.entity_kind or "").strip() == "subunternehmer"
@@ -683,6 +725,12 @@ CLASSIFICATION_TO_DOC_TYPE = {
     "eingangsrechnung_lieferant": "supplier_invoice",
     "stundenzettel_subunternehmer": "subcontractor_timesheet",
     "stundenabrechnung_kunde": "customer_timesheet",
+    # Legacy / short codes normalised to canonical timesheet types
+    "stundenzettel": "subcontractor_timesheet",
+    "timesheet": "subcontractor_timesheet",
+    "stundennachweis": "subcontractor_timesheet",
+    "stundenabrechnung": "subcontractor_timesheet",
+    "internal_timesheet": "customer_timesheet",
     "bestellung_kunde": "purchase_order",
     "scheine_subunternehmer": "other_proof",
     "su_scheine": "su_scheine",
@@ -742,6 +790,46 @@ LIVE_CHECK_ORDER = [
 _RUN_LIVE_LOG: dict[str, dict[str, Any]] = {}
 _RUN_LIVE_LOCK = threading.RLock()
 _ATTACHMENT_ANALYSIS_LOCK = threading.Lock()
+
+# ---------------------------------------------------------------------------
+# Attachment skip filter — never ingest these as stage documents.
+# Covers Outlook inline-image embeds (image001.png, image002.jpg …),
+# email signatures, and other noise that is never a business document.
+# Add new patterns here; each entry is a compiled regex matched against the
+# lowercased filename.
+#
+# CONSERVATIVE: only well-known Outlook/email noise patterns.
+# DO NOT add generic image patterns — JPEGs/PNGs may be real business
+# documents (Kinetics timesheets, WhatsApp photos, handwritten Stundenzettel).
+# ---------------------------------------------------------------------------
+_SKIP_ATTACHMENT_NAME_PATTERNS: list[re.Pattern[str]] = [
+    # Numbered inline Outlook embeds: image001.png, image002.jpg …
+    re.compile(r"^image\d{1,4}\.(png|jpe?g|gif|bmp)$"),
+    # Outlook inline CID embeds with random suffix: Outlook-<hex/alphanum>.png
+    re.compile(r"^outlook-[a-z0-9]{4,}\.(png|jpe?g|gif|bmp)$", re.I),
+    # Generic signature / logo / icon noise
+    re.compile(r"^signature\d*\.(png|jpe?g|gif|bmp)$"),
+    re.compile(r"^logo_?\d*x?\.(png|jpe?g|gif|bmp)$"),
+    re.compile(r"^icon_?\d*x?\.(png|jpe?g|gif|bmp)$"),
+    # Outlook TNEF / S-MIME artefacts
+    re.compile(r"^winmail\.dat$"),
+    re.compile(r"^smime\.p7s$"),
+    re.compile(r"^application\.ms-tnef$"),
+]
+
+
+def _is_attachment_noise(name: str, mime: str, size: int) -> bool:  # noqa: ARG001
+    """Return True if this attachment should never be ingested as a stage document.
+
+    Only matches well-known Outlook/email noise patterns.  Generic images
+    (JPEGs, PNGs with descriptive names) are intentionally kept because they
+    may be real business documents (timesheets, photos of documents, etc.).
+    """
+    name_lower = (name or "").strip().lower()
+    for pattern in _SKIP_ATTACHMENT_NAME_PATTERNS:
+        if pattern.match(name_lower):
+            return True
+    return False
 
 
 def _has_manual_override(item: MailStageItem) -> bool:
@@ -1731,13 +1819,18 @@ def build_attachment_document_preview(item: MailStageItem, attachment: MailStage
     if doc_type in CONTRACT_DOC_TYPE_CODES:
         return build_attachment_contract_preview(item, attachment)
 
-    if doc_type in {"subcontractor_timesheet", "customer_timesheet"}:
+    if doc_type in _TIMESHEET_HINT_CODES:
+        # Normalise legacy codes (stundenzettel, timesheet, …) to canonical code
+        # so the matcher and prefill builder use the right extractor branch.
+        _ts_canonical = CLASSIFICATION_TO_DOC_TYPE.get(doc_type, doc_type)
+        if _ts_canonical not in {"subcontractor_timesheet", "customer_timesheet"}:
+            _ts_canonical = "subcontractor_timesheet"
         accepted: dict[str, Any] = {}
         try:
             accepted = _attachment_matcher_accepted_fields(
                 item=item,
                 att=attachment,
-                doc_type_code=doc_type,
+                doc_type_code=_ts_canonical,
                 db=None,
             )
         except Exception:
@@ -2470,6 +2563,23 @@ def build_attachment_invoice_preview(
         sender_db_from_party = dict(party_result.get("sender_fields") or {})
         party_validation_flags = list(party_result.get("validation_flags") or [])
         proxy_mail_sender_edge_case = bool(party_result.get("proxy_mail_sender_edge_case"))
+        # Fallback: if translation_text_de couldn't determine mandant (address values missing),
+        # retry mandant matching with the raw original text (contains actual address data).
+        if matched_mandant is None and db_session is not None:
+            _original_text = str(features.get("invoices_text_original") or attachment.ocr_text or "").strip()
+            if _original_text and _original_text != text_for_parsing.strip():
+                from app.services.matchers.invoice_bool import (
+                    find_best_mandant_by_invoice_text,
+                    mandant_recipient_db_fields,
+                )
+                _fb_mandant, _fb_meta = find_best_mandant_by_invoice_text(
+                    db_session, invoice_text=_original_text
+                )
+                if _fb_mandant is not None:
+                    matched_mandant = _fb_mandant
+                    mandant_match_meta = {**_fb_meta, "mandant_source_text": "original_text_fallback"}
+                    if not any(v for v in recipient_db.values() if v):
+                        recipient_db = mandant_recipient_db_fields(_fb_mandant)
     elif db_session is None:
         matched_mandant = None
         matched_customer = None
@@ -4268,6 +4378,18 @@ def _ingest_stage_item_attachments(
         if mime_raw in {"application/xml", "text/xml"}:
             skipped_non_file += 1
             continue
+        size_hint = int(getattr(meta, "size", 0) or 0)
+        if _is_attachment_noise(attachment_name_raw, mime_raw, size_hint):
+            skipped_inline += 1
+            logger.debug(
+                "mail-stage attachment noise-skip mailbox=%s message_id=%s name=%s mime=%s size=%d",
+                item.mailbox,
+                item.message_id,
+                attachment_name_raw,
+                mime_raw,
+                size_hint,
+            )
+            continue
 
         attachment_name = _sanitize_attachment_filename(attachment_name_raw, "attachment.bin")
 
@@ -4549,6 +4671,10 @@ def _ingest_stage_item_attachments(
             item.message_id,
         )
 
+    # Forward-Guard: _pNN-Geschwister-Anhänge für Nicht-Timesheet-Typen ausschließen.
+    # Verhindert, dass neu ingested Split-PDF-Fragmente aus alten Pipelines committed werden.
+    _auto_exclude_split_fragment_siblings(db, item=item)
+
     return {
         "listed": len(meta_rows),
         "stored": downloaded,
@@ -4557,6 +4683,57 @@ def _ingest_stage_item_attachments(
         "skipped_non_file": skipped_non_file,
         "skipped_duplicate": skipped_duplicate,
     }
+
+
+def _auto_exclude_split_fragment_siblings(db: Session, *, item: MailStageItem) -> None:
+    """Markiert _pNN-Anhänge (N>=2, oder N>=1 wenn Original vorhanden) als
+    exclude_from_commit=True, solange der Dokumenttyp kein Timesheet ist.
+
+    Verhindert, dass Split-PDF-Fragmente versehentlich als eigenständige
+    Dokumente committed werden.
+    """
+    import re as _re
+
+    _split_pat = _re.compile(r'^(.+)_p(\d+)(\.[^.]+)$', _re.IGNORECASE)
+    _timesheet_codes = {
+        "subcontractor_timesheet", "customer_timesheet",
+        "timesheet", "stundenzettel", "stundennachweis", "stundenabrechnung",
+    }
+
+    all_atts = db.execute(
+        select(MailStageAttachment).where(
+            MailStageAttachment.mail_stage_item_id == item.id,
+            MailStageAttachment.deleted_at.is_(None),
+        )
+    ).scalars().all()
+
+    if not all_atts:
+        return
+
+    name_set = {str(a.attachment_name or "").lower() for a in all_atts}
+
+    for att in all_atts:
+        if att.exclude_from_commit:
+            continue
+        fname = str(att.attachment_name or "")
+        m = _split_pat.match(fname)
+        if not m:
+            continue
+        base, page_nr_str, ext = m.group(1), m.group(2), m.group(3)
+        page_nr = int(page_nr_str)
+        # Timesheet-Typen von Guard ausschließen (mehrseitige Abrechnungen ok)
+        doc_code = str(att.extracted_classification or "").strip().lower()
+        if doc_code in _timesheet_codes:
+            continue
+        parent_exists = (base.lower() + ext.lower()) in name_set
+        if parent_exists or page_nr >= 2:
+            att.exclude_from_commit = True
+            att.exclude_reason_code = "auto_split_sibling"
+            db.flush()
+            logger.debug(
+                "auto_exclude_split_fragment item_id=%s att='%s' page=%d parent=%s",
+                item.id, fname, page_nr, parent_exists,
+            )
 
 
 # Inline Tesseract OCR budget for split child pages; remaining pages are created
@@ -8283,6 +8460,20 @@ def update_stage_attachment(db: Session, *, attachment_id: UUID, patch: dict[str
             reason="manual_attachment_classification",
         )
         _set_manual_override(item)
+    # Per-attachment entity overrides (stored in extracted_features; mail item unchanged)
+    _att_entity_keys = ("override_entity_kind", "override_prematch_entity_id", "override_prematch_label")
+    if any(k in patch for k in _att_entity_keys):
+        features = dict(row.extracted_features or {})
+        for key in _att_entity_keys:
+            if key in patch:
+                val = patch.get(key)
+                if val is None:
+                    features.pop(key, None)
+                else:
+                    features[key] = str(val).strip() or None
+                    if features[key] is None:
+                        features.pop(key, None)
+        row.extracted_features = features
     db.commit()
     db.refresh(row)
     if item.run_id is not None:
@@ -8492,6 +8683,20 @@ def _extract_attachment_features(
     )
     out["required_missing"] = list(out["typed_extraction"].get("missing_required") or [])
     out["validation_flags"] = list(out["typed_extraction"].get("validation_flags") or [])
+
+    # CEIDG-Override: Bei trade_registration Anhängen Namen aus Dateiname extrahieren
+    # und passenden Subunternehmer in der DB suchen → override_entity_kind setzen.
+    if (
+        db is not None
+        and str(out.get("classification_hint") or "").strip() == "trade_registration"
+        and attachment_name
+    ):
+        from app.services.matchers.subscheine_bool import extract_contractor_from_ceidg_filename
+
+        ceidg_override = extract_contractor_from_ceidg_filename(db, attachment_name)
+        if ceidg_override:
+            out.update(ceidg_override)
+
     return out
 
 
@@ -8934,13 +9139,17 @@ def _refresh_attachment_preview_cache(
                         typed_fields[key] = val
                 typed["fields"] = typed_fields
                 features["typed_extraction"] = typed
-            elif code in {"subcontractor_timesheet", "customer_timesheet"}:
+            elif code in _TIMESHEET_HINT_CODES:
                 # Persist DB-resolved subtype/lines/worker matches so the preview and
                 # Stage-1 list can surface them without a DB session.
+                # Normalise legacy codes (stundenzettel, timesheet, …) to canonical.
+                _ts_canon = CLASSIFICATION_TO_DOC_TYPE.get(code, code)
+                if _ts_canon not in {"subcontractor_timesheet", "customer_timesheet"}:
+                    _ts_canon = "subcontractor_timesheet"
                 accepted = _attachment_matcher_accepted_fields(
                     item=item,
                     att=att,
-                    doc_type_code=route_code,
+                    doc_type_code=_ts_canon,
                     db=db,
                 )
                 lines = accepted.get("lines") if isinstance(accepted.get("lines"), list) else []
@@ -14499,13 +14708,51 @@ def _cleanup_stage_files(paths: list[Path]) -> None:
 
 
 def _hard_delete_stage_runtime_data(db: Session, *, item_id: UUID) -> None:
-    storage_ids = db.execute(
-        select(MailStorage.id).where(MailStorage.source_stage_item_id == item_id)
-    ).scalars().all()
-    if storage_ids:
-        db.execute(delete(MailStorageAttachment).where(MailStorageAttachment.mail_storage_id.in_(storage_ids)))
-        db.execute(delete(MailStorage).where(MailStorage.id.in_(storage_ids)))
-    db.execute(delete(MailStageItem).where(MailStageItem.id == item_id))
+    """Löscht alle Stage-Laufzeitdaten nach erfolgreichem Commit.
+
+    Explizite Reihenfolge (Attachments vor Item) verhindert den PostgreSQL-Deadlock,
+    der durch nicht-deterministisches CASCADE bei gleichzeitigen Commits entstand.
+    Retry-Wrapper fängt verbleibende DeadlockDetected-Ausnahmen ab (max. 3 Versuche).
+    """
+    import time
+
+    for attempt in range(3):
+        try:
+            # 1. Attachments explizit löschen — vor dem Stage-Item, um CASCADE-Deadlock zu vermeiden
+            db.execute(
+                delete(MailStageAttachment).where(
+                    MailStageAttachment.mail_stage_item_id == item_id
+                )
+            )
+            # 2. Storage-Verknüpfungen
+            storage_ids = db.execute(
+                select(MailStorage.id).where(MailStorage.source_stage_item_id == item_id)
+            ).scalars().all()
+            if storage_ids:
+                db.execute(
+                    delete(MailStorageAttachment).where(
+                        MailStorageAttachment.mail_storage_id.in_(storage_ids)
+                    )
+                )
+                db.execute(
+                    delete(MailStorage).where(MailStorage.id.in_(storage_ids))
+                )
+            # 3. Stage-Item zuletzt
+            db.execute(delete(MailStageItem).where(MailStageItem.id == item_id))
+            return
+        except Exception as exc:
+            # Nur bei Deadlock retry — alle anderen Fehler sofort weiterwerfen
+            from psycopg.errors import DeadlockDetected  # type: ignore[import]
+
+            if not isinstance(exc.__cause__, DeadlockDetected) and "deadlock" not in str(exc).lower():
+                raise
+            db.rollback()
+            if attempt == 2:
+                raise
+            time.sleep(0.15 * (attempt + 1))
+            logger.warning(
+                "hard_delete_deadlock_retry item_id=%s attempt=%d", item_id, attempt + 1
+            )
 
 
 def _same_invoice_merge_key(row: DocumentInvoice) -> tuple[str, str, str, str, str]:

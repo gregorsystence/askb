@@ -93,8 +93,11 @@ def build_attachment_matching_preview(
         "documents_projects",
     }
     doc_ok = bool(code and target in allowed_tables)
-    entity_kind = str(item.entity_kind or "")
-    prematch_entity_id = item.prematch_entity_id
+    att_features = dict(attachment.extracted_features or {})
+    # Per-attachment entity override takes precedence over mail-item entity.
+    entity_kind = str(att_features.get("override_entity_kind") or item.entity_kind or "")
+    prematch_entity_id = att_features.get("override_prematch_entity_id") or item.prematch_entity_id
+    prematch_label = att_features.get("override_prematch_label") or item.prematch_label
     reasons = dict(item.matching_reasons or {})
     prematch_contact_id = reasons.get("prematch_contact_id") or reasons.get("mandant_contact_id")
     field_status = {
@@ -113,11 +116,15 @@ def build_attachment_matching_preview(
         )
         field_status["invoice_recipient_mandant_id"] = mandant_status
     label_de = _doc_type_label_de(db, code) if code else None
+    override_ek = att_features.get("override_entity_kind")
+    override_pid = att_features.get("override_prematch_entity_id")
     return {
         "attachment_id": str(attachment.id),
         "entity_kind": entity_kind or None,
         "prematch_entity_id": str(prematch_entity_id) if prematch_entity_id else None,
-        "prematch_entity_label": item.prematch_label,
+        "prematch_entity_label": prematch_label,
+        "override_entity_kind": override_ek or None,
+        "override_prematch_entity_id": str(override_pid) if override_pid else None,
         "prematch_contact_id": prematch_contact_id,
         "prematch_contact_label": reasons.get("prematch_contact_label"),
         "document_classification": code or None,

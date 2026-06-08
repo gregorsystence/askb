@@ -402,6 +402,64 @@ def evaluate(ctx: InputContext) -> Decision:
     return decision
 
 
+# --- CEIDG-Dateiname → Subunternehmer-Override ---
+# Wird von email_stage._extract_attachment_features aufgerufen (dort ist db verfügbar).
+
+_CEIDG_SUFFIX_STRIP = re.compile(
+    r'[-_\s]+(cidg|ceidg|aktywny|aktuell|poprzednia|alte|gewerbe|pl|krs|firma|'
+    r'anmeldung|eintrag|ewidencji|register|registrierung).*$',
+    re.IGNORECASE,
+)
+_NAME_SPLIT = re.compile(r'[-_\s]+')
+
+
+def extract_contractor_from_ceidg_filename(
+    db: object,
+    attachment_filename: str,
+) -> dict | None:
+    """Extrahiert den Personennamen aus einem CEIDG-Dateinamen und sucht
+    den passenden Subunternehmer in der DB.
+    Gibt {'override_entity_kind', 'override_prematch_entity_id',
+          'override_prematch_label'} zurück oder None.
+
+    Beispiel: "Mariusz_Pietrusiak-_CIDG_aktywny_PL.pdf" → Mariusz Pietrusiak
+    """
+    from app.models.contractor import Contractor
+    from sqlalchemy import select
+    from sqlalchemy.orm import Session
+
+    if not isinstance(db, Session):
+        return None
+    stem = re.sub(r'\.[^.]+$', '', str(attachment_filename or "")).strip()
+    clean = _CEIDG_SUFFIX_STRIP.sub('', stem)
+    tokens = [t.strip().lower() for t in _NAME_SPLIT.split(clean) if len(t.strip()) >= 2]
+    if len(tokens) < 2:
+        return None
+
+    contractors = db.execute(
+        select(
+            Contractor.id,
+            Contractor.contractor_name,
+            Contractor.contractor_first_name,
+        ).where(Contractor.deleted_at.is_(None))
+    ).all()
+
+    for c_id, last_name, first_name in contractors:
+        last_n = str(last_name or "").strip().lower()
+        first_n = str(first_name or "").strip().lower()
+        if not last_n:
+            continue
+        if last_n in tokens and (not first_n or first_n in tokens):
+            return {
+                "override_entity_kind": "subunternehmer",
+                "override_prematch_entity_id": str(c_id),
+                "override_prematch_label": (
+                    f"{first_name} {last_name}".strip() if first_name else last_name
+                ),
+            }
+    return None
+
+
 def validate_decision(decision: Decision, *, doc_type_code: str | None = None) -> tuple[Decision, list[str]]:
     from app.services.matchers.heuristic_engine import FieldEngine
 

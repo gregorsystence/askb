@@ -428,6 +428,42 @@ def _has_strong_a1_marker(blob: str) -> bool:
     return any(bool(re.search(pattern, normalized, flags=re.IGNORECASE)) for pattern in _A1_STRONG_SIGNAL_PATTERNS)
 
 
+# Vocabulary that is exclusive to each schein type and never appears on invoices.
+# Used to protect already-classified schein attachments from being overridden to
+# invoice when the email subject contains invoice buzzwords like "Rechnung".
+_SCHEIN_STRONG_SIGNALS: dict[str, tuple[str, ...]] = {
+    "stapler_certificate": ("staplerschein", "flurförderfahrzeug", "gabelstapler", "wózek widłowy"),
+    "forklift_license":    ("staplerschein", "flurförderfahrzeug", "gabelstapler", "wózek widłowy"),
+    "lift_certificate":    ("hebebühne", "hebebuehne", "arbeitsbühne", "podest ruchomy"),
+    "lift_platform_license": ("hebebühne", "hebebuehne", "arbeitsbühne", "podest ruchomy"),
+    "welder_certificate":  ("schweisserpass", "schweißerpass", "świadectwo spawacza", "welding certificate"),
+    "welder_pass":         ("schweisserpass", "schweißerpass", "świadectwo spawacza"),
+    "insurance_certificate": ("versicherungsbestätigung", "haftpflichtversicherung", "betriebshaftpflicht"),
+    "insurance":           ("versicherungsbestätigung", "haftpflichtversicherung", "betriebshaftpflicht"),
+    "tax_certificate":     ("freistellungsbescheinigung", "bescheinigung in steuersachen", "zaświadczenie podatkowe"),
+    "first_aid_certificate": ("erste-hilfe", "ersthelfer", "first aid certificate"),
+    "trade_registration":  ("ceidg", "centralnej ewidencji", "handelsregister-auszug"),
+}
+
+
+def _has_strong_schein_doc_marker(blob: str, schein_code: str) -> bool:
+    """Return True when *blob* contains vocabulary exclusive to *schein_code*.
+
+    Guards schein attachments against being overridden to invoice when the
+    email subject contains invoice buzzwords such as "Rechnung".  A1 is
+    handled by the dedicated ``_has_strong_a1_marker``; other schein types
+    use the vocabulary table above.
+    """
+    normalized = _normalize_invoice_blob(blob)
+    if not normalized:
+        return False
+    code = str(schein_code or "").lower().strip()
+    if code in {"a1", "a1_certificate"}:
+        return _has_strong_a1_marker(blob)
+    signals = _SCHEIN_STRONG_SIGNALS.get(code, ())
+    return any(sig.lower() in normalized for sig in signals)
+
+
 def infer_classification_from_text(text: str | None, *, db: Session | None = None) -> str | None:
     """Fallback helper when no candidate exists — not used to replace validated candidates."""
     blob = str(text or "").lower()
@@ -520,6 +556,17 @@ def pick_validated_doc_type(
 _TIMESHEET_FAMILY = ("customer_timesheet", "subcontractor_timesheet")
 _INVOICE_FAMILY = ("supplier_invoice", "subcontractor_invoice")
 
+# Signale die auf polnische Subunternehmer-Rechnungen hinweisen.
+# Wenn diese im Dokumenttext gefunden werden, wird das Remap
+# subcontractor_invoice → supplier_invoice unterbunden.
+_POLISH_SUBCONTRACTOR_SIGNAL_RE = re.compile(
+    r'\bNIP\b|\bREGON\b|\bfaktura\b|\bfaktur[ęe]\b'
+    r'|\bsprzedawca\b|\bnabywca\b'
+    r'|(?<!\w)ul\.\s+\w'
+    r'|\b\d{3}-\d{3}-\d{2}-\d{2}\b',  # NIP-Format XX-XXX-XX-XX
+    re.IGNORECASE,
+)
+
 _ENTITY_KIND_SYNONYMS = {
     "customer": "kunde",
     "kundenkontakt": "kunde",
@@ -555,6 +602,7 @@ def apply_allowed_entity_kind_gate(
     db: Session | None,
     code: str | None,
     entity_kind: str | None,
+    document_text: str = "",
 ) -> tuple[str | None, list[str]]:
     """Gate a doc-type candidate against document_types.allowed_entity_kinds.
 
@@ -574,6 +622,15 @@ def apply_allowed_entity_kind_gate(
     # Invoice family remap: supplier_invoice ↔ subcontractor_invoice
     # e.g. supplier_invoice + subunternehmer → subcontractor_invoice (and vice versa)
     if code_n in _INVOICE_FAMILY:
+        # Content-Guard: Polnische Subunternehmer-Signale im Dokumenttext verhindern
+        # das Remap von subcontractor_invoice → supplier_invoice.
+        if (
+            code_n == "subcontractor_invoice"
+            and ek in {"lieferant", "lieferantenkontakt"}
+            and document_text
+            and _POLISH_SUBCONTRACTOR_SIGNAL_RE.search(document_text)
+        ):
+            return code, ["invoice_family_content_guard:polish_subcontractor"]
         for alt in _INVOICE_FAMILY:
             if alt == code_n:
                 continue

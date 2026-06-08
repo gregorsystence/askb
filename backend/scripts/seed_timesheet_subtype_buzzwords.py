@@ -2,7 +2,7 @@
 """Seed DB-driven timesheet subtype markers into document_value_buzzwords.
 
 Idempotent. Stores the deterministic, document-derived markers for the three
-timesheet formats (tisoware / standard_a / standard_b) plus the shared
+timesheet formats (tisoware / standard_a / standard_b / kinetics) plus the shared
 invoice-attachment collision exclusion. These are consumed by
 ``app.services.matchers.timesheet_subtype`` (NOT by the generic
 ``doc_type_*`` classifier) so timesheet subtype detection stays isolated and
@@ -65,6 +65,16 @@ ENTRIES: list[tuple[str, str, bool, int]] = [
     ("timesheet_subtype_standard_b_structure", "arbeitszeitnachweis", False, PRIORITY_STRUCTURE),
     ("timesheet_subtype_standard_b_structure", "ort der baustelle", False, PRIORITY_STRUCTURE),
     ("timesheet_subtype_standard_b_structure", "unterschrift vorgesetzter", False, PRIORITY_STRUCTURE),
+    # --- kinetics (Kinetics Germany GmbH Stundenerfassung) ---
+    ("timesheet_subtype_kinetics_hard", "kinetics germany gmbh", False, PRIORITY_HARD),
+    ("timesheet_subtype_kinetics_structure", "stundenerfassung", False, PRIORITY_STRUCTURE),
+    ("timesheet_subtype_kinetics_structure", "name monteur", False, PRIORITY_STRUCTURE),
+    ("timesheet_subtype_kinetics_structure", "auftragsnummer", False, PRIORITY_STRUCTURE),
+    ("timesheet_subtype_kinetics_structure", "baustelle", False, PRIORITY_STRUCTURE),
+    ("timesheet_subtype_kinetics_structure", "kalender-woche", False, PRIORITY_STRUCTURE),
+    ("timesheet_subtype_kinetics_structure", "zeit kommt", False, PRIORITY_STRUCTURE),
+    ("timesheet_subtype_kinetics_structure", "arbeitszeit gesamt", False, PRIORITY_STRUCTURE),
+    ("timesheet_subtype_kinetics_structure", "personal-nr", False, PRIORITY_STRUCTURE),
     # --- shared collision exclusion (route to invoice_attachment) ---
     ("timesheet_exclusion", "anhang zur rechnung", False, PRIORITY_EXCLUSION),
     ("timesheet_exclusion", "gesamtbetrag netto", False, PRIORITY_EXCLUSION),

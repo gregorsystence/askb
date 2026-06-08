@@ -994,6 +994,7 @@ _COMPANY_TOKEN_STOP = frozenset(
         "gmbh",
         "anlagenservice",
         "anlegenservice",
+        "anladenservice",   # Tippfehler-Variante — Ryzinski-Rechnungen
         "sp",
         "z",
         "oo",
@@ -1001,6 +1002,16 @@ _COMPANY_TOKEN_STOP = frozenset(
         "the",
         "firma",
         "spółka",
+        # Ländernamen (DE/PL) stören Token-Matching für Firmennamen
+        "niemcy",           # Polnisch für "Deutschland"
+        "niemiec",
+        "deutschland",
+        "polska",
+        "poland",
+        # Steuer-Zusätze die neben Firmenname stehen können
+        "nip",
+        "steuernummer",
+        "regon",
     }
 )
 
@@ -1067,6 +1078,9 @@ def find_best_mandant_by_invoice_text(
     recipient_name_norm = _normalize_name_token(ocr_party.get("recipient_name"))
     recipient_first_norm = _normalize_name_token(ocr_party.get("recipient_firstname"))
 
+    # Token-Menge des Dokumenttexts für Token-Overlap-Matching
+    _blob_tokens: set[str] = set(re.findall(r'[a-z0-9]{3,}', blob_norm))
+
     candidates: list[tuple[Any, int, bool, list[str]]] = []
     for mandant in mandants:
         score = 0
@@ -1077,6 +1091,31 @@ def find_best_mandant_by_invoice_text(
             score += 5
             anchor = True
             reasons.append("company_in_invoice_text")
+        elif company_norm and not anchor:
+            # Token-Overlap-Fallback: Firmenname-Tokens im Blob gefunden
+            # (deckt abgekürzte Firmennamen ab, z.B. "ASKB ANLAGENSERVICE" vs.
+            # DB-Eintrag "ASKB Anlagenservice Kai Bischoff GmbH & Co. KG")
+            company_tokens = _company_match_tokens(mandant.company_name)
+            if company_tokens and len(company_tokens & _blob_tokens) >= max(
+                1, int(len(company_tokens) * 0.5)
+            ):
+                score += 4
+                anchor = True
+                reasons.append("company_token_overlap")
+            elif company_tokens and not anchor:
+                # Substring-Fallback: kurze/einzigartige Token wie "iasp", "askb" als
+                # Teilstring im blob_norm suchen (blob_norm ist ohne Whitespace).
+                # Nur wenn min. ein Adress-Signal (PLZ oder Straße) vorhanden, um
+                # Fehlmatcher auf ähnlichen Kurznamen zu vermeiden.
+                plz_check = str(mandant.postal_code or "").replace("-", "").strip()
+                addr_hit = bool(plz_check and plz_check in blob_norm)
+                if addr_hit:
+                    for tok in sorted(company_tokens):
+                        if len(tok) >= 4 and tok in blob_norm:
+                            score += 3
+                            anchor = True
+                            reasons.append("company_token_substring")
+                            break
         if company_norm and recipient_company_norm and company_norm == recipient_company_norm:
             score += 4
             anchor = True

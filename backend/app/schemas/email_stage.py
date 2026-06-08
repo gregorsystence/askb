@@ -89,6 +89,9 @@ class EmailStageAttachmentRead(BaseModel):
     timesheet_extraction_quality: str | None = None
     timesheet_page_index: int | None = None
     timesheet_page_count: int | None = None
+    override_entity_kind: str | None = None
+    override_prematch_entity_id: str | None = None
+    override_prematch_label: str | None = None
     order_direction: str | None = None
     order_bucket: str | None = None
     contract_subtype: str | None = None
@@ -332,6 +335,10 @@ class EmailStageAttachmentPatchRequest(BaseModel):
     exclude_from_commit: bool | None = None
     exclude_reason_code: str | None = Field(default=None, max_length=64)
     extracted_classification: str | None = Field(default=None, max_length=64)
+    # Per-attachment entity override (stored in extracted_features; does not touch mail item)
+    override_entity_kind: str | None = Field(default=None, max_length=64)
+    override_prematch_entity_id: str | None = Field(default=None, max_length=64)
+    override_prematch_label: str | None = Field(default=None, max_length=255)
 
 
 class EmailStageResearchEntityHit(BaseModel):

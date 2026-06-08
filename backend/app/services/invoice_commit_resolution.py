@@ -113,12 +113,15 @@ def build_duplicate_preview_context(
 ) -> dict[str, Any]:
     features = dict(attachment.extracted_features or {})
     merged_suggestion = dict(suggestion)
+    # Per-attachment entity override (set by user in the UI) takes precedence over mail-item entity.
+    eff_entity_kind = features.get("override_entity_kind") or item.entity_kind
+    eff_prematch_entity_id = features.get("override_prematch_entity_id") or item.prematch_entity_id
     sender_type = merged_suggestion.get("sender_type") or (
         "lieferant"
-        if item.entity_kind == "lieferant"
-        else ("mandant" if item.entity_kind == "mandant" else ("kunde" if item.entity_kind == "kunde" else "subunternehmer"))
+        if eff_entity_kind == "lieferant"
+        else ("mandant" if eff_entity_kind == "mandant" else ("kunde" if eff_entity_kind == "kunde" else "subunternehmer"))
     )
-    sender_ref = merged_suggestion.get("sender_reference_id") or item.prematch_entity_id
+    sender_ref = merged_suggestion.get("sender_reference_id") or eff_prematch_entity_id
     invoice_nr = merged_suggestion.get("invoice_nr")
     existing = load_existing_group_members(
         db,

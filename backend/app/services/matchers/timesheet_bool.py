@@ -300,15 +300,15 @@ def evaluate(ctx: InputContext, db: Any = None) -> Decision:
             detail=";".join(subtype_result.matched_markers[:6]),
         )
 
-    # --- Tisoware multi-employee extraction (takes priority over generic lines) ---
+    # --- Subtype-specific extraction (takes priority over generic lines) ---
     document_subtype = decision.accepted_fields.get("document_subtype") or str(
         (features or {}).get("document_subtype") or ""
     )
-    tisoware_handled = False
+    subtype_handled = False
+
     if document_subtype == "tisoware" and has_text:
         _extract_tisoware_employees(decision, text, db=db)
-        tisoware_handled = True
-        # Emit a line-count node so the caller sees lines were extracted
+        subtype_handled = True
         emp_list = decision.accepted_fields.get("employees") or []
         total_lines = sum(len(e.get("lines") or []) for e in emp_list)
         if total_lines:
@@ -322,7 +322,40 @@ def evaluate(ctx: InputContext, db: Any = None) -> Decision:
         elif has_text:
             decision.required_missing.append("timesheet_lines")
 
-    if not tisoware_handled:
+    elif document_subtype == "kinetics" and has_text:
+        from app.services.matchers.timesheet_kinetics import extract_kinetics
+
+        kinetics = extract_kinetics(text)
+        subtype_handled = True
+        if kinetics is not None:
+            if kinetics.worker_name:
+                decision.accepted_fields["worker_name"] = kinetics.worker_name
+                decision.accepted_fields["worker_names"] = [kinetics.worker_name]
+            if kinetics.period_label:
+                decision.accepted_fields["period_label"] = kinetics.period_label
+            if kinetics.period_start:
+                decision.accepted_fields["period_start"] = kinetics.period_start
+            if kinetics.period_end:
+                decision.accepted_fields["period_end"] = kinetics.period_end
+            if kinetics.total_hours is not None:
+                decision.accepted_fields["total_hours"] = kinetics.total_hours
+            if kinetics.baustelle:
+                decision.accepted_fields["baustelle"] = kinetics.baustelle
+            if kinetics.lines:
+                decision.accepted_fields["lines"] = [ln.to_dict() for ln in kinetics.lines]
+            if kinetics.notes:
+                decision.accepted_fields["notes"] = kinetics.notes
+            decision.add_node(
+                name="kinetics_extracted",
+                value=True,
+                reason_code="kinetics_header_table_extracted",
+                confidence=0.8,
+                detail=f"lines={len(kinetics.lines)}, total_hours={kinetics.total_hours}",
+            )
+        else:
+            decision.required_missing.append("timesheet_lines")
+
+    if not subtype_handled:
         preview = features.get("spreadsheet_preview")
         lines: list[dict[str, Any]] = []
         line_source = ""

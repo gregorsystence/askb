@@ -237,7 +237,12 @@ class ClassificationPipeline:
         if db is not None and entity_kind and final_code != "invoice_attachment":
             from app.services.matchers.classification_validate import apply_allowed_entity_kind_gate
 
-            gated_code, gate_reasons = apply_allowed_entity_kind_gate(db, final_code, entity_kind)
+            gated_code, gate_reasons = apply_allowed_entity_kind_gate(
+                db,
+                final_code,
+                entity_kind,
+                document_text=str(text_original or ""),
+            )
             if gate_reasons:
                 flags.extend(gate_reasons)
             if gated_code:

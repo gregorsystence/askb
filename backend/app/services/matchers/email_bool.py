@@ -379,18 +379,22 @@ def arbitrate_attachment_classification(
         "su_scheine",
     }
     if mail_invoice_locked and heuristic in schein_heuristic_codes:
+        from app.services.matchers.classification_validate import _has_strong_schein_doc_marker
         blob = " ".join(
             str(part or "").strip()
             for part in (subject, sender, document_text, " ".join(attachment_names or []))
             if str(part or "").strip()
         ).lower()
-        if signal_code in INVOICE_CLASSIFICATIONS:
+        # A document with strong schein-specific content must not be overridden
+        # by an invoice bucket derived purely from the email subject.
+        _doc_has_strong_schein = _has_strong_schein_doc_marker(str(document_text or ""), heuristic)
+        if signal_code in INVOICE_CLASSIFICATIONS and not _doc_has_strong_schein:
             flags.append("mail_invoice_lock_overrides_schein_heuristic")
             return signal_code, "mail_invoice_lock_overrides_schein_heuristic", flags
-        if llm in INVOICE_CLASSIFICATIONS and llm_confidence >= 0.55:
+        if llm in INVOICE_CLASSIFICATIONS and llm_confidence >= 0.55 and not _doc_has_strong_schein:
             flags.append("mail_invoice_lock_llm_invoice")
             return llm, "mail_invoice_lock_llm_invoice", flags
-        if _looks_like_invoice_document(blob):
+        if _looks_like_invoice_document(blob) and not _doc_has_strong_schein:
             winner = (
                 "subcontractor_invoice"
                 if "subunternehmer" in blob or "faktura" in blob or ".pl" in str(sender or "").lower()
@@ -419,9 +423,11 @@ def arbitrate_attachment_classification(
         and llm_confidence >= 0.75
         and (subject_invoice_hint or signal_code in INVOICE_CLASSIFICATIONS)
     ):
-        winner = signal_code if signal_code in INVOICE_CLASSIFICATIONS else llm
-        flags.append("invoice_subject_overrides_schein_heuristic")
-        return winner, "invoice_subject_overrides_schein_heuristic", flags
+        from app.services.matchers.classification_validate import _has_strong_schein_doc_marker
+        if not _has_strong_schein_doc_marker(str(document_text or ""), heuristic):
+            winner = signal_code if signal_code in INVOICE_CLASSIFICATIONS else llm
+            flags.append("invoice_subject_overrides_schein_heuristic")
+            return winner, "invoice_subject_overrides_schein_heuristic", flags
 
     ordered_candidates: list[tuple[str | None, str, float | None]] = []
     if signal_code:
@@ -1924,6 +1930,21 @@ def reapply_missing_prematch_contact_if_exact_email(
                 best = only
         contact = best
     if contact is None:
+        # Single-contact fallback: if the entity has exactly one active contact
+        # of the right kind, auto-inherit it even without an email match.
+        # Only triggers when COUNT == 1 (never ambiguous auto-selection).
+        single = _get_single_entity_contact(db, entity_kind=entity_kind, entity_id=prematch_entity_id)
+        if single:
+            write_entscheidung(
+                item,
+                {
+                    "prematch_contact_id": single["contact_id"],
+                    "prematch_contact_label": single["contact_label"],
+                    "prematch_contact_inherited_from_entity": True,
+                    "identity_selected_kind": single["contact_kind"],
+                },
+            )
+            return True
         return False
     apply_contact_pick_from_abgleich(item, contact)
     return True
@@ -1972,6 +1993,37 @@ def _lookup_firm_entity_contact_by_email(
 
             parent = db.get(Customer, firm_uuid)
             parent_label = str(parent.company_name or "") if parent else ""
+        else:
+            # Fallback: check entity_emails for the customer firm.
+            # This covers cases where the firm email is stored in entity_emails
+            # rather than in a CustomerContact row.
+            from app.models.entity_email import EntityEmail
+
+            ee_row = db.execute(
+                select(EntityEmail).where(
+                    EntityEmail.owner_kind == "kunde",
+                    EntityEmail.owner_id == firm_uuid,
+                    EntityEmail.deleted_at.is_(None),
+                    func.lower(EntityEmail.email) == probe,
+                ).limit(1)
+            ).scalar_one_or_none()
+            if ee_row is not None:
+                # Also try to find any CustomerContact linked to this firm to
+                # use as a representative contact (first active contact).
+                fallback_contact = db.execute(
+                    select(CustomerContact).where(
+                        CustomerContact.customer_id == firm_uuid,
+                        CustomerContact.deleted_at.is_(None),
+                        CustomerContact.active.is_(True),
+                    ).limit(1)
+                ).scalar_one_or_none()
+                if fallback_contact is not None:
+                    row = fallback_contact
+                    contact_kind = "kundenkontakt"
+                    from app.models.customer import Customer
+
+                    parent = db.get(Customer, firm_uuid)
+                    parent_label = str(parent.company_name or "") if parent else ""
     elif kind == "lieferant":
         row = db.execute(
             select(SupplierContact).where(
@@ -2054,6 +2106,93 @@ def _lookup_firm_entity_contact_by_email(
             last_name=str(getattr(row, "last_name", "") or "") or None,
             parent_label=parent_label or None,
         )
+    return {
+        "contact_id": str(row.id),
+        "contact_label": label or str(row.id),
+        "contact_kind": contact_kind,
+    }
+
+
+def _get_single_entity_contact(
+    db: Session,
+    *,
+    entity_kind: str,
+    entity_id: str,
+) -> dict[str, str] | None:
+    """Return the contact dict if the entity has exactly one active contact, else None.
+
+    Only returns a result when COUNT == 1 so auto-selection is never ambiguous.
+    Symmetric across all entity kinds (subunternehmer, kunde, lieferant, mandant).
+    """
+    from uuid import UUID
+
+    from app.models.contractor_contact import ContractorContact
+    from app.models.customer_contact import CustomerContact
+    from app.models.mandant_contact import MandantContact
+    from app.models.supplier_contact import SupplierContact
+
+    try:
+        firm_uuid = UUID(str(entity_id))
+    except (ValueError, TypeError):
+        return None
+
+    kind = str(entity_kind or "").strip()
+    model: type | None = None
+    fk_col: str = ""
+    contact_kind: str = ""
+
+    if kind == "subunternehmer":
+        model, fk_col, contact_kind = ContractorContact, "contractor_id", "subunternehmerkontakt"
+    elif kind == "kunde":
+        model, fk_col, contact_kind = CustomerContact, "customer_id", "kundenkontakt"
+    elif kind == "lieferant":
+        model, fk_col, contact_kind = SupplierContact, "supplier_id", "lieferantenkontakt"
+    elif kind == "mandant":
+        model, fk_col, contact_kind = MandantContact, "mandant_id", "mandantkontakt"
+    else:
+        return None
+
+    fk_filter = getattr(model, fk_col) == firm_uuid
+    rows = db.execute(
+        select(model).where(
+            fk_filter,
+            model.deleted_at.is_(None),
+            model.active.is_(True),
+        ).limit(2)
+    ).scalars().all()
+
+    if len(rows) != 1:
+        return None
+
+    row = rows[0]
+    parent_label = ""
+    if kind == "subunternehmer":
+        from app.models.contractor import Contractor
+
+        parent = db.get(Contractor, firm_uuid)
+        if parent:
+            parent_label = f"{parent.contractor_name or ''} {parent.contractor_first_name or ''}".strip()
+    elif kind == "kunde":
+        from app.models.customer import Customer
+
+        parent = db.get(Customer, firm_uuid)
+        parent_label = str(parent.company_name or "") if parent else ""
+    elif kind == "lieferant":
+        from app.models.supplier import Supplier
+
+        parent = db.get(Supplier, firm_uuid)
+        parent_label = str(parent.name or "") if parent else ""
+    elif kind == "mandant":
+        from app.models.mandant import Mandant
+
+        parent = db.get(Mandant, firm_uuid)
+        parent_label = str(parent.company_name or "") if parent else ""
+
+    label = _entity_person_contact_label(
+        first_name=str(getattr(row, "first_name", "") or "") or None,
+        last_name=str(getattr(row, "last_name", "") or "") or None,
+        parent_label=parent_label or None,
+    )
     return {
         "contact_id": str(row.id),
         "contact_label": label or str(row.id),
@@ -3718,6 +3857,65 @@ def quality_from_score(score: float | None) -> str | None:
     return "red"
 
 
+def _try_resolve_contractor_from_invoice_context(
+    db: Session,
+    item: MailStageItem,
+    attachments: list,
+    identity_result: dict,
+    reasons: list,
+) -> None:
+    """Wenn entity_kind=lieferant, aber Betreff oder Dateiname einen bekannten
+    Subunternehmer (Vor- + Nachname) enthält, wird die Entität auf diesen
+    Subunternehmer umgeschrieben — noch vor dem p2c_invoice_identity_lock.
+    Damit erzeugt der bestehende Lock korrekt 'subcontractor_invoice'.
+
+    Nur additive Änderungen, kein H0-Frozen-Code berührt.
+    """
+    subject_blob = str(item.subject or "").lower()
+    filename_blob = " ".join(
+        str(a.attachment_name or "").lower() for a in attachments
+    )
+    search_blob = f"{subject_blob} {filename_blob}"
+
+    contractors = db.execute(
+        select(
+            Contractor.id,
+            Contractor.contractor_name,
+            Contractor.contractor_first_name,
+        ).where(Contractor.deleted_at.is_(None))
+    ).all()
+
+    for c_id, last_name, first_name in contractors:
+        last_n = str(last_name or "").strip().lower()
+        first_n = str(first_name or "").strip().lower()
+        if not last_n:
+            continue
+        # Vollständiger Name (Vor + Nach) erforderlich um False-Positives zu vermeiden
+        if first_n:
+            if last_n in search_blob and first_n in search_blob:
+                item.entity_kind = "subunternehmer"
+                item.prematch_entity_id = str(c_id)
+                identity_result["identity_kind"] = "subunternehmer"
+                identity_result["state"] = "resolved"
+                reasons.append(
+                    f"contractor_name_in_invoice_context:{last_name}_{first_name}"
+                )
+                return
+        else:
+            # Nur Nachname: nur wenn eindeutig (mind. 5 Zeichen, ganzes Wort)
+            if len(last_n) >= 5 and re.search(
+                r'\b' + re.escape(last_n) + r'\b', search_blob
+            ):
+                item.entity_kind = "subunternehmer"
+                item.prematch_entity_id = str(c_id)
+                identity_result["identity_kind"] = "subunternehmer"
+                identity_result["state"] = "resolved"
+                reasons.append(
+                    f"contractor_lastname_in_invoice_context:{last_name}"
+                )
+                return
+
+
 def recompute_item_matching(db: Session, item: MailStageItem) -> None:
     from app.services.email_stage import (
         _clear_orphan_manual_override,
@@ -3923,6 +4121,17 @@ def recompute_item_matching(db: Session, item: MailStageItem) -> None:
             confidence = max(confidence, float(identity_result.get("confidence") or 0.0))
             reasons.append("identity_post_classification_resolve")
             priority_hits.append("entity_signal")
+
+    # Allgemeine Subunternehmer-Erkennung: wenn Lieferant-Entität matcht, aber
+    # Betreff/Dateiname einen bekannten Subunternehmer nennt → Entität korrigieren.
+    if (
+        not batch_forward
+        and identity_result.get("identity_kind") == "lieferant"
+        and effective_doc_type_code(item.classification_type) in INVOICE_CLASSIFICATIONS
+    ):
+        _try_resolve_contractor_from_invoice_context(
+            db, item, attachments, identity_result, reasons
+        )
 
     # Identity wins over OCR for invoice subtype + entity before post-classification lock runs.
     if (
@@ -4147,16 +4356,19 @@ def entity_derived_contact_from_master(
 
 
 def ensure_entity_derived_contact(db: Session, item: MailStageItem) -> bool:
-    """Real-contact-only policy: never synthesize a firm-as-contact.
+    """Attempt to auto-fill prematch_contact when entity is known but contact is absent.
 
-    Decision (chat): the prematch contact must be a real contact person (resolved via
-    exact-email or subject-name match against the entity's contact table) or empty —
-    uniform across all entity kinds. The previous synthetic fallbacks (entity master
-    person, or the entity id itself for subunternehmer) created the kunde/subunternehmer
-    asymmetry the user reported, so they are removed. This is a post-baseline function
-    (not part of frozen `a5d7bd7`), so neutralizing it does not touch the frozen engine.
+    Delegates to reapply_missing_prematch_contact_if_exact_email which now includes a
+    single-contact fallback: if the entity has exactly one active contact person the
+    contact is auto-inherited without requiring an email match.
     """
-    return False
+    reasons = dict(getattr(item, "matching_reasons", None) or {})
+    if reasons.get("prematch_contact_id"):
+        return False
+    entity_kind = str(item.entity_kind or "").strip()
+    if not entity_kind or entity_kind == "unknown" or not item.prematch_entity_id:
+        return False
+    return reapply_missing_prematch_contact_if_exact_email(db, item)
 
 
 def _resolve_prematch_contact(

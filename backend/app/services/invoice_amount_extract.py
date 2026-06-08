@@ -1355,11 +1355,16 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
         vat_percent = Decimal("0.00")
         labeled_footer = True
     elif dual_table.get("gross") is not None and preferred == "eur":
-        gross = dual_table["gross"]
-        net = dual_table.get("net") or gross
-        vat = Decimal("0.00")
-        vat_percent = Decimal("0.00")
-        labeled_footer = True
+        # dual_table["gross"] is the best EUR amount found in the table (could be per-item net
+        # OR a labeled total row).  Do NOT unconditionally set vat=0: invoices with 23% VAT
+        # will have a separate EUR brutto that triangulation can find from the EUR-only pool.
+        # Use the dual_table value only as a net/gross HINT; let triangulation correct it.
+        if gross is None:
+            gross = dual_table["gross"]
+        if net is None:
+            net = dual_table.get("net") or gross
+        # labeled_footer stays False so triangulation runs and can override with
+        # a VAT-consistent EUR triple (net + VAT → gross) when present.
 
     if prose_net is not None and (zero_vat_net_invoice or has_reverse_charge):
         gross = prose_net.quantize(Decimal("0.01"))
@@ -1406,17 +1411,29 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
                 vat_percent = parse_money_decimal(pct_match.group(1))
 
     positive_amounts = _collect_positive_document_amounts(blob)
+    # For EUR invoices with a dual-currency table, remove PLN-side amounts from the
+    # triangulation pool so that PLN net/vat/gross triples (e.g. 12041/2769/14810)
+    # do not shadow the correct EUR triple (e.g. 2862/658/3520).
+    eur_pool = (positive_amounts - pln_side_amounts) if (preferred == "eur" and pln_side_amounts) else positive_amounts
     triangulation_rates = _VAT_TRIANGULATION_RATES_PLN if preferred == "pln" else _VAT_TRIANGULATION_RATES
     if not labeled_footer:
-        triangulated = _triangulate_vat_amounts(positive_amounts, rates=triangulation_rates)
-        if gross is None and triangulated.get("gross") is not None:
+        triangulated = _triangulate_vat_amounts(eur_pool, rates=triangulation_rates)
+        # A VAT-consistent EUR triple overrides whatever dual_table set as gross/net hints.
+        if triangulated.get("gross") is not None and triangulated.get("net") is not None and triangulated.get("vat") is not None:
             gross = triangulated["gross"]
-        if net is None and triangulated.get("net") is not None:
             net = triangulated["net"]
-        if vat is None and triangulated.get("vat") is not None:
             vat = triangulated["vat"]
-        if vat_percent is None and triangulated.get("vat_percent") is not None:
-            vat_percent = triangulated["vat_percent"]
+            if vat_percent is None and triangulated.get("vat_percent") is not None:
+                vat_percent = triangulated["vat_percent"]
+        else:
+            if gross is None and triangulated.get("gross") is not None:
+                gross = triangulated["gross"]
+            if net is None and triangulated.get("net") is not None:
+                net = triangulated["net"]
+            if vat is None and triangulated.get("vat") is not None:
+                vat = triangulated["vat"]
+            if vat_percent is None and triangulated.get("vat_percent") is not None:
+                vat_percent = triangulated["vat_percent"]
 
     if gross is None:
         if preferred == "pln":
