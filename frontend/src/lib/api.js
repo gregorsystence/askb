@@ -464,6 +464,7 @@ export const emailStageApi = {
   getClassificationBundle: (id) =>
     api.get(`/mail-stage/items/${id}/classification-bundle`, { timeout: 60000 }).then((r) => r.data),
   crossResearch: (id) => api.get(`/mail-stage/items/${id}/research`).then((r) => r.data),
+  iaspExclude: (id) => api.post(`/mail-stage/items/${id}/iasp-exclude`).then((r) => r.data),
   applyAction: (id, payload) => api.post(`/mail-stage/items/${id}/actions`, payload).then((r) => r.data),
   confirmItem: (id, payload = {}) => api.post(`/mail-stage/items/${id}/confirm`, payload).then((r) => r.data),
   actionEvents: (id) => api.get(`/mail-stage/items/${id}/actions/events`).then((r) => r.data),

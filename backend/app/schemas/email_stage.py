@@ -167,6 +167,7 @@ class EmailStageItemRead(BaseModel):
     document_matching_summary: dict | None = None
     existing_document_id_for_type: str | None = None
     existing_document_valid_until: str | None = None
+    iasp_related: bool = False
     created_at: datetime
     updated_at: datetime
 

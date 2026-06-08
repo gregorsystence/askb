@@ -464,6 +464,7 @@ const STAGE_READY_REASON_LABELS = {
   entity_kind_missing: 'Entität fehlt',
   prematch_entity_missing: 'Prematch-Entität fehlt',
   contact_create_suggested: 'Kontakt anlegen vorgeschlagen',
+  contact_missing: 'Kein Ansprechpartner verknüpft',
   identity_conflict: 'Identitäts-Konflikt',
   batch_invoice_forward: 'Mehrere Rechnungen (Batch-Forward)',
   mail_classification_missing: 'Mail-Klassifizierung fehlt',
@@ -1459,6 +1460,28 @@ export function EmailImportWizardPage() {
     },
     onSettled: () => {
       setActiveAnalyzeAttachmentId(null)
+    },
+  })
+
+  const iaspExcludeMutation = useMutation({
+    mutationFn: (itemId) => emailStageApi.iaspExclude(itemId),
+    onSuccess: (_data, itemId) => {
+      // Optimistic remove: same pattern as commit row dismissal.
+      setDismissedStageIds((prev) => {
+        const next = new Set(prev)
+        next.add(String(itemId))
+        return next
+      })
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        next.delete(String(itemId))
+        return next
+      })
+      setNotice('Mail als IASP ausgeschlossen und aus Stage entfernt.')
+      invalidateRunLiveQueries()
+    },
+    onError: (err) => {
+      setNotice(`IASP-Ausschluss Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
     },
   })
 
@@ -3341,10 +3364,34 @@ export function EmailImportWizardPage() {
                             setSelectedIds(next)
                           }}
                         />
+                        {row.iasp_related && (
+                          <div className="mt-1" title="Diese Mail hat IASP-Bezug — aus der Verwaltung ausschließen">
+                            <label className="flex cursor-pointer items-center gap-1 text-[9px] text-warning">
+                              <input
+                                type="checkbox"
+                                className="accent-warning"
+                                checked={false}
+                                onChange={() => {
+                                  if (window.confirm('Mail als IASP ausschließen? Die Mail wird aus Stage und Queue entfernt und beim nächsten Scan nicht mehr erfasst.')) {
+                                    iaspExcludeMutation.mutate(row.id)
+                                  }
+                                }}
+                              />
+                              IASP
+                            </label>
+                          </div>
+                        )}
                       </td>
                       <td className="px-2 py-2 text-text-muted">{formatDate(row.received_at)}</td>
                       <td className="px-2 py-2">
-                        <p className="truncate text-text-primary">{row.sender_name || '—'}</p>
+                        <div className="flex items-center gap-1.5">
+                          <p className="truncate text-text-primary">{row.sender_name || '—'}</p>
+                          {row.iasp_related && (
+                            <span className="shrink-0 rounded bg-red-600 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-white">
+                              IASP
+                            </span>
+                          )}
+                        </div>
                         <p className="truncate text-text-muted">{row.sender_email || '—'}</p>
                         {detectedDocLabel ? (
                           <p className="mt-0.5 truncate text-[10px] text-success">
@@ -3445,7 +3492,6 @@ export function EmailImportWizardPage() {
                                 disabled={
                                   commitLocked
                                   || enrichmentsBlockCommit(row, approvedEnrichments)
-                                  || identityBlocksCommit(row, forceCommitOverrides)
                                 }
                               >
                                 Commit (1)
@@ -3454,21 +3500,6 @@ export function EmailImportWizardPage() {
                                 <p className="mt-1 text-[10px] leading-snug text-warning" title={blockReason}>
                                   {blockReason}
                                 </p>
-                              ) : null}
-                              {identityBlocksCommit(row, forceCommitOverrides) ? (
-                                <label className="mt-1 flex items-center gap-1 text-[10px] text-warning">
-                                  <input
-                                    type="checkbox"
-                                    checked={Boolean(forceCommitOverrides[row.id])}
-                                    onChange={(event) =>
-                                      setForceCommitOverrides((prev) => ({
-                                        ...prev,
-                                        [row.id]: event.target.checked,
-                                      }))
-                                    }
-                                  />
-                                  Trotzdem committen
-                                </label>
                               ) : null}
                             </>
                           )
@@ -3611,7 +3642,10 @@ export function EmailImportWizardPage() {
                                   )
                                   const docClassOptions = attachmentClassificationSelectOptionsForRow(row, a)
                                   const docClassValue = attachmentClassificationSelectValue(a, row)
-                                  const entityChoices = entityChoicesForRow(row)
+                                  // Use the attachment-level override_entity_kind when set so that
+                                  // the entity dropdown shows the correct list after a kind change.
+                                  const _attachmentKind = a?.override_entity_kind || row.entity_kind
+                                  const entityChoices = entityChoicesForRow({ ...row, entity_kind: _attachmentKind })
                                   const attachmentFieldStatus = deriveAttachmentMatchingFieldStatus(
                                     attachmentPreview,
                                     row,

@@ -163,7 +163,10 @@ from app.services.email_stage import (
     update_stage_attachment,
     merge_invoice_documents_manual,
     get_timesheet_domain_concept,
+    _hard_delete_stage_runtime_data,
+    _cleanup_mail_to_classify_on_commit,
 )
+from app.services.iasp_exclude import add_iasp_exclusion as _iasp_add_exclusion
 from app.services.graph_mail import GraphMailError
 from app.services.document_office_convert import is_office_document
 from app.services.image_document_convert import is_raster_image_document
@@ -1111,10 +1114,15 @@ def list_items(
         offset=offset,
     )
     from app.services.matchers.email_bool import reapply_missing_prematch_contact_if_exact_email
+    from app.services.iasp_exclude import detect_iasp_related as _detect_iasp_related_api
 
     items_out = []
     for r in rows:
         validated = EmailStageItemRead.model_validate(r)
+        # IASP flag: always computed — independent of the matching preview enrichment.
+        _iasp_flag = _detect_iasp_related_api(r.subject, r.body_text or r.body_preview)
+        if _iasp_flag:
+            validated = validated.model_copy(update={"iasp_related": True})
         # Enrich matching_reasons with flattened entscheidung keys so the
         # frontend reconnect fallback can read prematch_contact_id / prematch_contact_label
         # at the top level (same structure as the live-log and item-detail endpoints).
@@ -1433,6 +1441,36 @@ def patch_item(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return EmailStageItemRead.model_validate(row)
+
+
+@router.post("/items/{item_id}/iasp-exclude", summary="Exclude an IASP-related mail from the management system")
+def iasp_exclude_item(
+    item_id: UUID,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    """Adds the mail to the persistent IASP exclude list (hidden JSON store),
+    hard-deletes the stage runtime rows and mail_to_classify queue row, and
+    does NOT create a documents_emails row — so the mail stays invisible and
+    is suppressed on every future re-scan.
+    """
+    item = db.get(MailStageItem, item_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Stage item not found")
+    _iasp_add_exclusion(
+        mailbox=item.mailbox,
+        message_id_o365=item.message_id,
+        internet_message_id=item.internet_message_id,
+        subject=item.subject,
+        sender_email=item.sender_email,
+        reason="manual_iasp_checkbox",
+    )
+    # Purge queue row (same as commit path, but no documents_emails write).
+    _cleanup_mail_to_classify_on_commit(db, mailbox=item.mailbox, message_id=item.message_id)
+    # Hard-delete stage runtime rows.
+    _hard_delete_stage_runtime_data(db, item_id=item.id)
+    db.commit()
+    return {"ok": True, "excluded_message_id": item.message_id}
 
 
 @router.patch("/attachments/{attachment_id}", response_model=EmailStageAttachmentRead, summary="Patch staged attachment flags")

@@ -62,13 +62,19 @@ from app.models.subcontractor_invoice_entry import SubcontractorInvoiceEntry
 from app.models.supplier import Supplier
 from app.models.supplier_contact import SupplierContact
 from app.models._base import DocumentSource, DocumentStatus, OwnerKind, ReviewStatus
+from app.services.iasp_exclude import (
+    add_iasp_exclusion as _iasp_add_exclusion,
+    detect_iasp_related as _detect_iasp_related,
+    excluded_message_ids as _iasp_excluded_message_ids,
+    is_iasp_excluded as _is_iasp_excluded,
+)
 from app.services.document_storage_path_registry import (
     get_sharepoint_url,
     ort_for_category_bucket,
     resolve_storage_directory,
 )
 from app.services.graph_mail import GraphMailClient, GraphMessage
-from app.services.mail_body import apply_graph_message_body_to_stage_item, stage_item_mail_body_text
+from app.services.mail_body import apply_graph_message_body_to_stage_item, stage_item_mail_body_text, _strip_surrogates as _sanitize_text
 from app.services.sharepoint import SharePointClient, SharePointError
 from app.services.contractor_sharepoint_folders import (
     ensure_contractor_sharepoint_folder,
@@ -6003,6 +6009,8 @@ def sync_mailbox_to_classify_queue(
     now = datetime.now(UTC)
     allowed_folder_ids, folder_paths = _allowed_folder_scope(client, mailbox)
     committed_ids = _committed_message_ids(db, mailbox=mailbox)
+    # IASP exclude-list: never re-queue messages the user has explicitly excluded.
+    iasp_excluded_ids = _iasp_excluded_message_ids()
     report: dict[str, Any] = {
         "mailbox": mailbox,
         "apply": bool(apply),
@@ -6010,6 +6018,7 @@ def sync_mailbox_to_classify_queue(
         "since": since.isoformat() if since else None,
         "graph_messages_seen": 0,
         "committed_skipped": 0,
+        "iasp_excluded_skipped": 0,
         "pending_upserted": 0,
         "pending_updated": 0,
         "queue_removed_committed": 0,
@@ -6048,6 +6057,18 @@ def sync_mailbox_to_classify_queue(
                         )
                         if deleted.rowcount:
                             report["queue_removed_committed"] = int(report["queue_removed_committed"]) + int(deleted.rowcount or 0)
+                    continue
+
+                # IASP exclude: remove from queue and never re-queue.
+                if msg_id in iasp_excluded_ids:
+                    report["iasp_excluded_skipped"] = int(report["iasp_excluded_skipped"]) + 1
+                    if apply:
+                        db.execute(
+                            delete(MailToClassify).where(
+                                MailToClassify.mailbox == mailbox,
+                                MailToClassify.message_id_o365 == msg_id,
+                            )
+                        )
                     continue
 
                 existing_queue = db.execute(
@@ -6295,6 +6316,14 @@ def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> M
                     clear_stage_item_id=True,
                     stage_match_reason="documents_email_committed",
                 )
+                continue
+
+            # IASP exclude: discard queue row without staging.
+            if _is_iasp_excluded(message_id):
+                db.execute(
+                    delete(MailToClassify).where(MailToClassify.id == queue_row.id)
+                )
+                db.commit()
                 continue
 
             run.total_messages_seen += 1
@@ -7020,7 +7049,9 @@ def _ingest_single_mail_into_stage(
             )
 
         # Step 3: Row create or metadata refresh (never overwrites user-protected fields)
-        signature = _extract_signature(msg.body_preview)
+        # Sanitize raw Graph text before any DB write — lone Unicode surrogates crash psycopg UTF-8 encoding.
+        _safe_preview = _sanitize_text(msg.body_preview)
+        signature = _extract_signature(_safe_preview)
         folder_name = folder_path.split("/")[-1] if folder_path else folder_id
         if existing is None:
             item = MailStageItem(
@@ -7033,12 +7064,12 @@ def _ingest_single_mail_into_stage(
                 source_folder_name=folder_name,
                 source_folder_path=folder_path,
                 graph_parent_folder_id=msg.parent_folder_id or folder_id,
-                subject=msg.subject,
-                sender_name=msg.sender_name,
+                subject=_sanitize_text(msg.subject),
+                sender_name=_sanitize_text(msg.sender_name),
                 sender_email=msg.sender_email,
                 received_at=msg.received_at,
                 sent_at=msg.sent_at,
-                body_preview=msg.body_preview,
+                body_preview=_safe_preview,
                 signature_text=signature,
                 classification_type="other",
                 entity_kind="unknown",
@@ -7085,12 +7116,12 @@ def _ingest_single_mail_into_stage(
             item.source_folder_path = folder_path
             item.source_folder_name = folder_name
             item.graph_parent_folder_id = msg.parent_folder_id or folder_id
-            item.subject = msg.subject
-            item.sender_name = msg.sender_name
+            item.subject = _sanitize_text(msg.subject)
+            item.sender_name = _sanitize_text(msg.sender_name)
             item.sender_email = msg.sender_email
             item.received_at = msg.received_at
             item.sent_at = msg.sent_at
-            item.body_preview = msg.body_preview
+            item.body_preview = _safe_preview
             item.conversation_id = msg.conversation_id
             item.signature_text = signature
             run.total_already_present += 1

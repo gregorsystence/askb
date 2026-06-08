@@ -28,7 +28,7 @@ _DECIMAL_AMOUNT_PATTERN = re.compile(
     r"(?<!\d)(\d{1,3}(?:[.\s']\d{3})*[.,]\d{2}|\d+[.,]\d{2})(?!\d)"
 )
 _EUR_INTEGER_PATTERN = re.compile(
-    r"(?<!\d)(\d{1,3}(?:[.\s']\d{3})+|\d{3,})(?=\s*(?:€|EUR|eur|euro)\b)"
+    r"(?<!\d)(\d{1,3}(?:[.\s']\d{3})+|\d{3,})(?=[ \t]*(?:€|EUR|eur|euro)\b)"
 )
 _FULL_DATE_PATTERN = re.compile(r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b")
 _DATE_KEYWORDS = (
@@ -1179,7 +1179,10 @@ def is_amount_match_excluded(blob: str, match: re.Match[str], *, dec: Decimal) -
     after = blob[end : min(len(blob), end + 8)]
     if re.match(r"\.\d{2,4}\b", after):
         return True
-    window_start = max(0, start - 4)
+    # Guard: a bare year integer (1900–2099) is never a valid invoice amount.
+    if dec == dec.to_integral_value() and 1900 <= int(dec) <= 2099:
+        return True
+    window_start = max(0, start - 8)
     window_end = min(len(blob), end + 12)
     if _FULL_DATE_PATTERN.search(blob[window_start:window_end]):
         return True
