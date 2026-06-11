@@ -74,9 +74,12 @@ _INVOICE_NO_LABELS = (
 _CORRECTION_TERMS = (
     "rechnungskorrektur",
     "korrekturrechnung",
+    "korrekturfaktura",
     "gutschrift",
     "credit note",
     "correction invoice",
+    "faktura korygująca",
+    "faktura korygujaca",
 )
 
 _INVOICE_DATE_LABELS = (
@@ -1155,6 +1158,16 @@ def find_best_mandant_by_invoice_text(
 
     if not candidates:
         return None, {"score": 0, "reasons": ["no_mandant_text_match"], "validated": False}
+
+    _IASP_MANDANT_UUID = "15892c45-3e64-4cc5-8f02-fb459892eccb"
+
+    candidates = [
+        c for c in candidates
+        if str(c[0].id) != _IASP_MANDANT_UUID
+        and "iasp" not in (c[0].company_name or "").lower()
+    ]
+    if not candidates:
+        return None, {"score": 0, "reasons": ["mandant_blocked_iasp"], "validated": False}
 
     candidates.sort(key=lambda row: (-row[1], -len(row[3]), str(row[0].company_name or "")))
     best_mandant, best_score, _, best_reasons = candidates[0]

@@ -22,17 +22,33 @@ IASP_EXCLUDE_PATH: Path = Path(__file__).resolve().parents[2] / "data" / "iasp_e
 # ─── Detection ────────────────────────────────────────────────────────────────
 
 # Simple token set — both_layered: subject OR attachment/body text
-_IASP_TOKENS: tuple[str, ...] = ("iasp",)
+_IASP_TOKENS: tuple[str, ...] = ("iasp", "6161578948", "iasp spółka", "iasp sp. z")
 
 
-def detect_iasp_related(subject: str | None, text: str | None) -> bool:
-    """Return True if subject or any attachment text references IASP.
+def detect_iasp_related(
+    subject: str | None,
+    text: str | None,
+    *,
+    attachment_filenames: list[str] | None = None,
+    document_text: str | None = None,
+) -> bool:
+    """Return True if subject, body text, attachment filenames, or document text reference IASP.
 
     This is a UI/exclude hint only — it does NOT affect classification_type or
     entity matching.
     """
     blob = f"{subject or ''}\n{text or ''}".lower()
-    return any(tok in blob for tok in _IASP_TOKENS)
+    if any(tok in blob for tok in _IASP_TOKENS):
+        return True
+    if attachment_filenames:
+        fname_blob = " ".join(attachment_filenames).lower()
+        if any(tok in fname_blob for tok in _IASP_TOKENS):
+            return True
+    if document_text:
+        doc_blob = document_text.lower()
+        if any(tok in doc_blob for tok in _IASP_TOKENS):
+            return True
+    return False
 
 
 # ─── JSON store helpers ────────────────────────────────────────────────────────

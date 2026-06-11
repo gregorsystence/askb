@@ -50,19 +50,26 @@ def main() -> None:
 
         print(f"Found IASP mandant: id={row.id!r} name={row.company_name!r} deleted_at={row.deleted_at!r}")
 
-        if row.deleted_at is not None:
-            print("Already soft-deleted — no change needed.")
+        if row.deleted_at is not None and str(row.status or "") == "inactive":
+            print("Already soft-deleted + inactive — no change needed.")
             return
 
         if not args.apply:
-            print("[DRY-RUN] Would set deleted_at to now to hide from admin list.")
+            needs = []
+            if row.deleted_at is None:
+                needs.append("set deleted_at")
+            if str(row.status or "") != "inactive":
+                needs.append(f"set status=inactive (current: {row.status!r})")
+            print(f"[DRY-RUN] Would: {', '.join(needs)}")
             print("Re-run with --apply to execute.")
             return
 
-        row.deleted_at = datetime.now(timezone.utc)
+        if row.deleted_at is None:
+            row.deleted_at = datetime.now(timezone.utc)
+        row.status = "inactive"
         db.commit()
         db.refresh(row)
-        print(f"[APPLIED] Soft-deleted IASP mandant: deleted_at={row.deleted_at!r}")
+        print(f"[APPLIED] Soft-deleted IASP mandant: deleted_at={row.deleted_at!r} status={row.status!r}")
 
 
 if __name__ == "__main__":

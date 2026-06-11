@@ -5570,6 +5570,15 @@ def _live_mail_sync_from_item(
             mail_preview=mail_matching_preview,
             attachments=attachments,
         )
+        _att_fnames = [a.filename for a in attachments if getattr(a, "filename", None)]
+        _att_doc_text = "\n".join(
+            str(a.ocr_text).strip() for a in attachments if a.ocr_text and str(a.ocr_text).strip()
+        ) or None
+        row["iasp_related"] = _detect_iasp_related(
+            item.subject, item.body_text or item.body_preview,
+            attachment_filenames=_att_fnames,
+            document_text=_att_doc_text,
+        )
         if bump_last_step_at:
             row["last_step_at"] = now
         state["last_event_at"] = now
@@ -6351,6 +6360,24 @@ def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> M
                 db.commit()
                 continue
 
+            # --- IASP pre-ingest auto-exclude ---
+            _att_fnames = [a.name for a in (msg.attachments or []) if getattr(a, "name", None)]
+            if _detect_iasp_related(
+                queue_row.subject,
+                msg.body_text or queue_row.body_preview,
+                attachment_filenames=_att_fnames,
+            ):
+                _iasp_add_exclusion(
+                    mailbox=run.mailbox,
+                    message_id_o365=message_id,
+                    subject=queue_row.subject,
+                    sender_email=queue_row.sender_email,
+                    reason="auto_iasp_detect_ingest",
+                )
+                db.execute(delete(MailToClassify).where(MailToClassify.id == queue_row.id))
+                db.commit()
+                continue
+
             folder_id = str(queue_row.source_folder_id or msg.parent_folder_id or "")
             folder_path = str(queue_row.source_folder_path or folder_id)
             _ingest_single_mail_into_stage(
@@ -6363,6 +6390,34 @@ def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> M
                 queue_row=queue_row,
             )
             db.commit()
+
+            _IASP_SAFE_DOC_TOKENS = ("6161578948", "iasp spółka", "iasp sp. z")
+            _post_item = db.execute(
+                select(MailStageItem).where(
+                    MailStageItem.message_id == message_id,
+                    MailStageItem.mailbox == run.mailbox,
+                    MailStageItem.deleted_at.is_(None),
+                )
+            ).scalar_one_or_none()
+            if _post_item is not None:
+                _post_atts = list_stage_attachments(db, item_id=_post_item.id)
+                _doc_blob = "\n".join(
+                    str(a.ocr_text).strip() for a in _post_atts if a.ocr_text and str(a.ocr_text).strip()
+                ).lower()
+                if _doc_blob and any(tok in _doc_blob for tok in _IASP_SAFE_DOC_TOKENS):
+                    logger.info(
+                        "Post-ingest IASP detected in OCR text for message_id=%s item=%s — auto-excluding",
+                        message_id, _post_item.id,
+                    )
+                    _iasp_add_exclusion(
+                        mailbox=run.mailbox,
+                        message_id_o365=message_id,
+                        subject=_post_item.subject,
+                        sender_email=_post_item.sender_email,
+                        reason="auto_iasp_postingest_ocr",
+                    )
+                    _hard_delete_stage_runtime_data(db, item_id=_post_item.id)
+                    db.commit()
 
         return _finalize_stage_run_after_ingest(db, run_id=run_id)
     except Exception as exc:  # noqa: BLE001
@@ -6681,6 +6736,7 @@ def build_run_live_log(*, run_id: UUID) -> dict[str, Any]:
                     "invoice_fillable_total": int(row.get("invoice_fillable_total") or 0),
                     "invoice_duplicate_preview": row.get("invoice_duplicate_preview"),
                     "body_preview": row.get("body_preview"),
+                    "iasp_related": bool(row.get("iasp_related")),
                 }
             )
         return {
@@ -11390,6 +11446,9 @@ def _stage_item_direction(item: MailStageItem) -> str:
     )
 
 
+_IASP_MANDANT_UUID_STR = "15892c45-3e64-4cc5-8f02-fb459892eccb"
+
+
 def _resolve_commit_mandant_id(
     db: Session,
     *,
@@ -11399,6 +11458,9 @@ def _resolve_commit_mandant_id(
 ) -> UUID | None:
     raw = str(suggestion.get("mandant_id") or "").strip()
     if raw and re.fullmatch(r"[0-9a-fA-F-]{36}", raw):
+        if raw.lower() == _IASP_MANDANT_UUID_STR:
+            logger.warning("_resolve_commit_mandant_id: blocked IASP mandant from suggestion for item=%s", item.id)
+            return None
         return UUID(raw)
     message_text = _build_message_text(item, attachments) or ""
     invoice_text = _invoice_text_from_attachments(attachments) or message_text
@@ -11430,6 +11492,9 @@ def _resolve_commit_mandant_id(
     if item.entity_kind == "mandant":
         prematch_id = str(item.prematch_entity_id or "").strip()
         if prematch_id and re.fullmatch(r"[0-9a-fA-F-]{36}", prematch_id):
+            if prematch_id.lower() == _IASP_MANDANT_UUID_STR:
+                logger.warning("_resolve_commit_mandant_id: blocked IASP mandant from prematch for item=%s", item.id)
+                return None
             mandant = db.get(Mandant, UUID(prematch_id))
             if mandant is not None and mandant.deleted_at is None:
                 return mandant.id

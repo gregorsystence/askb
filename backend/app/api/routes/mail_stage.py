@@ -1119,8 +1119,18 @@ def list_items(
     items_out = []
     for r in rows:
         validated = EmailStageItemRead.model_validate(r)
-        # IASP flag: always computed — independent of the matching preview enrichment.
-        _iasp_flag = _detect_iasp_related_api(r.subject, r.body_text or r.body_preview)
+        _att_rows = list_stage_attachments(db, item_id=r.id)
+        _att_fnames = [a.filename for a in _att_rows if getattr(a, "filename", None)]
+        _att_doc_text = "\n".join(
+            str(a.ocr_text).strip()
+            for a in _att_rows
+            if a.ocr_text and str(a.ocr_text).strip()
+        ) or None
+        _iasp_flag = _detect_iasp_related_api(
+            r.subject, r.body_text or r.body_preview,
+            attachment_filenames=_att_fnames,
+            document_text=_att_doc_text,
+        )
         if _iasp_flag:
             validated = validated.model_copy(update={"iasp_related": True})
         # Enrich matching_reasons with flattened entscheidung keys so the
@@ -1471,6 +1481,44 @@ def iasp_exclude_item(
     _hard_delete_stage_runtime_data(db, item_id=item.id)
     db.commit()
     return {"ok": True, "excluded_message_id": item.message_id}
+
+
+@router.post("/items/iasp-exclude-batch", summary="Batch-exclude IASP-marked mails")
+def iasp_exclude_batch(
+    payload: dict,
+    db: Session = Depends(get_db),
+    _: User = Depends(get_current_user),
+) -> dict:
+    """Batch-exclude multiple IASP mails. Each item is added to the persistent
+    IASP exclude list and its stage runtime rows + queue row are hard-deleted.
+    """
+    item_ids = payload.get("item_ids") or []
+    excluded = 0
+    errors: list[str] = []
+    for raw_id in item_ids:
+        try:
+            item = db.get(MailStageItem, UUID(str(raw_id)))
+        except (ValueError, TypeError):
+            errors.append(f"invalid_id:{raw_id}")
+            continue
+        if item is None:
+            continue
+        _iasp_add_exclusion(
+            mailbox=item.mailbox,
+            message_id_o365=item.message_id,
+            internet_message_id=item.internet_message_id,
+            subject=item.subject,
+            sender_email=item.sender_email,
+            reason="batch_iasp_exclude",
+        )
+        _cleanup_mail_to_classify_on_commit(db, mailbox=item.mailbox, message_id=item.message_id)
+        _hard_delete_stage_runtime_data(db, item_id=item.id)
+        excluded += 1
+    db.commit()
+    result: dict = {"ok": True, "excluded_count": excluded}
+    if errors:
+        result["errors"] = errors
+    return result
 
 
 @router.patch("/attachments/{attachment_id}", response_model=EmailStageAttachmentRead, summary="Patch staged attachment flags")

@@ -7,6 +7,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from app.services.doc_type_registry import is_subscheine_code, normalize_doc_type_code, resolve_matcher_code
+from app.services.matchers.bool_additional_documents_files import _is_construction_plan, _extract_plan_meta
 from app.services.matchers.classification_validate import validate_classification_candidate
 from app.services.matchers.doc_type_buzzwords import (
     build_classification_text_blob,
@@ -62,6 +63,24 @@ def classify_attachment_after_text(
             "classification_source": "filename_or_text_invoice_attachment",
             "matcher_decision": None,
             "buzzword_hits": ["invoice_attachment"],
+            "validation_reasons": [],
+        }
+
+    # Construction-plan pre-check: bypass subject-driven mail heuristic (e.g. "AW: Bestellung")
+    # that would otherwise override the plan classification with purchase_order.
+    _plan_text_lower = (text_german or text_original or "").lower()
+    _plan_fname_lower = name.lower()
+    if _is_construction_plan(_plan_text_lower, _plan_fname_lower):
+        _plan_meta = _extract_plan_meta(text_german or text_original or "")
+        _plan_decision = Decision(doc_type_code="construction_plan")
+        _plan_decision.accepted_fields["document_type_code"] = "construction_plan"
+        if _plan_meta:
+            _plan_decision.accepted_fields["document_meta_manual"] = _plan_meta
+        return {
+            "classification_hint": "construction_plan",
+            "classification_source": "content_precheck_construction_plan",
+            "matcher_decision": _plan_decision,
+            "buzzword_hits": ["construction_plan_content_gate"],
             "validation_reasons": [],
         }
 

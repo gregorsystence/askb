@@ -986,6 +986,7 @@ export function EmailImportWizardPage() {
   const commitInFlightRef = useRef(false)
   const [expandedId, setExpandedId] = useState(null)
   const [selectedIds, setSelectedIds] = useState(() => new Set())
+  const [iaspMarkedIds, setIaspMarkedIds] = useState(() => new Set())
   const [selectedAttachment, setSelectedAttachment] = useState(null)
   const [activeAnalyzeAttachmentId, setActiveAnalyzeAttachmentId] = useState(null)
   const [splitPreselect, setSplitPreselect] = useState({})
@@ -1323,6 +1324,13 @@ export function EmailImportWizardPage() {
           [idKey]: { fields: { ...previousFields, ...patchFields } },
         }
       })
+      if (Object.prototype.hasOwnProperty.call(patchFields, 'entity_kind')) {
+        setMatchingSnapshotById((prev) => {
+          const next = { ...prev }
+          delete next[idKey]
+          return next
+        })
+      }
     },
     onSuccess: (data, variables) => {
       // Reconcile only the fields the user actually patched — never let the
@@ -1355,6 +1363,9 @@ export function EmailImportWizardPage() {
         qc.invalidateQueries({ queryKey: ['email-stage-item-hydration', expandedId] })
         if (patchedKeys.includes('classification_type')) {
           qc.invalidateQueries({ queryKey: ['email-stage-attachments', expandedId] })
+        }
+        if (patchedKeys.includes('entity_kind')) {
+          qc.invalidateQueries({ queryKey: ['email-stage-classification-bundle', expandedId] })
         }
       }
     },
@@ -1482,6 +1493,32 @@ export function EmailImportWizardPage() {
     },
     onError: (err) => {
       setNotice(`IASP-Ausschluss Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
+    },
+  })
+
+  const iaspExcludeBatchMutation = useMutation({
+    mutationFn: (itemIds) => emailStageApi.iaspExcludeBatch(itemIds),
+    onSuccess: (data, itemIds) => {
+      setDismissedStageIds((prev) => {
+        const next = new Set(prev)
+        for (const id of itemIds) next.add(String(id))
+        return next
+      })
+      setIaspMarkedIds((prev) => {
+        const next = new Set(prev)
+        for (const id of itemIds) next.delete(String(id))
+        return next
+      })
+      setSelectedIds((prev) => {
+        const next = new Set(prev)
+        for (const id of itemIds) next.delete(String(id))
+        return next
+      })
+      setNotice(`${data.excluded_count} IASP-Mail(s) ausgeschlossen und aus Stage entfernt.`)
+      invalidateRunLiveQueries()
+    },
+    onError: (err) => {
+      setNotice(`IASP-Batch-Ausschluss Fehler: ${err?.response?.data?.detail || err?.message || 'unbekannt'}`)
     },
   })
 
@@ -1716,6 +1753,22 @@ export function EmailImportWizardPage() {
     dismissedStageIds,
     runStatus,
   ])
+
+  useEffect(() => {
+    if (!items.length) return
+    setIaspMarkedIds((prev) => {
+      const next = new Set(prev)
+      let changed = false
+      for (const row of items) {
+        const id = String(row.id || '').trim()
+        if (id && row.iasp_related && !next.has(id)) {
+          next.add(id)
+          changed = true
+        }
+      }
+      return changed ? next : prev
+    })
+  }, [items])
 
   const stageAllRows = useMemo(() => {
     if (!items.length) return []
@@ -2288,6 +2341,10 @@ export function EmailImportWizardPage() {
   const selectedCount = useMemo(
     () => visibleIds.filter((id) => selectedIds.has(id)).length,
     [visibleIds, selectedIds],
+  )
+  const iaspMarkedCount = useMemo(
+    () => visibleIds.filter((id) => iaspMarkedIds.has(id)).length,
+    [visibleIds, iaspMarkedIds],
   )
   const allVisibleSelected = visibleIds.length > 0 && selectedCount === visibleIds.length
   const upsertPct = phaseProgressPercent(runProgress?.phases?.upsert)
@@ -3167,6 +3224,23 @@ export function EmailImportWizardPage() {
           >
             {commitLocked ? 'Stapelcommit läuft …' : `Stapelcommit (${selectedCount})`}
           </button>
+          <button
+            type="button"
+            className="rounded border border-red-600/70 bg-red-600/10 px-4 py-2 text-xs uppercase tracking-[0.18em] text-red-500"
+            onClick={() => {
+              const marked = visibleIds.filter((id) => iaspMarkedIds.has(id))
+              if (!marked.length) return
+              iaspExcludeBatchMutation.mutate(marked)
+            }}
+            disabled={!iaspMarkedCount || iaspExcludeBatchMutation.isPending}
+            title={
+              !iaspMarkedCount
+                ? 'Keine IASP-markierten Mails'
+                : `${iaspMarkedCount} IASP-Mail(s) ausschließen`
+            }
+          >
+            {iaspExcludeBatchMutation.isPending ? 'IASP Exclude läuft …' : `IASP Exclude (${iaspMarkedCount})`}
+          </button>
         </div>
         <div className="mt-3 flex flex-wrap items-center gap-4 text-xs text-text-muted">
           <span className="text-warning">Maximal {BATCH_MAX} ausgewählte Einträge pro Batch.</span>
@@ -3364,33 +3438,11 @@ export function EmailImportWizardPage() {
                             setSelectedIds(next)
                           }}
                         />
-                        {row.iasp_related && (
-                          <div className="mt-1" title="Diese Mail hat IASP-Bezug — aus der Verwaltung ausschließen">
-                            <label className="flex cursor-pointer items-center gap-1 text-[9px] text-warning">
-                              <input
-                                type="checkbox"
-                                className="accent-warning"
-                                checked={false}
-                                onChange={() => {
-                                  if (window.confirm('Mail als IASP ausschließen? Die Mail wird aus Stage und Queue entfernt und beim nächsten Scan nicht mehr erfasst.')) {
-                                    iaspExcludeMutation.mutate(row.id)
-                                  }
-                                }}
-                              />
-                              IASP
-                            </label>
-                          </div>
-                        )}
                       </td>
                       <td className="px-2 py-2 text-text-muted">{formatDate(row.received_at)}</td>
                       <td className="px-2 py-2">
                         <div className="flex items-center gap-1.5">
                           <p className="truncate text-text-primary">{row.sender_name || '—'}</p>
-                          {row.iasp_related && (
-                            <span className="shrink-0 rounded bg-red-600 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-white">
-                              IASP
-                            </span>
-                          )}
                         </div>
                         <p className="truncate text-text-muted">{row.sender_email || '—'}</p>
                         {detectedDocLabel ? (
@@ -3460,6 +3512,36 @@ export function EmailImportWizardPage() {
                           </p>
                         ) : null}
                         <p className="mt-1 text-[10px] text-text-muted">{row.stage_processing_status || row.processing_state}</p>
+                        {row.iasp_related && (
+                          <span className="mt-1 inline-block rounded bg-red-600 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-white">
+                            IASP
+                          </span>
+                        )}
+                        <div className="mt-1">
+                          <label
+                            className="flex cursor-pointer items-center gap-1 text-[9px] text-warning"
+                            title="IASP markieren — wird beim Stapel-Exclude aus Stage entfernt"
+                          >
+                            <input
+                              type="checkbox"
+                              className="accent-warning"
+                              checked={iaspMarkedIds.has(row.id)}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={(e) => {
+                                setIaspMarkedIds((prev) => {
+                                  const next = new Set(prev)
+                                  if (e.target.checked) {
+                                    next.add(row.id)
+                                  } else {
+                                    next.delete(row.id)
+                                  }
+                                  return next
+                                })
+                              }}
+                            />
+                            IASP
+                          </label>
+                        </div>
                       </td>
                       <td className="px-2 py-2">
                         <p

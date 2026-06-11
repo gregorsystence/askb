@@ -339,8 +339,10 @@ def evaluate(ctx: InputContext, db: Any = None) -> Decision:
         )
 
     # --- Subtype-specific extraction (takes priority over generic lines) ---
-    document_subtype = decision.accepted_fields.get("document_subtype") or str(
-        (features or {}).get("document_subtype") or ""
+    document_subtype = (
+        decision.accepted_fields.get("document_subtype")
+        or str((features.get("timesheet_extraction") or {}).get("document_subtype") or "")
+        or str((features or {}).get("document_subtype") or "")
     )
     subtype_handled = False
 
@@ -361,9 +363,11 @@ def evaluate(ctx: InputContext, db: Any = None) -> Decision:
             decision.required_missing.append("timesheet_lines")
 
     elif document_subtype == "kinetics" and has_text:
+        import re as _re
         from app.services.matchers.timesheet_kinetics import extract_kinetics
 
-        kinetics = extract_kinetics(text)
+        kinetics_text = _re.sub(r'\*+', '', text)
+        kinetics = extract_kinetics(kinetics_text)
         subtype_handled = True
         if kinetics is not None:
             if kinetics.worker_name:

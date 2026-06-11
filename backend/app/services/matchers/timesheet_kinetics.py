@@ -407,6 +407,10 @@ def extract_kinetics(text: str) -> KineticsResult | None:
     header = _extract_header(text)
 
     result.worker_name = header.get("name_monteur")
+    if result.worker_name:
+        result.worker_name = re.sub(
+            r'\s+Personal[-\s]?Nr\.?\s*$', '', result.worker_name, flags=re.IGNORECASE
+        ).strip() or None
     result.personal_nr = header.get("personal_nr")
     result.kunde = header.get("kunde")
     result.auftragsnummer = header.get("auftragsnummer")

@@ -185,6 +185,18 @@ _EXPLICIT_EUR_AMOUNT_FOOTER_PATTERN = re.compile(
 )
 
 _AMOUNT_TOKEN = rf"({_AMT})"
+# Correction invoice totals: allow optional leading minus (KORREKTURFAKTURA / FAKTURA KORYGUJĄCA).
+# Wrap _AMT in a non-capturing group so -? applies to all its alternatives.
+_CORR_SIGNED = rf"(-?(?:{_AMT}))"
+_CORRECTION_INVOICE_GROSS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(rf"gesamt\s+korrektur\s+eur\s+{_CORR_SIGNED}", re.I),            # DE: GESAMT KORREKTUR EUR -532,00
+    re.compile(rf"razem\s+korekty\s+eur\s+{_CORR_SIGNED}", re.I),               # PL: RAZEM KOREKTY EUR -532,00
+    re.compile(rf"razem\s+korekty\s*:?\s*{_CORR_SIGNED}\s*(?:€|eur)\b", re.I),  # PL inline: RAZEM KOREKTY: -532,00 EUR
+)
+_CORRECTION_INVOICE_MARKERS = re.compile(
+    r"korrekturfaktura|faktura\s+koryguj[aą]ca|razem\s+korekty|gesamt\s+korrektur",
+    re.I,
+)
 _EUR_LABELED_TOTAL_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(
         rf"(?:do\s+zap[lł]aty|do\s+zaplaty|razem|suma|f[aä]lliger\s+betrag)\s*:?\s*{_AMOUNT_TOKEN}\s*(?:€|eur)\b",
@@ -1154,6 +1166,25 @@ def _currency_hint_around_amount(blob: str, start: int, end: int) -> str | None:
     return hits[0][1]
 
 
+def _extract_correction_invoice_gross(blob: str) -> Decimal | None:
+    """Extract the correction total from KORREKTURFAKTURA / FAKTURA KORYGUJĄCA documents.
+
+    Unlike the regular EUR-total extractor, this accepts negative amounts because
+    correction invoices (credit notes) typically carry a negative gross total.
+    Only called when the document contains correction markers.
+    """
+    if not _CORRECTION_INVOICE_MARKERS.search(blob):
+        return None
+    for pattern in _CORRECTION_INVOICE_GROSS_PATTERNS:
+        match = pattern.search(blob)
+        if not match:
+            continue
+        amount = parse_money_decimal(match.group(1))
+        if amount is not None and amount != Decimal("0"):
+            return amount.quantize(Decimal("0.01"))
+    return None
+
+
 def _extract_explicit_eur_total(blob: str) -> Decimal | None:
     for pattern in _EUR_LABELED_TOTAL_PATTERNS:
         match = pattern.search(blob)
@@ -1318,6 +1349,8 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
     blob = str(text or "").strip()
     if not blob:
         return {"gross": None, "net": None, "vat": None, "tax_exchange": True}
+    # Normalize spaced minus sign before any amount parsing: "- 532,00" → "-532,00"
+    blob = re.sub(r"(?<![a-zA-Z0-9])-\s+(\d)", r"-\1", blob)
 
     if text_has_dual_currency_layout(blob):
         preferred_currency = "eur"
@@ -1342,6 +1375,7 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
     summary = _extract_summary_block_amounts(blob)
     german_footer = _extract_german_invoice_footer_amounts(blob)
     pln_summary = _extract_pln_amount_summary(blob) if preferred == "pln" or text_has_pln_without_eur(blob) else {}
+    correction_gross = _extract_correction_invoice_gross(blob)
     gross: Decimal | None = german_footer.get("gross") or summary.get("gross") or pln_summary.get("gross")
     net: Decimal | None = german_footer.get("net") or summary.get("net") or pln_summary.get("net")
     vat: Decimal | None = german_footer.get("vat") or summary.get("vat") or pln_summary.get("vat")
@@ -1351,7 +1385,16 @@ def extract_invoice_amount_breakdown(text: str | None, *, preferred_currency: st
     zero_vat_net_invoice = detect_zero_vat_net_invoice(blob)
     prose_net = _extract_prose_nettobetrag_amount(blob)
 
-    if explicit_eur_total is not None:
+    if correction_gross is not None:
+        # Correction invoice (KORREKTURFAKTURA / FAKTURA KORYGUJĄCA): use labeled total as gross.
+        # Net equals gross (correction is the full adjustment); VAT = 0 (correction offset).
+        gross = correction_gross
+        if net is None:
+            net = correction_gross
+        if vat is None:
+            vat = Decimal("0.00")
+        labeled_footer = True
+    elif explicit_eur_total is not None:
         gross = explicit_eur_total
         net = explicit_eur_total
         vat = Decimal("0.00")

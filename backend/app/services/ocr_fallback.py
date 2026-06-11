@@ -63,6 +63,23 @@ _INVOICE_HINT = re.compile(
 )
 
 
+def _ocr_text_has_readable_words(text: str, min_density: float = 2.0) -> bool:
+    """Return True when Tesseract output contains enough real words to be usable.
+
+    min_density = minimum number of ≥4-char recognisable words per 500 characters.
+    Short texts (< 80 chars) are trusted as-is; long texts with near-zero word
+    density are treated as rotated-scan garbage and should trigger Vision retry.
+    """
+    sample = str(text or "").strip()
+    if not sample:
+        return False
+    if len(sample) < 80:
+        return True
+    word_count = len(_REAL_WORD.findall(sample[:4000]))
+    density = word_count / (len(sample[:4000]) / 500)
+    return density >= min_density
+
+
 @dataclass(slots=True)
 class FallbackDecision:
     should_run_vision: bool
@@ -290,7 +307,11 @@ def run_scan_ocr_fallback(
             error = local.error
         elif local.text.strip():
             extracted = local.text.strip()[:max_ocr_chars]
-            flags.append("local_ocr_success")
+            if _ocr_text_has_readable_words(extracted):
+                flags.append("local_ocr_success")
+            else:
+                flags.append("local_ocr_garbage_quality_gate")
+                extracted = ""
         if text_is_usable(
             extracted,
             text_german=translation,
@@ -372,4 +393,5 @@ __all__ = [
     "should_run_vision",
     "text_is_usable",
     "pdf_textlayer_looks_garbled",
+    "_ocr_text_has_readable_words",
 ]

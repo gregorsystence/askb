@@ -28,6 +28,19 @@ def normalize_name(value: str) -> str:
 def main() -> None:
     db = SessionLocal()
     try:
+        soft_deleted_iasp = db.execute(
+            select(Mandant)
+            .where(Mandant.deleted_at.isnot(None), Mandant.company_name.ilike("%IASP%"))
+            .limit(1)
+        ).scalar_one_or_none()
+        if soft_deleted_iasp is not None:
+            print(
+                f"IASP mandant already exists but is soft-deleted (id={soft_deleted_iasp.id}, "
+                f"deleted_at={soft_deleted_iasp.deleted_at}). Skipping creation to respect exclusion."
+            )
+            db.close()
+            return
+
         mandant = db.execute(
             select(Mandant)
             .where(Mandant.deleted_at.is_(None), Mandant.company_name.ilike("%IASP%"))
