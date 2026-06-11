@@ -657,6 +657,8 @@ function mapLiveItemToStageRow(liveItem, hydrated = {}, userEdit = null, matchin
       Number(liveItem.invoice_fillable_total || 0),
       Number(hydrated.invoice_fillable_total || 0),
     ),
+    iasp_related: Boolean(liveItem.iasp_related || hydrated.iasp_related),
+    iasp_mandant_invoice: Boolean(liveItem.iasp_mandant_invoice || hydrated.iasp_mandant_invoice),
   }
   if (userEdit && userEdit.fields) {
     for (const key of USER_EDIT_FIELDS) {
@@ -1761,7 +1763,7 @@ export function EmailImportWizardPage() {
       let changed = false
       for (const row of items) {
         const id = String(row.id || '').trim()
-        if (id && row.iasp_related && !next.has(id)) {
+        if (id && row.iasp_related && !row.iasp_mandant_invoice && !next.has(id)) {
           next.add(id)
           changed = true
         }
@@ -3512,9 +3514,14 @@ export function EmailImportWizardPage() {
                           </p>
                         ) : null}
                         <p className="mt-1 text-[10px] text-text-muted">{row.stage_processing_status || row.processing_state}</p>
-                        {row.iasp_related && (
+                        {row.iasp_related && !row.iasp_mandant_invoice && (
                           <span className="mt-1 inline-block rounded bg-red-600 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-white">
                             IASP
+                          </span>
+                        )}
+                        {row.iasp_mandant_invoice && (
+                          <span className="mt-1 inline-block rounded bg-blue-600 px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-white">
+                            IASP-Mandant
                           </span>
                         )}
                         <div className="mt-1">
@@ -3724,10 +3731,12 @@ export function EmailImportWizardPage() {
                                   )
                                   const docClassOptions = attachmentClassificationSelectOptionsForRow(row, a)
                                   const docClassValue = attachmentClassificationSelectValue(a, row)
-                                  // Use the attachment-level override_entity_kind when set so that
-                                  // the entity dropdown shows the correct list after a kind change.
                                   const _attachmentKind = a?.override_entity_kind || row.entity_kind
-                                  const entityChoices = entityChoicesForRow({ ...row, entity_kind: _attachmentKind })
+                                  const _attachmentPrematchId = a?.override_prematch_entity_id || row.prematch_entity_id
+                                  const _attachmentRow = { ...row, entity_kind: _attachmentKind, prematch_entity_id: _attachmentPrematchId }
+                                  const entityChoices = entityChoicesForRow(_attachmentRow)
+                                  const attachmentPrematchEntityChoices = prematchFirmChoicesForRow(_attachmentRow)
+                                  const attachmentContactOptions = contactChoicesForRow(_attachmentRow)
                                   const attachmentFieldStatus = deriveAttachmentMatchingFieldStatus(
                                     attachmentPreview,
                                     row,
@@ -3923,8 +3932,8 @@ export function EmailImportWizardPage() {
                                         attachment={a}
                                         preview={attachmentPreview}
                                         entityOptions={ENTITY_OPTIONS}
-                                        prematchEntityOptions={prematchEntityChoices}
-                                        contactOptions={contactOptions}
+                                        prematchEntityOptions={attachmentPrematchEntityChoices}
+                                        contactOptions={attachmentContactOptions}
                                         docClassificationOptions={docClassOptions}
                                         docClassificationValue={docClassValue}
                                         tableSelectClass={MATCHING_SELECT_CLASS}
@@ -4290,81 +4299,6 @@ export function EmailImportWizardPage() {
                                                 )}
                                               </div>
                                             )}
-                                            <div className="grid gap-2 md:grid-cols-2">
-                                              <label className="flex flex-col gap-1">
-                                                <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Dokumenttyp</span>
-                                                <select
-                                                  className={TABLE_SELECT_CLASS}
-                                                  value={attachmentClassificationSelectValue((attachmentsQuery.data || []).find((x) => x.id === a.id) || a, row)}
-                                                  onChange={(e) =>
-                                                    patchAttachmentMutation.mutate({
-                                                      attachmentId: a.id,
-                                                      payload: { extracted_classification: e.target.value },
-                                                    })
-                                                  }
-                                                >
-                                                  {attachmentClassificationSelectOptionsForRow(row, (attachmentsQuery.data || []).find((x) => x.id === a.id) || a).map((opt) => (
-                                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                                  ))}
-                                                </select>
-                                              </label>
-                                              <label className="flex flex-col gap-1">
-                                                <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Entity-Typ</span>
-                                                <select
-                                                  className={TABLE_SELECT_CLASS}
-                                                  value={attachmentPreview?.override_entity_kind || attachmentPreview?.entity_kind || row.entity_kind}
-                                                  onChange={(e) =>
-                                                    patchAttachmentMutation.mutate({
-                                                      attachmentId: a.id,
-                                                      payload: { override_entity_kind: e.target.value, override_prematch_entity_id: null, override_prematch_label: null },
-                                                    })
-                                                  }
-                                                >
-                                                  {ENTITY_OPTIONS.map((opt) => (
-                                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                                  ))}
-                                                </select>
-                                              </label>
-                                              <label className="flex flex-col gap-1">
-                                                <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Gematchte Entität</span>
-                                                <select
-                                                  className={TABLE_SELECT_CLASS}
-                                                  value={attachmentPreview?.override_prematch_entity_id || attachmentPreview?.prematch_entity_id || row.prematch_entity_id || ''}
-                                                  onChange={(e) => {
-                                                    const option = entityChoices.find((x) => String(x.id) === String(e.target.value))
-                                                    patchAttachmentMutation.mutate({
-                                                      attachmentId: a.id,
-                                                      payload: {
-                                                        override_prematch_entity_id: e.target.value || null,
-                                                        override_prematch_label: option?.label || null,
-                                                      },
-                                                    })
-                                                  }}
-                                                >
-                                                  <option value="">- keine -</option>
-                                                  {entityChoices.map((opt) => (
-                                                    <option key={opt.id} value={opt.id}>{opt.label}</option>
-                                                  ))}
-                                                </select>
-                                              </label>
-                                              <label className="flex flex-col gap-1">
-                                                <span className="text-[10px] uppercase tracking-[0.16em] text-text-muted">Matching-Status</span>
-                                                <select
-                                                  className={TABLE_SELECT_CLASS}
-                                                  value={row.matching_status}
-                                                  onChange={(e) =>
-                                                    patchMutation.mutate({
-                                                      id: row.id,
-                                                      payload: { matching_status: e.target.value },
-                                                    })
-                                                  }
-                                                >
-                                                  {MATCHING_STATUS_OPTIONS.map((opt) => (
-                                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                                  ))}
-                                                </select>
-                                              </label>
-                                            </div>
                                             {row.entity_kind === 'subunternehmer' && (
                                               <div className="mt-3 rounded border border-border-glow/40 bg-bg-base/30 p-2">
                                                 {(() => {

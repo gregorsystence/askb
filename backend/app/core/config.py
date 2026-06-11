@@ -92,6 +92,8 @@ class Settings(BaseSettings):
     buchhaltungsbutler_api_secret: str | None = None
     buchhaltungsbutler_api_key: str | None = None
     buchhaltungsbutler_timeout_seconds: int = 30
+    buchhaltungsbutler_payment_account: str | None = None
+    buchhaltungsbutler_payment_own_iban: str | None = None
 
     @property
     def cors_origin_list(self) -> list[str]:

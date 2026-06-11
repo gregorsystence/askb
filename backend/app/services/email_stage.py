@@ -63,7 +63,9 @@ from app.models.supplier import Supplier
 from app.models.supplier_contact import SupplierContact
 from app.models._base import DocumentSource, DocumentStatus, OwnerKind, ReviewStatus
 from app.services.iasp_exclude import (
+    IASP_SAFE_DOC_TOKENS as _IASP_SAFE_DOC_TOKENS_MODULE,
     add_iasp_exclusion as _iasp_add_exclusion,
+    detect_iasp_mandant_invoice as _detect_iasp_mandant_invoice,
     detect_iasp_related as _detect_iasp_related,
     excluded_message_ids as _iasp_excluded_message_ids,
     is_iasp_excluded as _is_iasp_excluded,
@@ -181,6 +183,12 @@ settings = get_settings()
 logger = logging.getLogger(__name__)
 _MAIL_STAGE_SCHEMA_LOCK = threading.Lock()
 _MAIL_STAGE_ATTACHMENTS_SCHEMA_READY = False
+
+
+def _normalize_iasp_blob(text: str) -> str:
+    """Lowercase + collapse whitespace runs to single space for IASP token matching."""
+    return re.sub(r"\s+", " ", text.lower()).strip()
+
 
 # ---------------------------------------------------------------------------
 # Language detection helper
@@ -5570,13 +5578,22 @@ def _live_mail_sync_from_item(
             mail_preview=mail_matching_preview,
             attachments=attachments,
         )
-        _att_fnames = [a.filename for a in attachments if getattr(a, "filename", None)]
+        _att_fnames = [a.attachment_name for a in attachments if getattr(a, "attachment_name", None)]
         _att_doc_text = "\n".join(
-            str(a.ocr_text).strip() for a in attachments if a.ocr_text and str(a.ocr_text).strip()
+            _t for a in attachments
+            for _t in [
+                (str(a.ocr_text).strip() if a.ocr_text else ""),
+                ((a.extracted_features or {}).get("invoices_text_original") or "").strip(),
+            ]
+            if _t
         ) or None
         row["iasp_related"] = _detect_iasp_related(
             item.subject, item.body_text or item.body_preview,
             attachment_filenames=_att_fnames,
+            document_text=_att_doc_text,
+        )
+        row["iasp_mandant_invoice"] = row["iasp_related"] and _detect_iasp_mandant_invoice(
+            item.subject, item.body_text or item.body_preview,
             document_text=_att_doc_text,
         )
         if bump_last_step_at:
@@ -6299,7 +6316,11 @@ def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> M
             if not message_id:
                 continue
 
-            if _mail_folder_row_blocked(source_folder_path=queue_row.source_folder_path):
+            _qfp = queue_row.source_folder_path or ""
+            if _mail_folder_row_blocked(
+                source_folder_path=_qfp,
+                source_folder_name=_qfp.rsplit("/", 1)[-1] if _qfp else None,
+            ):
                 db.execute(delete(MailToClassify).where(MailToClassify.id == queue_row.id))
                 db.commit()
                 continue
@@ -6362,10 +6383,14 @@ def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> M
 
             # --- IASP pre-ingest auto-exclude ---
             _att_fnames = [a.name for a in (msg.attachments or []) if getattr(a, "name", None)]
+            _pre_body = msg.body_text or queue_row.body_preview
             if _detect_iasp_related(
                 queue_row.subject,
-                msg.body_text or queue_row.body_preview,
+                _pre_body,
                 attachment_filenames=_att_fnames,
+            ) and not _detect_iasp_mandant_invoice(
+                queue_row.subject,
+                _pre_body,
             ):
                 _iasp_add_exclusion(
                     mailbox=run.mailbox,
@@ -6391,7 +6416,6 @@ def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> M
             )
             db.commit()
 
-            _IASP_SAFE_DOC_TOKENS = ("6161578948", "iasp spółka", "iasp sp. z")
             _post_item = db.execute(
                 select(MailStageItem).where(
                     MailStageItem.message_id == message_id,
@@ -6401,10 +6425,19 @@ def _run_stage_ingestion_from_queue(db: Session, *, run_id: UUID, top: int) -> M
             ).scalar_one_or_none()
             if _post_item is not None:
                 _post_atts = list_stage_attachments(db, item_id=_post_item.id)
-                _doc_blob = "\n".join(
-                    str(a.ocr_text).strip() for a in _post_atts if a.ocr_text and str(a.ocr_text).strip()
-                ).lower()
-                if _doc_blob and any(tok in _doc_blob for tok in _IASP_SAFE_DOC_TOKENS):
+                _doc_blob = _normalize_iasp_blob("\n".join(
+                    _t for a in _post_atts
+                    for _t in [
+                        (str(a.ocr_text).strip() if a.ocr_text else ""),
+                        ((a.extracted_features or {}).get("invoices_text_original") or "").strip(),
+                    ]
+                    if _t
+                ))
+                _is_mandant_inv = _doc_blob and _detect_iasp_mandant_invoice(
+                    _post_item.subject, _post_item.body_text,
+                    document_text=_doc_blob,
+                )
+                if _doc_blob and not _is_mandant_inv and any(tok in _doc_blob for tok in _IASP_SAFE_DOC_TOKENS_MODULE):
                     logger.info(
                         "Post-ingest IASP detected in OCR text for message_id=%s item=%s — auto-excluding",
                         message_id, _post_item.id,
@@ -6737,6 +6770,7 @@ def build_run_live_log(*, run_id: UUID) -> dict[str, Any]:
                     "invoice_duplicate_preview": row.get("invoice_duplicate_preview"),
                     "body_preview": row.get("body_preview"),
                     "iasp_related": bool(row.get("iasp_related")),
+                    "iasp_mandant_invoice": bool(row.get("iasp_mandant_invoice")),
                 }
             )
         return {

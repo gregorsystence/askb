@@ -60,11 +60,21 @@ export function StageAttachmentMatchingColumn({
           <select
             className={tableSelectClass}
             value={entityKind}
-            onChange={(e) => onPatchAttachment(attachment.id, {
-              override_entity_kind: e.target.value,
-              override_prematch_entity_id: null,
-              override_prematch_label: null,
-            })}
+            onChange={(e) => {
+              onPatchAttachment(attachment.id, {
+                override_entity_kind: e.target.value,
+                override_prematch_entity_id: null,
+                override_prematch_label: null,
+              })
+              onPatchMail(row.id, {
+                matching_reasons: {
+                  ...(row.matching_reasons || {}),
+                  prematch_contact_id: null,
+                  prematch_contact_label: null,
+                  prematch_contact_inherited_from_entity: false,
+                },
+              })
+            }}
           >
             {entityOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -81,6 +91,14 @@ export function StageAttachmentMatchingColumn({
               onPatchAttachment(attachment.id, {
                 override_prematch_entity_id: e.target.value || null,
                 override_prematch_label: option?.label || null,
+              })
+              onPatchMail(row.id, {
+                matching_reasons: {
+                  ...(row.matching_reasons || {}),
+                  prematch_contact_id: null,
+                  prematch_contact_label: null,
+                  prematch_contact_inherited_from_entity: false,
+                },
               })
             }}
           >

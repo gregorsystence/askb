@@ -1115,16 +1115,20 @@ def list_items(
     )
     from app.services.matchers.email_bool import reapply_missing_prematch_contact_if_exact_email
     from app.services.iasp_exclude import detect_iasp_related as _detect_iasp_related_api
+    from app.services.iasp_exclude import detect_iasp_mandant_invoice as _detect_iasp_mandant_invoice_api
 
     items_out = []
     for r in rows:
         validated = EmailStageItemRead.model_validate(r)
         _att_rows = list_stage_attachments(db, item_id=r.id)
-        _att_fnames = [a.filename for a in _att_rows if getattr(a, "filename", None)]
+        _att_fnames = [a.attachment_name for a in _att_rows if getattr(a, "attachment_name", None)]
         _att_doc_text = "\n".join(
-            str(a.ocr_text).strip()
-            for a in _att_rows
-            if a.ocr_text and str(a.ocr_text).strip()
+            _t for a in _att_rows
+            for _t in [
+                (str(a.ocr_text).strip() if a.ocr_text else ""),
+                ((a.extracted_features or {}).get("invoices_text_original") or "").strip(),
+            ]
+            if _t
         ) or None
         _iasp_flag = _detect_iasp_related_api(
             r.subject, r.body_text or r.body_preview,
@@ -1132,7 +1136,14 @@ def list_items(
             document_text=_att_doc_text,
         )
         if _iasp_flag:
-            validated = validated.model_copy(update={"iasp_related": True})
+            _mandant_inv = _detect_iasp_mandant_invoice_api(
+                r.subject, r.body_text or r.body_preview,
+                document_text=_att_doc_text,
+            )
+            validated = validated.model_copy(update={
+                "iasp_related": True,
+                "iasp_mandant_invoice": _mandant_inv,
+            })
         # Enrich matching_reasons with flattened entscheidung keys so the
         # frontend reconnect fallback can read prematch_contact_id / prematch_contact_label
         # at the top level (same structure as the live-log and item-detail endpoints).

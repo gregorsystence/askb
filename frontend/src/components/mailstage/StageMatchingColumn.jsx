@@ -181,6 +181,12 @@ export function StageMatchingColumn({
               entity_kind: e.target.value,
               prematch_entity_id: null,
               prematch_label: null,
+              matching_reasons: {
+                ...(row.matching_reasons || {}),
+                prematch_contact_id: null,
+                prematch_contact_label: null,
+                prematch_contact_inherited_from_entity: false,
+              },
             })}
           >
             {entityOptions.map((opt) => (
@@ -198,6 +204,12 @@ export function StageMatchingColumn({
               onPatch(row.id, {
                 prematch_entity_id: e.target.value || null,
                 prematch_label: option?.label || null,
+                matching_reasons: {
+                  ...(row.matching_reasons || {}),
+                  prematch_contact_id: null,
+                  prematch_contact_label: null,
+                  prematch_contact_inherited_from_entity: false,
+                },
               })
             }}
           >

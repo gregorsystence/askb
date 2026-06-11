@@ -13,6 +13,7 @@ from __future__ import annotations
 import fcntl
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -21,8 +22,42 @@ IASP_EXCLUDE_PATH: Path = Path(__file__).resolve().parents[2] / "data" / "iasp_e
 
 # ─── Detection ────────────────────────────────────────────────────────────────
 
-# Simple token set — both_layered: subject OR attachment/body text
-_IASP_TOKENS: tuple[str, ...] = ("iasp", "6161578948", "iasp spółka", "iasp sp. z")
+_IASP_TOKENS: tuple[str, ...] = (
+    "iasp",
+    "6161578948",
+    "616-157-89-48",
+    "iasp spółka",
+    "iasp spolka",
+    "iasp sp. z o.o.",
+    "iasp sp. z o.o",
+    "iasp sp. z",
+    "iasp spółka z ograniczoną odpowiedzialnością",
+    "iasp spółka z ograniczoną",
+)
+
+IASP_SAFE_DOC_TOKENS: tuple[str, ...] = (
+    "6161578948",
+    "616-157-89-48",
+    "iasp spółka",
+    "iasp spolka",
+    "iasp sp. z o.o.",
+    "iasp sp. z o.o",
+    "iasp sp. z",
+    "iasp spółka z ograniczoną odpowiedzialnością",
+    "iasp spółka z ograniczoną",
+)
+
+_IASP_MANDANT_TOKENS: tuple[str, ...] = (
+    "askb",
+    "askb anlagenservice",
+    "kai bischoff",
+    "anlagenservice bischoff",
+)
+
+
+def _normalize_ws(text: str) -> str:
+    """Lowercase + collapse whitespace runs to single space."""
+    return re.sub(r"\s+", " ", text.lower()).strip()
 
 
 def detect_iasp_related(
@@ -37,18 +72,35 @@ def detect_iasp_related(
     This is a UI/exclude hint only — it does NOT affect classification_type or
     entity matching.
     """
-    blob = f"{subject or ''}\n{text or ''}".lower()
+    blob = _normalize_ws(f"{subject or ''}\n{text or ''}")
     if any(tok in blob for tok in _IASP_TOKENS):
         return True
     if attachment_filenames:
-        fname_blob = " ".join(attachment_filenames).lower()
+        fname_blob = _normalize_ws(" ".join(attachment_filenames))
         if any(tok in fname_blob for tok in _IASP_TOKENS):
             return True
     if document_text:
-        doc_blob = document_text.lower()
+        doc_blob = _normalize_ws(document_text)
         if any(tok in doc_blob for tok in _IASP_TOKENS):
             return True
     return False
+
+
+def detect_iasp_mandant_invoice(
+    subject: str | None,
+    text: str | None,
+    *,
+    document_text: str | None = None,
+) -> bool:
+    """Return True if IASP content also references a known ASKB/Mandant entity.
+
+    IASP-to-Mandant invoices (and vice versa) are legitimate business documents
+    and should NOT be auto-excluded.
+    """
+    blob = _normalize_ws(
+        f"{subject or ''}\n{text or ''}\n{document_text or ''}"
+    )
+    return any(tok in blob for tok in _IASP_MANDANT_TOKENS)
 
 
 # ─── JSON store helpers ────────────────────────────────────────────────────────

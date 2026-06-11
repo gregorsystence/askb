@@ -168,6 +168,7 @@ class EmailStageItemRead(BaseModel):
     existing_document_id_for_type: str | None = None
     existing_document_valid_until: str | None = None
     iasp_related: bool = False
+    iasp_mandant_invoice: bool = False
     created_at: datetime
     updated_at: datetime
 
@@ -264,6 +265,8 @@ class EmailStageLiveMailRead(BaseModel):
     body_text: str | None = None
     body_html: str | None = None
     body_content_type: str | None = None
+    iasp_related: bool = False
+    iasp_mandant_invoice: bool = False
 
 
 class EmailStageRunLiveLogResponse(BaseModel):

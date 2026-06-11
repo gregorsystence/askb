@@ -6,6 +6,7 @@ export function shortBankName(bankname) {
   const upper = raw.toUpperCase()
   if (upper.includes('N26')) return 'N26'
   if (upper.includes('DKB')) return 'DKB'
+  if (upper.includes('POSTBANK')) return 'Postbank'
   if (upper.includes('SPARKASSE')) return 'Sparkasse'
   if (upper.includes('SANTANDER')) return 'Santander'
   if (upper.includes('ING')) return 'ING'

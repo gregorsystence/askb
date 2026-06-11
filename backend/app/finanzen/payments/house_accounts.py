@@ -37,9 +37,16 @@ INHABER_PRIVATE_IBANS = frozenset(
 
 N26_BANKNAME = "N26 Bank (Hauptkonto)"
 DKB_BANKNAME = "Deutsche Kreditbank (Geschäft)"
+POSTBANK_BANKNAME = "Postbank (Geschäft)"
 SPARKASSE_BANKNAME = "Sparkasse (privat)"
 SANTANDER_BANKNAME = "Santander Consumer (privat)"
 DKB_DARLEHEN_BANKNAME = "DKB Darlehen (privat)"
+
+# BB posting-account number → bankname mapping for own-account resolution
+# when BB transactions/get doesn't return an IBAN.
+BB_ACCOUNT_TO_BANKNAME: dict[str, str] = {
+    "1200": POSTBANK_BANKNAME,
+}
 
 
 @dataclass(frozen=True)
@@ -161,6 +168,14 @@ def resolve_own_house_bank(
             dkb = _find_mandant_house_by_bankname(db, needle="kreditbank")
             if dkb:
                 return _house_resolution_from_bank(dkb, source="profile_dkb")
+
+    # BB own-account resolution via posting-account number (e.g. "1200" → Postbank)
+    bb_acct = str(payload.get("bb_own_account") or "").strip()
+    if bb_acct and bb_acct in BB_ACCOUNT_TO_BANKNAME:
+        bankname_needle = BB_ACCOUNT_TO_BANKNAME[bb_acct]
+        bank = _find_mandant_house_by_bankname(db, needle=bankname_needle.split("(")[0].strip())
+        if bank:
+            return _house_resolution_from_bank(bank, source=f"bb_account_{bb_acct}")
 
     from app.finanzen.payments.csv_reference_match import get_linked_csv_reference
 
@@ -303,7 +318,12 @@ def upsert_banking_account(
     return row
 
 
-def seed_owner_accounts(db: Session, *, n26_iban: str | None = None) -> dict[str, Any]:
+def seed_owner_accounts(
+    db: Session,
+    *,
+    n26_iban: str | None = None,
+    postbank_iban: str | None = None,
+) -> dict[str, Any]:
     kai = upsert_kai_other_contact(db)
     kai_id = kai.id
     stats: dict[str, Any] = {"kai_other_contact_id": str(kai_id) if kai_id else None, "accounts": []}
@@ -311,6 +331,7 @@ def seed_owner_accounts(db: Session, *, n26_iban: str | None = None) -> dict[str
     account_specs = [
         ("mandant", ASKB_MANDANT_ID, N26_BANKNAME, n26_iban, KAI_CONTACT_LABEL),
         ("mandant", ASKB_MANDANT_ID, DKB_BANKNAME, DKB_GIRO_IBAN, KAI_CONTACT_LABEL),
+        ("mandant", ASKB_MANDANT_ID, POSTBANK_BANKNAME, postbank_iban, KAI_CONTACT_LABEL),
         ("other_contact", kai_id, SPARKASSE_BANKNAME, SPARKASSE_PRIVAT_IBAN, KAI_CONTACT_LABEL),
         ("other_contact", kai_id, SANTANDER_BANKNAME, SANTANDER_PRIVAT_IBAN, KAI_CONTACT_LABEL),
         ("other_contact", kai_id, DKB_DARLEHEN_BANKNAME, DKB_DARLEHEN_IBAN, KAI_CONTACT_LABEL),
@@ -424,6 +445,19 @@ def resolve_own_account_for_item(
                 own_account_holder="Hauptkonto",
                 source="bb_payload_profile_n26_db",
             )
+    # BB own_iban injected by sync_bb.py from config
+    bb_own_iban = normalize_iban(payload.get("bb_own_iban"))
+    if bb_own_iban:
+        bank = _find_mandant_house_by_iban(db, bb_own_iban)
+        if bank:
+            return _legacy_from_house(_house_resolution_from_bank(bank, source="bb_own_iban"))
+        details = _iban_details(bb_own_iban)
+        return OwnAccountResolution(
+            own_iban=bb_own_iban,
+            own_bic=details.get("bic"),
+            own_account_holder=KAI_CONTACT_LABEL,
+            source="bb_own_iban_config",
+        )
     own_from_bb = normalize_iban(
         payload.get("account") or payload.get("own_iban") or payload.get("iban")
     )

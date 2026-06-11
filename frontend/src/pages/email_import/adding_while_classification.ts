@@ -77,30 +77,23 @@ function dedupeActions(actions: ClassificationAction[]): ClassificationAction[] 
 }
 
 export function classificationActionsForRow(
-  classification: string | null | undefined,
-  row: StageRowLike | null | undefined,
+  _classification: string | null | undefined,
+  _row: StageRowLike | null | undefined,
 ): ClassificationAction[] {
-  const code = normalizeKey(classification)
-  const entityKind = normalizeKey(row?.entity_kind)
-  const hasPrematch = Boolean(String(row?.prematch_entity_id || '').trim())
-
-  const actions: ClassificationAction[] = [...BASE_ACTIONS]
-
-  for (const extra of CLASSIFICATION_EXTRA_ACTIONS[code] || []) {
-    actions.push(extra)
-  }
-
-  if (!entityKind || entityKind === 'unknown') {
-    actions.push(...UNKNOWN_ENTITY_ACTIONS)
-  } else {
-    actions.push(...(ENTITY_KIND_ACTIONS[entityKind] || []))
-    if (hasPrematch) {
-      const contactAction = CONTACT_ACTION_BY_ENTITY[entityKind]
-      if (contactAction) actions.push(contactAction)
-    }
-  }
-
-  return dedupeActions(actions)
+  const ALL_ACTIONS: ClassificationAction[] = [
+    ...BASE_ACTIONS,
+    'create_eingangsrechnung',
+    'mark_schein_processed',
+    'mark_mahnung',
+    'create_subunternehmer',
+    'create_subunternehmerkontakt',
+    'create_lieferant',
+    'create_lieferantenkontakt',
+    'create_kunde',
+    'create_kundenkontakt',
+    'create_mandant',
+  ]
+  return dedupeActions(ALL_ACTIONS)
 }
 
 export function actionLabelWhileClassifying(action: string): string {
